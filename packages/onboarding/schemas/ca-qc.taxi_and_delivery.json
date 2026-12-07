@@ -1,0 +1,41 @@
+{
+  "jurisdiction_code": "CA-QC",
+  "driver_class": "taxi_and_delivery",
+  "capabilities_granted": { "can_drive_taxi": true, "can_deliver_parcel": true },
+  "grants_permits": ["CA-QC:taxi", "CA-QC:parcel"],
+  "sections": [
+    { "id": "licensing", "title": { "fr": "Permis de conduire et autorisation SAAQ", "en": "Quebec Driver & SAAQ Authorization" },
+      "fields": [
+        { "key": "qc_class5_license", "label": { "fr": "Permis de conduire classe 5 (12 mois et plus, non probatoire)", "en": "Quebec Class 5 Driver's License (12+ months, non-probationary)" },
+          "input_type": "file_upload", "required": true, "permit": true,
+          "ai_ocr": { "enabled": true, "extract_fields": ["license_number", "expiry_date", "class", "conditions"] },
+          "validation": { "reject_conditions": ["I", "X", "Y"] } },
+        { "key": "saaq_authorized_permit", "label": { "fr": "Autorisation de chauffeur (SAAQ)", "en": "SAAQ driver authorization" },
+          "input_type": "file_upload", "required": true, "permit": true,
+          "ai_ocr": { "enabled": true, "extract_fields": ["permit_number", "expiry_date"] } },
+        { "key": "mandatory_training_cert", "label": { "fr": "Attestation de formation obligatoire", "en": "Mandatory training certificate" },
+          "input_type": "file_upload", "required": true, "permit": true },
+        { "key": "french_proficiency", "label": { "fr": "J'atteste comprendre, parler et lire le français", "en": "I attest that I can understand, speak, and read French" },
+          "input_type": "checkbox", "required": true }
+      ] },
+    { "id": "background_and_tax", "title": { "fr": "Vérification d'antécédents et numéros de taxes", "en": "Police Check & Mandatory Tax IDs" },
+      "fields": [
+        { "key": "qc_police_check", "label": { "fr": "Vérification des antécédents judiciaires", "en": "Criminal Record Check" },
+          "input_type": "file_upload", "required": true, "permit": true,
+          "validation": { "accepted_issuers": ["municipal_police_qc", "surete_du_quebec"], "max_age_days": 90 } },
+        { "key": "gst_number", "label": { "fr": "Numéro d'inscription TPS (obligatoire dès le premier dollar)", "en": "GST registration number (mandatory from $1)" },
+          "input_type": "text", "required": true, "validation": { "pattern": "^[0-9]{9}RT[0-9]{4}$" } },
+        { "key": "qst_number", "label": { "fr": "Numéro d'inscription TVQ (obligatoire dès le premier dollar)", "en": "QST registration number (mandatory from $1)" },
+          "input_type": "text", "required": true, "validation": { "pattern": "^[0-9]{10}TQ[0-9]{4}$" } }
+      ] },
+    { "id": "vehicle", "title": { "fr": "Véhicule et inspection", "en": "Vehicle & Inspection" },
+      "fields": [
+        { "key": "saaq_mechanical_inspection", "label": { "fr": "Certificat de vérification mécanique SAAQ", "en": "SAAQ mechanical inspection certificate" },
+          "input_type": "file_upload", "required": true, "permit": true,
+          "ai_ocr": { "enabled": true, "extract_fields": ["vin", "inspection_date", "expiry_date"] } },
+        { "key": "commercial_insurance", "label": { "fr": "Assurance responsabilité (transport rémunéré)", "en": "Commercial / rideshare liability insurance" },
+          "input_type": "file_upload", "required": true, "permit": true,
+          "ai_ocr": { "enabled": true, "extract_fields": ["policy_number", "expiry_date"] } }
+      ] }
+  ]
+}

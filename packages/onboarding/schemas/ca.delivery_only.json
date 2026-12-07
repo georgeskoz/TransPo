@@ -1,0 +1,23 @@
+{
+  "jurisdiction_code": "CA",
+  "driver_class": "delivery_only",
+  "capabilities_granted": { "can_drive_taxi": false, "can_deliver_parcel": true },
+  "grants_permits": ["CA-QC:parcel", "CA-ON:parcel"],
+  "sections": [
+    { "id": "identity_and_vehicle", "title": { "en": "Courier Identity & Vehicle", "fr": "Identité du livreur et véhicule" },
+      "fields": [
+        { "key": "delivery_mode", "label": { "en": "Delivery vehicle type", "fr": "Type de véhicule de livraison" },
+          "input_type": "select", "required": true, "validation": { "options": ["car", "suv_van", "ebike_scooter", "bicycle"] } },
+        { "key": "drivers_license_or_id", "label": { "en": "Valid driver's licence (or government ID for bike/e-bike)", "fr": "Permis de conduire valide (ou pièce d'identité pour vélo)" },
+          "input_type": "file_upload", "required": true, "permit": true,
+          "ai_ocr": { "enabled": true, "extract_fields": ["id_number", "expiry_date"] } },
+        { "key": "standard_criminal_check", "label": { "en": "Standard criminal record check", "fr": "Vérification standard des antécédents judiciaires" },
+          "input_type": "file_upload", "required": true, "permit": true },
+        { "key": "auto_insurance", "label": { "en": "Proof of vehicle insurance (motorized vehicles)", "fr": "Preuve d'assurance (véhicule motorisé)" },
+          "input_type": "file_upload", "required": false, "permit": true,
+          "validation": { "required_if": { "delivery_mode": ["car", "suv_van"] } } },
+        { "key": "tax_id_optional", "label": { "en": "GST/HST/QST number (required once you pass $30,000 in 4 quarters)", "fr": "Numéro TPS/TVH/TVQ (requis au-delà de 30 000 $ sur 4 trimestres)" },
+          "input_type": "text", "required": false }
+      ] }
+  ]
+}

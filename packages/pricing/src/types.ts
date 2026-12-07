@@ -1,0 +1,101 @@
+export type ServiceType = 'taxi' | 'parcel';
+export type OperatorType = 'taxi' | 'ptc'; // licensed taxicab vs private transportation company (app)
+
+/** One tax line, e.g. GST 5%, QST 9.975%, HST 13%. Rates are decimals. */
+export interface TaxComponent {
+  code: string;
+  rate: number;
+}
+
+/** A per-trip regulatory fee such as Quebec's $0.90 redevance. */
+export interface RegulatoryFee {
+  code: string;
+  label: string;
+  amount_cents: number;
+  service_types: ServiceType[];
+  /** If set, the fee only applies to these operator types (e.g. Ottawa PTC accessibility fee). */
+  operator_types?: OperatorType[];
+  /** Whether sales tax is charged on the fee. Revenu Québec: GST/QST apply to the redevance. */
+  taxable: boolean;
+}
+
+export interface TaxRules {
+  components: TaxComponent[];
+  fees: RegulatoryFee[];
+}
+
+export interface Surcharge {
+  code: string;
+  label: string;
+  amount_cents: number;
+  /** Condition key the caller must pass in QuoteInput.conditions, e.g. 'airport_pickup'. */
+  applies_when: string;
+  taxable: boolean;
+  /** Defaults to the tariff's taxes_included. YOW's $5.56 looks HST-inclusive ($4.92 + 13%). */
+  taxes_included?: boolean;
+}
+
+export interface TariffProfile {
+  id: string;
+  service_type: ServiceType;
+  period: 'day' | 'night' | 'all_day';
+  /** Local wall-clock window, inclusive start, inclusive end, 'HH:MM'. Can wrap midnight. */
+  window_start: string;
+  window_end: string;
+  base_fare_cents: number;
+  per_km_cents: number;
+  per_min_wait_cents: number;
+  /** Increment meter (e.g. Ottawa 18c per 86 m). When set, replaces per_km_cents. */
+  distance_increment_m?: number | null;
+  distance_increment_cents?: number | null;
+  min_fare_cents: number;
+  multiplier: number;
+  max_surge_multiplier: number;
+  surcharges: Surcharge[];
+  /** True when the published rates already include sales tax (CTQ Quebec tariffs). */
+  taxes_included: boolean;
+}
+
+export interface QuoteInput {
+  service_type: ServiceType;
+  operator_type: OperatorType;
+  distance_m: number;
+  wait_seconds: number;
+  /** Requested surge. Clamped to the tariff's max_surge_multiplier. */
+  surge_multiplier?: number;
+  conditions?: string[];
+  /** Tip as a fraction (0.15 = 15%). */
+  tip_rate?: number;
+  /** What the tip percentage is applied to. Default 'fare_pre_tax'. */
+  tip_basis?: 'fare_pre_tax' | 'meter_display' | 'total_with_tax';
+  /** Platform commission taken from the driver, fraction of pre-tax fare. Not charged to the rider. */
+  platform_fee_rate?: number;
+}
+
+export interface QuoteLine {
+  code: string;
+  label: string;
+  amount_cents: number;
+}
+
+export interface Quote {
+  currency: 'CAD';
+  tariff_id: string;
+  /** Meter amount before tax (for tax-included tariffs this is backed out). */
+  fare_cents: number;
+  surcharges: QuoteLine[];
+  fees: QuoteLine[];
+  taxes: QuoteLine[];
+  subtotal_cents: number; // fare + surcharges + fees, before tax
+  tax_total_cents: number;
+  total_before_tip_cents: number;
+  tip_cents: number;
+  total_cents: number;
+  /** What the rider sees on a tax-included meter (CTQ), for receipts. */
+  meter_display_cents: number;
+  driver_payout: {
+    platform_fee_cents: number;
+    /** Fare + taxable surcharges + tip - platform fee. Taxes and fees are remitted separately. */
+    net_to_driver_cents: number;
+  };
+}
