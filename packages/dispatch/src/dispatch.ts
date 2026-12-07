@@ -10,8 +10,14 @@ export function hasPermits(d: DriverState, required: string[]): boolean {
   return required.every((p) => held.has(p));
 }
 
+/** True when the driver holds the primary permits for this pickup (a "local" driver). */
+export function isLocal(d: DriverState, req: DispatchRequest): boolean {
+  return hasPermits(d, req.required_permits);
+}
+
 export function isEligible(d: DriverState, req: DispatchRequest): boolean {
-  if (!hasPermits(d, req.required_permits)) return false;
+  const permitted = isLocal(d, req) || (req.alternative_permits ?? []).some((set) => hasPermits(d, set));
+  if (!permitted) return false;
   if (req.service_type === 'taxi') {
     return d.can_drive_taxi && (d.active_mode === 'taxi' || d.active_mode === 'both') && d.active_trip_type === 'none';
   }
@@ -66,7 +72,8 @@ export async function rankTaxiCandidates(
   return pool
     .map((driver, i) => {
       const e = m[i]?.[0] ?? Infinity;
-      return { driver, eta_sec: e, score: e - driver.acceptance_rate * cfg.acceptance_weight_sec, batched: false };
+      const penalty = isLocal(driver, req) ? 0 : cfg.alternative_permit_penalty_sec;
+      return { driver, eta_sec: e, score: e + penalty - driver.acceptance_rate * cfg.acceptance_weight_sec, batched: false };
     })
     .filter((r) => Number.isFinite(r.eta_sec))
     .sort((a, b) => a.score - b.score);

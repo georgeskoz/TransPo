@@ -33,6 +33,12 @@ export interface DispatchRequest {
   pickup: LatLng;
   /** Every one of these must be in DriverState.permits (resolved from the pickup jurisdiction). */
   required_permits: string[];
+  /**
+   * Other permit sets that also qualify, ranked after drivers holding `required_permits`
+   * (e.g. a Gatineau taxi taking a fare from Ottawa back to Quebec, where a jurisdiction
+   * allows that). Built by `taxiPermitRules` in border.ts; empty by default.
+   */
+  alternative_permits?: string[][];
 }
 
 export interface ParcelRequest extends DispatchRequest {
@@ -77,6 +83,8 @@ export interface DispatchConfig {
   /** Max delay any already-assigned stop may suffer from a batch insert. */
   max_existing_stop_delay_sec: number;
   batch_bonus_sec: number;
+  /** Penalty for drivers who only qualify through `alternative_permits`, so local drivers go first. */
+  alternative_permit_penalty_sec: number;
 }
 
 export const DEFAULT_CONFIG: DispatchConfig = {
@@ -89,4 +97,5 @@ export const DEFAULT_CONFIG: DispatchConfig = {
   max_batch_detour_sec: 480,
   max_existing_stop_delay_sec: 600,
   batch_bonus_sec: 30,
+  alternative_permit_penalty_sec: 600,
 };

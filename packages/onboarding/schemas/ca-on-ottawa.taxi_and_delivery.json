@@ -21,7 +21,7 @@
           "input_type": "file_upload", "required": true, "permit": true, "validation": { "max_age_days": 90 } },
         { "key": "driving_abstract", "label": { "en": "MTO driver's abstract (< 30 days old)", "fr": "Relevé de conduite MTO (< 30 jours)" },
           "input_type": "file_upload", "required": true, "permit": true, "validation": { "max_age_days": 30 } },
-        { "key": "hst_number", "label": { "en": "GST/HST registration number", "fr": "Numéro d'inscription TPS/TVH" },
+        { "key": "hst_number", "label": { "en": "GST/HST registration number (required from your first dollar for taxi and ride-share drivers)", "fr": "Numéro d'inscription TPS/TVH (obligatoire dès le premier dollar pour les chauffeurs de taxi et de covoiturage)" },
           "input_type": "text", "required": true, "validation": { "pattern": "^[0-9]{9}RT[0-9]{4}$" } }
       ] },
     { "id": "vehicle", "title": { "en": "Vehicle Safety & Insurance", "fr": "Sécurité du véhicule et assurance" },
