@@ -34,6 +34,7 @@
           "backgroundColor": "#ffffff"
         }
       ],
+      "expo-secure-store",
       [
         "expo-image-picker",
         {

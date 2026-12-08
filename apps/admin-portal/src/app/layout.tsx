@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import "./globals.css";
-import { TokenBox } from "./token-box";
+import { AccountBox, AuthGuard } from "./auth-guard";
 
 export const metadata: Metadata = {
   title: "TransPo Admin",
@@ -19,9 +19,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <Link href="/tariffs">Tarifs</Link>
             <Link href="/permits">Permis à vérifier</Link>
           </nav>
-          <TokenBox />
+          <AccountBox />
         </header>
-        <main>{children}</main>
+        <main><AuthGuard>{children}</AuthGuard></main>
       </body>
     </html>
   );

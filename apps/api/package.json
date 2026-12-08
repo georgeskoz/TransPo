@@ -16,6 +16,7 @@
     "@transpo/onboarding": "workspace:*",
     "@transpo/pricing": "workspace:*",
     "fastify": "^5.1.0",
+    "jose": "^6.3.0",
     "pg": "^8.13.0",
     "zod": "^3.23.0"
   },

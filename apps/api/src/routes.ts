@@ -5,6 +5,7 @@ import type { Quote, TariffProfile } from '@transpo/pricing';
 import { allPermitsVerified, validateSubmission, type OnboardingSchema } from '@transpo/onboarding';
 import type { Repo, JurisdictionLevel } from './repo';
 import { bundledSchema } from './schemas';
+import { requireDriver, requireRole } from './auth';
 import { DocumentError, persistDocuments } from './documents';
 import type { ObjectStore } from './storage';
 
@@ -30,6 +31,11 @@ const TripBody = z.object({
   }).optional(),
 }).passthrough();
 
+const NewDriverBody = z.object({
+  driver_class: z.enum(['taxi_and_delivery', 'delivery_only']),
+  vehicle_type: z.enum(['car', 'suv_van', 'ebike_scooter', 'bicycle']).default('car'),
+});
+
 const SubmissionBody = z.object({
   lat: z.number(), lng: z.number(),
   class: z.enum(['taxi_and_delivery', 'delivery_only']),
@@ -47,10 +53,10 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
   }
 
   // ------------------------------------------------------------------ rider: trips
-  // TODO(auth): x-user-id stands in for the authenticated rider.
   app.post('/v1/trips', async (req, reply) => {
-    const userId = req.headers['x-user-id'];
-    if (typeof userId !== 'string') return reply.status(401).send({ error: 'unauthenticated' });
+    const me = requireRole(req, reply, 'rider');
+    if (!me) return reply;
+    const userId = me.userId;
     const body = TripBody.parse(req.body);
     if (body.service_type === 'parcel' && !body.parcel) return reply.status(400).send({ error: 'parcel_details_required' });
     const p = await deps.price(req.body);
@@ -99,29 +105,45 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
 
   // ------------------------------------------------------------------ driver profile
   app.get('/v1/drivers/me', async (req, reply) => {
-    const id = req.headers['x-driver-id'];
-    if (typeof id !== 'string') return reply.status(401).send({ error: 'unauthenticated' });
+    const me = await requireDriver(req, reply, db);
+    if (!me) return reply;
+    const id = me.driverId;
     const { rows } = await db.query(
       `SELECT id, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type
          FROM drivers WHERE id = $1`, [id]);
     return rows[0] ?? reply.status(404).send({ error: 'driver_not_found' });
   });
 
+  /** First step for a new driver: pick a class. The account starts in review and offline. */
+  app.post('/v1/drivers', async (req, reply) => {
+    const me = requireRole(req, reply, 'driver');
+    if (!me) return reply;
+    const body = NewDriverBody.parse(req.body);
+    if (body.driver_class === 'taxi_and_delivery' && (body.vehicle_type === 'ebike_scooter' || body.vehicle_type === 'bicycle')) {
+      return reply.status(400).send({ error: 'taxi_needs_car' });
+    }
+    const { rows } = await db.query(
+      `INSERT INTO drivers (user_id, driver_class, vehicle_type) VALUES ($1, $2, $3) ON CONFLICT (user_id) DO NOTHING
+       RETURNING id, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type`,
+      [me.userId, body.driver_class, body.vehicle_type]);
+    return rows[0] ? reply.status(201).send(rows[0]) : reply.status(409).send({ error: 'driver_exists' });
+  });
+
   // ------------------------------------------------------------------ onboarding submission
-  // Without a driver id this only validates (used while filling in the form). With one, a valid
-  // submission stores each uploaded permit document as a pending row for the admin queue.
-  // TODO(auth): x-driver-id stands in for the authenticated driver.
+  // Signed out (or not yet valid) this only validates, for live feedback while filling in the form.
+  // A valid submission from a signed-in driver stores each uploaded document as a pending row
+  // for the admin queue.
   app.post('/v1/onboarding/submissions', async (req, reply) => {
     const body = SubmissionBody.parse(req.body);
     const schema = await schemaFor(body.lat, body.lng, body.class);
     if (!schema) return reply.status(422).send({ error: 'outside_service_area' });
     const errors = validateSubmission(schema, body.values as never);
-    const driverId = req.headers['x-driver-id'];
-    if (errors.length || typeof driverId !== 'string') return { errors, jurisdiction_code: schema.jurisdiction_code };
+    if (errors.length || !req.auth) return { errors, jurisdiction_code: schema.jurisdiction_code };
 
-    const driver = z.string().uuid().safeParse(driverId).success
-      ? (await db.query('SELECT driver_class FROM drivers WHERE id = $1', [driverId])).rows[0] : undefined;
-    if (!driver) return reply.status(404).send({ error: 'driver_not_found' });
+    const me = await requireDriver(req, reply, db);
+    if (!me) return reply;
+    const driverId = me.driverId;
+    const driver = (await db.query('SELECT driver_class FROM drivers WHERE id = $1', [driverId])).rows[0];
     if (driver.driver_class !== body.class) return reply.status(409).send({ error: 'driver_class_mismatch', driver_class: driver.driver_class });
 
     const client = await db.connect();
@@ -142,11 +164,10 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
   });
 
   // ------------------------------------------------------------------ admin
-  // TODO(auth): replace the shared token with admin accounts and roles.
-  app.addHook('onRequest', async (req, reply) => {
-    if (!req.url.startsWith('/v1/admin/') || req.method === 'OPTIONS') return;
-    const token = process.env.ADMIN_TOKEN;
-    if (!token || req.headers['x-admin-token'] !== token) return reply.status(403).send({ error: 'forbidden' });
+  // Every /v1/admin route needs a staff sign-in (see staff_members). Runs after the auth hook.
+  app.addHook('preHandler', async (req, reply) => {
+    if (!req.url.startsWith('/v1/admin/')) return;
+    if (!requireRole(req, reply, 'admin')) return reply;
   });
 
   app.get('/v1/admin/tariffs', async () => {

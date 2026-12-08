@@ -6,6 +6,7 @@ import { haversineM, type LatLng } from '@transpo/dispatch';
 import { Repo } from './repo';
 import { bundledSchema } from './schemas';
 import { registerV2 } from './routes';
+import { authOptionsFromEnv, registerAuth, requireDriver, type AuthOptions } from './auth';
 import { registerDocuments } from './documents';
 import { storeFromEnv, type ObjectStore } from './storage';
 
@@ -46,8 +47,8 @@ const OnboardingQuery = z.object({
 
 export { QuoteBody };
 
-export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; store?: ObjectStore; logger?: boolean }): FastifyInstance {
-  const app = Fastify({ logger: opts.logger ?? false });
+export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; store?: ObjectStore; logger?: boolean; auth?: AuthOptions }): FastifyInstance {
+  const app = Fastify({ logger: opts.logger ?? false, trustProxy: process.env.TRUST_PROXY === '1' });
   const repo = new Repo(opts.db);
   const routes = opts.routes ?? roughRoute;
   const store = opts.store ?? storeFromEnv();
@@ -55,8 +56,8 @@ export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; store?: Ob
   // CORS for the web builds of the apps and the admin portal. Tighten origins in production.
   app.addHook('onRequest', async (req, reply) => {
     reply.header('access-control-allow-origin', process.env.CORS_ORIGIN ?? '*');
-    reply.header('access-control-allow-headers', 'content-type, x-driver-id, x-user-id, x-admin-token');
-    reply.header('access-control-allow-methods', 'GET, POST, PUT, OPTIONS');
+    reply.header('access-control-allow-headers', 'content-type, authorization');
+    reply.header('access-control-allow-methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     if (req.method === 'OPTIONS') return reply.status(204).send();
   });
 
@@ -67,6 +68,8 @@ export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; store?: Ob
   });
 
   app.get('/health', async () => ({ ok: true }));
+
+  registerAuth(app, opts.db, opts.auth ?? authOptionsFromEnv(process.env, (m) => app.log.info(m)));
 
   // ---------------------------------------------------------------- quotes
   type QuoteInput = z.infer<typeof QuoteBody>;
@@ -105,10 +108,10 @@ export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; store?: Ob
   registerDocuments(app, { db: opts.db, store });
 
   // ---------------------------------------------------------------- driver mode
-  // TODO(auth): replace the x-driver-id header with the authenticated driver from the session token.
   app.post('/v1/drivers/me/mode', async (req, reply) => {
-    const driverId = req.headers['x-driver-id'];
-    if (typeof driverId !== 'string') return reply.status(401).send({ error: 'unauthenticated' });
+    const me = await requireDriver(req, reply, opts.db);
+    if (!me) return reply;
+    const driverId = me.driverId;
     const { mode } = ModeBody.parse(req.body);
     const d = await repo.getDriver(driverId);
     if (!d) return reply.status(404).send({ error: 'driver_not_found' });
