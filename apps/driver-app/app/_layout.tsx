@@ -4,6 +4,8 @@ import { ActivityIndicator, View } from 'react-native';
 import { Segmented, SignInScreen, colors } from '@transpo/ui';
 import { DriverProvider, useDriver } from '@/src/driver-context';
 import { DriverSetup } from '@/src/driver-setup';
+// Registers the background location task at startup (the OS may launch the app just for it).
+import '@/src/background-location';
 
 export { ErrorBoundary } from 'expo-router';
 

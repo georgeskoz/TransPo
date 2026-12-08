@@ -1,13 +1,18 @@
 import { Text } from 'react-native';
 import { Card, Row, Screen, Title, colors } from '@transpo/ui';
-import { money } from '@transpo/client';
+import { isActive, money } from '@transpo/client';
 import { useApp } from '@/src/app-context';
+import { TripTracker } from '@/src/trip-tracker';
 
 export default function TripsScreen() {
-  const { s, trips, locale } = useApp();
+  const { s, trips, locale, live } = useApp();
+  // Trips in progress come from the live feed, so they show up after reopening the app
+  // (e.g. from a "driver on the way" notification).
+  const current = Object.values(live).filter(isActive);
   return (
     <Screen>
       <Title>{s.trips}</Title>
+      {current.map((t) => <TripTracker key={t.id} id={t.id} />)}
       {trips.length === 0 ? <Text style={{ color: colors.muted }}>—</Text> : null}
       {trips.map((t) => (
         <Card key={t.id}>

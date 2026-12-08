@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Text, View } from 'react-native';
+import { Linking, Pressable, Text, View } from 'react-native';
 import { Banner, Card, Label, Screen, Segmented, colors } from '@transpo/ui';
 import { ApiError, type DriverMode } from '@transpo/client';
 import { useDriver } from '@/src/driver-context';
@@ -7,11 +7,11 @@ import { useLiveDispatch } from '@/src/use-live-dispatch';
 import { ActiveTripCard, OfferCard } from '@/src/live-cards';
 
 export default function HomeScreen() {
-  const { s, api, driver, setDriver, locale } = useDriver();
+  const { s, api, driver, setDriver, locale, pushState } = useDriver();
   const [notice, setNotice] = useState<string>();
   const [busy, setBusy] = useState(false);
   // Offers, active trips and GPS streaming (simulated in demo mode).
-  const live = useLiveDispatch(api, !!driver && driver.active_mode !== 'offline');
+  const live = useLiveDispatch(api, !!driver && driver.active_mode !== 'offline', s);
 
   if (!driver) return <Screen><Text>…</Text></Screen>;
 
@@ -58,6 +58,16 @@ export default function HomeScreen() {
 
       {!api.demo && !live.connected ? <Banner tone="warn" text={s.liveOffline} /> : null}
       {live.notice ? <Banner tone="warn" text={s[live.notice]} /> : null}
+      {live.gps === 'foreground_only' || live.gps === 'denied' ? (
+        <Pressable onPress={() => { void Linking.openSettings(); }} accessibilityRole="button">
+          <Banner tone="warn" text={`${live.gps === 'denied' ? s.locationDenied : s.bgLocationNeeded} ${s.openSettings} ›`} />
+        </Pressable>
+      ) : null}
+      {pushState === 'denied' && driver.active_mode !== 'offline' ? (
+        <Pressable onPress={() => { void Linking.openSettings(); }} accessibilityRole="button">
+          <Banner tone="warn" text={`${s.notificationsOffDriver} ${s.openSettings} ›`} />
+        </Pressable>
+      ) : null}
       {live.offer ? <OfferCard key={live.offer.trip.id} offer={live.offer} s={s} locale={locale} onRespond={live.respond} /> : null}
 
       {live.trips.length ? <Label>{s.activeTrips}</Label> : null}

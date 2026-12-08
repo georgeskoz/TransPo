@@ -19,19 +19,28 @@ export interface LiveTrip {
   payout_cents?: number;
   parcel?: { size: 'small' | 'medium' | 'large'; is_express: boolean; recipient_name?: string | null; instructions?: string | null };
   driver_location?: LatLng | null;
+  /** Degrees clockwise from north, when the driver's phone reports it. */
+  driver_heading?: number | null;
+  /** Where the driver has been during this trip (built from live positions, or GET /v1/trips/:id/path). */
+  driver_trail?: LatLng[];
 }
+
+/** One GPS fix from the driver's phone. `timestamp` is epoch ms. */
+export interface LocationFix extends LatLng { heading?: number | null; speed_kmh?: number | null; accuracy_m?: number | null; timestamp?: number }
 
 export type LiveServerMessage =
   | { type: 'hello'; role: 'driver' | 'rider'; trips: LiveTrip[] }
   | { type: 'offer'; trip: LiveTrip; eta_sec: number; batched: boolean; expires_at: number; timeout_sec: number }
   | { type: 'offer_withdrawn'; trip_id: string; reason: 'timeout' | 'trip_cancelled' | 'disconnected' }
   | { type: 'trip'; trip: LiveTrip }
-  | { type: 'driver_location'; trip_id: string; lat: number; lng: number; eta_sec: number | null }
+  | { type: 'driver_location'; trip_id: string; lat: number; lng: number; heading?: number | null; eta_sec: number | null }
   | { type: 'error'; error: string }
   | { type: 'pong' };
 
 export type LiveClientMessage =
-  | { type: 'location'; lat: number; lng: number; heading?: number; speed_kmh?: number }
+  | { type: 'location'; lat: number; lng: number; heading?: number | null; speed_kmh?: number | null; accuracy_m?: number | null }
+  /** Driver app: offers go by push while the app is in the background. */
+  | { type: 'app_state'; state: 'active' | 'background' }
   | { type: 'offer_response'; trip_id: string; accept: boolean }
   | { type: 'ping' };
 
@@ -115,13 +124,18 @@ export function connectLive(
 export function applyTripMessage(trips: LiveTrip[], msg: LiveServerMessage): LiveTrip[] {
   if (msg.type === 'hello') {
     const ids = new Set(msg.trips.map((t) => t.id));
-    return [...msg.trips, ...trips.filter((t) => !ids.has(t.id))];
+    const prev = new Map(trips.map((t) => [t.id, t]));
+    // Keep the trail drawn so far across reconnects.
+    return [...msg.trips.map((t) => ({ ...t, driver_trail: prev.get(t.id)?.driver_trail })), ...trips.filter((t) => !ids.has(t.id))];
   }
   if (msg.type === 'trip') {
     return trips.some((t) => t.id === msg.trip.id) ? trips.map((t) => (t.id === msg.trip.id ? { ...t, ...msg.trip } : t)) : [msg.trip, ...trips];
   }
   if (msg.type === 'driver_location') {
-    return trips.map((t) => (t.id === msg.trip_id ? { ...t, driver_location: { lat: msg.lat, lng: msg.lng } } : t));
+    const at = { lat: msg.lat, lng: msg.lng };
+    return trips.map((t) => (t.id === msg.trip_id
+      ? { ...t, driver_location: at, driver_heading: msg.heading ?? t.driver_heading ?? null, driver_trail: appendTrail(t.driver_trail ?? [], at) }
+      : t));
   }
   return trips;
 }
@@ -137,4 +151,23 @@ export function nextStep(t: Pick<LiveTrip, 'service_type' | 'status'>): 'arrived
     case 'in_progress': case 'picked_up': return 'completed';
     default: return null;
   }
+}
+
+const toRad = (d: number) => (d * Math.PI) / 180;
+function metres(a: LatLng, b: LatLng) {
+  const x = toRad(b.lng - a.lng) * Math.cos(toRad((a.lat + b.lat) / 2));
+  return Math.hypot(x, toRad(b.lat - a.lat)) * 6_371_000;
+}
+
+/** Add a position to a trail, skipping jitter under `minM` metres and keeping the last `max` points. */
+export function appendTrail(trail: LatLng[], at: LatLng, minM = 10, max = 500): LatLng[] {
+  const last = trail[trail.length - 1];
+  if (last && metres(last, at) < minM) return trail;
+  const next = [...trail, at];
+  return next.length > max ? next.slice(next.length - max) : next;
+}
+
+/** Merge a trail fetched from the server with points received live since (server first, deduplicated by time order). */
+export function mergeTrail(server: LatLng[], live: LatLng[] = []): LatLng[] {
+  return live.reduce((t, p) => appendTrail(t, p), server.slice(-500));
 }
