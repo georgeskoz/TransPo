@@ -10,6 +10,7 @@ import { registerLive, type LiveOptions } from './live/routes';
 import { authOptionsFromEnv, registerAuth, requireDriver, type AuthOptions } from './auth';
 import { registerDocuments } from './documents';
 import { storeFromEnv, type ObjectStore } from './storage';
+import { Notifier, pushSenderFromEnv, type PushSender } from './push';
 
 /** Road distance/duration between two points. Swap for OSRM/Valhalla/Google Routes. */
 export interface RouteProvider {
@@ -48,7 +49,7 @@ const OnboardingQuery = z.object({
 
 export { QuoteBody };
 
-export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; store?: ObjectStore; logger?: boolean; auth?: AuthOptions; live?: LiveOptions }): FastifyInstance & { live: ReturnType<typeof registerLive> } {
+export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; store?: ObjectStore; logger?: boolean; auth?: AuthOptions; live?: LiveOptions; push?: PushSender | null }): FastifyInstance & { live: ReturnType<typeof registerLive> } {
   const app = Fastify({ logger: opts.logger ?? false, trustProxy: process.env.TRUST_PROXY === '1' });
   const repo = new Repo(opts.db);
   const routes = opts.routes ?? roughRoute;
@@ -104,7 +105,15 @@ export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; store?: Ob
     return { jurisdiction: p.chain.map((c) => c.code), route: p.route, estimate: p.q, tax_profile_ids: p.tax.ids };
   });
 
-  const live = registerLive(app, { db: opts.db, repo, options: opts.live });
+  // Push notifications: PUSH_PROVIDER=expo|log|off (see push.ts). Tests pass a MemoryPushSender.
+  const pushSender = opts.push !== undefined ? opts.push : pushSenderFromEnv(process.env, (m) => app.log.info(m));
+  const notifier = pushSender ? new Notifier(opts.db, pushSender, (m, e) => app.log.error(e, m)) : null;
+  if (notifier && pushSender?.receipts) {
+    const timer = setInterval(() => { notifier.checkReceipts().catch((e) => app.log.error(e, 'push receipts')); }, 15 * 60_000);
+    timer.unref();
+    app.addHook('onClose', async () => clearInterval(timer));
+  }
+  const live = registerLive(app, { db: opts.db, repo, options: opts.live, notifier });
   registerV2(app, { db: opts.db, repo, store, price: (b) => price(QuoteBody.parse(b)), onTripCreated: (id) => live.dispatcher.start(id) });
 
   registerDocuments(app, { db: opts.db, store });
