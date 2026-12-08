@@ -10,5 +10,8 @@
     "react": "19.3.0",
     "react-native": "0.88.1",
     "@types/react": "~19.3.0"
+  },
+  "dependencies": {
+    "@transpo/client": "workspace:*"
   }
 }
