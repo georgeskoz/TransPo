@@ -12,7 +12,7 @@
  *  - Ottawa per-trip fees for PTCs (press reports a $0.10 accessibility fee); not for taxicabs.
  *  - Whether YOW's $5.56 taxi pickup fee is HST-inclusive.
  */
-import type { TariffProfile, TaxRules } from './types.js';
+import type { TariffProfile, TaxRules } from './types';
 
 export const QC_TAX: TaxRules = {
   components: [

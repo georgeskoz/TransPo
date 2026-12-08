@@ -1,7 +1,7 @@
 // Integration tests against a real PostgreSQL + PostGIS database (migrated + seeded).
 // Run with DATABASE_URL set; skipped otherwise.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { buildApp, createPool, type RouteProvider } from '../src/app.js';
+import { buildApp, createPool, type RouteProvider } from '../src/app';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 10_000, duration_s: 900 }; } };
@@ -18,6 +18,7 @@ describe.skipIf(!url)('API (PostGIS)', () => {
   const ids = { courier: '20000000-0000-0000-0000-000000000001', taxi: '20000000-0000-0000-0000-000000000002' };
 
   beforeAll(async () => {
+    process.env.ADMIN_TOKEN = 'test-admin';
     await db.query(`INSERT INTO users (id) VALUES ('10000000-0000-0000-0000-0000000000a1'), ('10000000-0000-0000-0000-0000000000a2') ON CONFLICT DO NOTHING`);
     await db.query(`DELETE FROM drivers WHERE id = ANY($1)`, [[ids.courier, ids.taxi]]);
     await db.query(`INSERT INTO drivers (id, user_id, driver_class, status) VALUES
@@ -25,6 +26,7 @@ describe.skipIf(!url)('API (PostGIS)', () => {
       ($2, '10000000-0000-0000-0000-0000000000a2', 'taxi_and_delivery', 'approved')`, [ids.courier, ids.taxi]);
   });
   afterAll(async () => {
+    await db.query(`DELETE FROM trips WHERE customer_id = '10000000-0000-0000-0000-0000000000a1'`);
     await db.query(`DELETE FROM drivers WHERE id = ANY($1)`, [[ids.courier, ids.taxi]]);
     await app.close();
     await db.end();
@@ -95,6 +97,76 @@ describe.skipIf(!url)('API (PostGIS)', () => {
 
     it('requires authentication', async () => {
       expect((await post('/v1/drivers/me/mode', { mode: 'parcel' })).statusCode).toBe(401);
+    });
+  });
+
+  describe('POST /v1/trips', () => {
+    const rider = '10000000-0000-0000-0000-0000000000a1';
+    it('requires a signed-in rider', async () => {
+      expect((await post('/v1/trips', { service_type: 'taxi', pickup: PARLIAMENT, dropoff: YOW })).statusCode).toBe(401);
+    });
+    it('stores a taxi trip with the quote snapshot', async () => {
+      const res = await post('/v1/trips', { service_type: 'taxi', operator_type: 'taxi', pickup: LAC_LEAMY, dropoff: YOW, requested_at: DAY }, { 'x-user-id': rider });
+      expect(res.statusCode).toBe(201);
+      const trip = res.json();
+      expect(trip.status).toBe('requested');
+      const row = (await db.query('SELECT fees_cents, tax_breakdown, quote FROM trips WHERE id = $1', [trip.id])).rows[0];
+      expect(row.fees_cents).toBe(90);
+      expect(Object.keys(row.tax_breakdown)).toEqual(['GST', 'QST']);
+      await db.query('DELETE FROM trips WHERE id = $1', [trip.id]);
+    });
+    it('stores parcels with a hashed delivery PIN shown once', async () => {
+      const res = await post('/v1/trips', {
+        service_type: 'parcel', pickup: PARLIAMENT, dropoff: LAC_LEAMY, requested_at: DAY,
+        parcel: { size: 'small', weight_kg: 1.2, recipient_name: 'Marie', recipient_phone: '819-555-0100' },
+      }, { 'x-user-id': rider });
+      expect(res.statusCode).toBe(201);
+      const pin = res.json().delivery_pin;
+      expect(pin).toMatch(/^\d{4}$/);
+      const p = (await db.query(`SELECT otp_hash = crypt($2, otp_hash) AS ok, otp_hash <> $2 AS hashed FROM parcels WHERE trip_id = $1`, [res.json().id, pin])).rows[0];
+      expect(p).toEqual({ ok: true, hashed: true });
+      await db.query('DELETE FROM trips WHERE id = $1', [res.json().id]);
+    });
+    it('rejects a parcel request without parcel details', async () => {
+      expect((await post('/v1/trips', { service_type: 'parcel', pickup: PARLIAMENT, dropoff: YOW }, { 'x-user-id': rider })).statusCode).toBe(400);
+    });
+  });
+
+  describe('driver profile and onboarding submission', () => {
+    it('GET /v1/drivers/me returns capability flags', async () => {
+      const res = await app.inject({ url: '/v1/drivers/me', headers: { 'x-driver-id': ids.courier } });
+      expect(res.json()).toMatchObject({ driver_class: 'delivery_only', can_drive_taxi: false, can_deliver_parcel: true });
+    });
+    it('validates a submission against the form for that location', async () => {
+      const res = await post('/v1/onboarding/submissions', { ...PARLIAMENT, class: 'taxi_and_delivery', values: { hst_number: 'abc' } });
+      expect(res.json().jurisdiction_code).toBe('CA-ON-OTTAWA');
+      expect(res.json().errors).toContainEqual({ key: 'hst_number', code: 'pattern' });
+    });
+  });
+
+  describe('admin', () => {
+    it('refuses requests without the admin token', async () => {
+      expect((await app.inject({ url: '/v1/admin/tariffs' })).statusCode).toBe(403);
+    });
+    it('lists tariffs', async () => {
+      const res = await app.inject({ url: '/v1/admin/tariffs', headers: { 'x-admin-token': 'test-admin' } });
+      expect(res.json().map((t: any) => t.jurisdiction_code)).toEqual(expect.arrayContaining(['CA-QC', 'CA-ON-OTTAWA', 'CA']));
+    });
+    it('unlocks taxi only when the last required Ottawa document is verified', async () => {
+      await db.query('UPDATE drivers SET taxi_approved = false, active_mode = $2 WHERE id = $1', [ids.taxi, 'offline']);
+      const ott = (await db.query(`SELECT id FROM jurisdictions WHERE code = 'CA-ON-OTTAWA'`)).rows[0].id;
+      const keys = ['on_class_g_license', 'ottawa_vfh_driver_license', 'accessible_taxi_training', 'vulnerable_sector_check', 'driving_abstract', 'mto_safety_cert', 'liability_insurance_2m'];
+      const permitIds: string[] = [];
+      for (const k of keys) {
+        permitIds.push((await db.query(`INSERT INTO driver_permits (driver_id, jurisdiction_id, permit_type, expires_at) VALUES ($1, $2, $3, '2030-01-01') RETURNING id`, [ids.taxi, ott, k])).rows[0].id);
+      }
+      const verify = (id: string) => post(`/v1/admin/permits/${id}/verify`, { decision: 'verified' }, { 'x-admin-token': 'test-admin' });
+      const pending = await app.inject({ url: '/v1/admin/permits', headers: { 'x-admin-token': 'test-admin' } });
+      expect(pending.json().filter((p: any) => p.driver_id === ids.taxi)).toHaveLength(keys.length);
+      for (const id of permitIds.slice(0, -1)) expect((await verify(id)).json().taxi_unlocked).toBe(false);
+      expect((await verify(permitIds.at(-1)!)).json().taxi_unlocked).toBe(true);
+      expect((await db.query('SELECT taxi_approved FROM drivers WHERE id = $1', [ids.taxi])).rows[0].taxi_approved).toBe(true);
+      await db.query('DELETE FROM driver_permits WHERE driver_id = $1', [ids.taxi]);
     });
   });
 

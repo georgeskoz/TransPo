@@ -1,4 +1,4 @@
-import type { Quote, QuoteInput, QuoteLine, TariffProfile, TaxRules, TaxComponent } from './types.js';
+import type { Quote, QuoteInput, QuoteLine, TariffProfile, TaxRules, TaxComponent } from './types';
 
 /** Round half away from zero to whole cents. Inputs are in (fractional) cents. */
 export function roundCents(x: number): number {

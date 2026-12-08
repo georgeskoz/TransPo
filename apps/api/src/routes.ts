@@ -1,0 +1,174 @@
+import type { FastifyInstance } from 'fastify';
+import type pg from 'pg';
+import { z } from 'zod';
+import type { Quote, TariffProfile } from '@transpo/pricing';
+import { allPermitsVerified, validateSubmission, type OnboardingSchema } from '@transpo/onboarding';
+import type { Repo, JurisdictionLevel } from './repo';
+import { bundledSchema } from './schemas';
+
+type Priced =
+  | { error: { status: number; body: Record<string, unknown> } }
+  | { chain: JurisdictionLevel[]; tariff: TariffProfile; tax: { ids: string[] }; route: { distance_m: number; duration_s: number }; q: Quote };
+
+const point = z.object({ lat: z.number(), lng: z.number() });
+const TripBody = z.object({
+  service_type: z.enum(['taxi', 'parcel']),
+  pickup: point,
+  dropoff: point,
+  pickup_address: z.string().max(300).optional(),
+  dropoff_address: z.string().max(300).optional(),
+  scheduled_for: z.string().datetime().optional(),
+  parcel: z.object({
+    size: z.enum(['small', 'medium', 'large']),
+    weight_kg: z.number().positive().max(50),
+    recipient_name: z.string().min(1).max(120),
+    recipient_phone: z.string().min(7).max(30),
+    instructions: z.string().max(500).optional(),
+    is_express: z.boolean().default(false),
+  }).optional(),
+}).passthrough();
+
+const SubmissionBody = z.object({
+  lat: z.number(), lng: z.number(),
+  class: z.enum(['taxi_and_delivery', 'delivery_only']),
+  values: z.record(z.unknown()),
+});
+
+/** Trips, driver profile, onboarding submissions and admin endpoints used by the apps. */
+export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; price: (body: unknown) => Promise<Priced> }) {
+  const { db, repo } = deps;
+
+  async function schemaFor(lat: number, lng: number, cls: string): Promise<OnboardingSchema | null> {
+    const chain = await repo.jurisdictionChain(lat, lng);
+    if (!chain.length) return null;
+    return (await repo.publishedOnboardingSchema(chain, cls)) ?? bundledSchema(chain.map((c) => c.code), cls);
+  }
+
+  // ------------------------------------------------------------------ rider: trips
+  // TODO(auth): x-user-id stands in for the authenticated rider.
+  app.post('/v1/trips', async (req, reply) => {
+    const userId = req.headers['x-user-id'];
+    if (typeof userId !== 'string') return reply.status(401).send({ error: 'unauthenticated' });
+    const body = TripBody.parse(req.body);
+    if (body.service_type === 'parcel' && !body.parcel) return reply.status(400).send({ error: 'parcel_details_required' });
+    const p = await deps.price(req.body);
+    if ('error' in p) return reply.status(p.error.status).send(p.error.body);
+
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows } = await client.query(
+        `INSERT INTO trips (service_type, customer_id, jurisdiction_id, tariff_id, tax_profile_id, pickup_point, dropoff_point,
+                            pickup_address, dropoff_address, scheduled_for, quote, distance_m, fare_cents, fees_cents,
+                            tax_breakdown, tip_cents, total_cents, platform_fee_cents)
+         VALUES ($1, $2, $3, $4, $5, ST_MakePoint($6, $7)::geography, ST_MakePoint($8, $9)::geography,
+                 $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+         RETURNING id, service_type, status, total_cents, pickup_address, dropoff_address, requested_at`,
+        [
+          body.service_type, userId, p.chain[0]!.id, p.tariff.id, p.tax.ids[0],
+          body.pickup.lng, body.pickup.lat, body.dropoff.lng, body.dropoff.lat,
+          body.pickup_address ?? null, body.dropoff_address ?? null, body.scheduled_for ?? null, p.q, p.route.distance_m,
+          p.q.fare_cents, p.q.fees.reduce((a, f) => a + f.amount_cents, 0),
+          Object.fromEntries(p.q.taxes.map((t) => [t.code, t.amount_cents])), p.q.tip_cents, p.q.total_cents,
+          p.q.driver_payout.platform_fee_cents,
+        ],
+      );
+      const trip = rows[0];
+      if (body.parcel) {
+        const otp = String(Math.floor(1000 + Math.random() * 9000));
+        await client.query(
+          `INSERT INTO parcels (trip_id, size, weight_kg, is_express, recipient_name, recipient_phone, instructions, otp_hash)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, crypt($8, gen_salt('bf')))`,
+          [trip.id, body.parcel.size, body.parcel.weight_kg, body.parcel.is_express, body.parcel.recipient_name,
+            body.parcel.recipient_phone, body.parcel.instructions ?? null, otp],
+        );
+        trip.delivery_pin = otp; // shown once to the sender, who shares it with the recipient
+      }
+      await client.query('COMMIT');
+      // Next step: enqueue dispatch (packages/dispatch) for this trip.
+      return reply.status(201).send(trip);
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
+  });
+
+  // ------------------------------------------------------------------ driver profile
+  app.get('/v1/drivers/me', async (req, reply) => {
+    const id = req.headers['x-driver-id'];
+    if (typeof id !== 'string') return reply.status(401).send({ error: 'unauthenticated' });
+    const { rows } = await db.query(
+      `SELECT id, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type
+         FROM drivers WHERE id = $1`, [id]);
+    return rows[0] ?? reply.status(404).send({ error: 'driver_not_found' });
+  });
+
+  // ------------------------------------------------------------------ onboarding submission
+  app.post('/v1/onboarding/submissions', async (req, reply) => {
+    const body = SubmissionBody.parse(req.body);
+    const schema = await schemaFor(body.lat, body.lng, body.class);
+    if (!schema) return reply.status(422).send({ error: 'outside_service_area' });
+    const errors = validateSubmission(schema, body.values as never);
+    // Next step: store permit rows + uploaded documents for the signed-in driver.
+    return { errors, jurisdiction_code: schema.jurisdiction_code };
+  });
+
+  // ------------------------------------------------------------------ admin
+  // TODO(auth): replace the shared token with admin accounts and roles.
+  app.addHook('onRequest', async (req, reply) => {
+    if (!req.url.startsWith('/v1/admin/') || req.method === 'OPTIONS') return;
+    const token = process.env.ADMIN_TOKEN;
+    if (!token || req.headers['x-admin-token'] !== token) return reply.status(403).send({ error: 'forbidden' });
+  });
+
+  app.get('/v1/admin/tariffs', async () => {
+    const { rows } = await db.query(
+      `SELECT t.id, j.code AS jurisdiction_code, t.service_type, t.period, to_char(t.window_start, 'HH24:MI') AS window_start,
+              to_char(t.window_end, 'HH24:MI') AS window_end, t.base_fare_cents, t.per_km_cents::float AS per_km_cents,
+              t.per_min_wait_cents::float AS per_min_wait_cents, t.taxes_included, t.max_surge_multiplier::float AS max_surge_multiplier, t.multiplier::float AS multiplier, t.version
+         FROM tariff_profiles t JOIN jurisdictions j ON j.id = t.jurisdiction_id
+        WHERE t.is_active ORDER BY j.code, t.service_type, t.period, t.version DESC`);
+    return rows;
+  });
+
+  app.get('/v1/admin/permits', async (req) => {
+    const status = z.object({ status: z.enum(['pending', 'verified', 'rejected', 'expired']).default('pending') }).parse(req.query).status;
+    const { rows } = await db.query(
+      `SELECT p.id, p.driver_id, u.full_name AS driver_name, j.code AS jurisdiction_code, p.permit_type,
+              to_char(p.expires_at, 'YYYY-MM-DD') AS expires_at, p.created_at
+         FROM driver_permits p JOIN drivers d ON d.id = p.driver_id JOIN users u ON u.id = d.user_id
+         JOIN jurisdictions j ON j.id = p.jurisdiction_id
+        WHERE p.verified_status = $1 ORDER BY p.created_at`, [status]);
+    return rows;
+  });
+
+  app.post('/v1/admin/permits/:id/verify', async (req, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const { decision } = z.object({ decision: z.enum(['verified', 'rejected']) }).parse(req.body);
+    const { rows } = await db.query(
+      `UPDATE driver_permits SET verified_status = $2, reviewed_at = now() WHERE id = $1 AND verified_status = 'pending'
+       RETURNING id, driver_id, jurisdiction_id, verified_status`, [id, decision]);
+    const permit = rows[0];
+    if (!permit) return reply.status(404).send({ error: 'pending_permit_not_found' });
+
+    // Unlock taxi once every required document for the driver's taxi form is verified.
+    let taxiUnlocked = false;
+    const d = (await db.query(`SELECT driver_class FROM drivers WHERE id = $1`, [permit.driver_id])).rows[0];
+    if (decision === 'verified' && d?.driver_class === 'taxi_and_delivery') {
+      const j = (await db.query(
+        `SELECT ST_Y(ST_PointOnSurface(boundary)) AS lat, ST_X(ST_PointOnSurface(boundary)) AS lng FROM jurisdictions WHERE id = $1`,
+        [permit.jurisdiction_id])).rows[0];
+      const schema = j ? await schemaFor(j.lat, j.lng, 'taxi_and_delivery') : null;
+      const permits = (await db.query(
+        `SELECT permit_type, verified_status, to_char(expires_at, 'YYYY-MM-DD') AS expires_at FROM driver_permits WHERE driver_id = $1`,
+        [permit.driver_id])).rows;
+      if (schema && allPermitsVerified(schema, permits)) {
+        await db.query(`UPDATE drivers SET taxi_approved = true WHERE id = $1`, [permit.driver_id]);
+        taxiUnlocked = true;
+      }
+    }
+    return { id: permit.id, verified_status: permit.verified_status, taxi_unlocked: taxiUnlocked };
+  });
+}

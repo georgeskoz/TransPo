@@ -7,14 +7,16 @@ provinces are added through configuration (geofences, tariffs, tax profiles, onb
 
 ```
 apps/
-  api/            Fastify + TypeScript API (quotes, driver mode, onboarding schema so far)
-  rider-app/      Expo React Native: book a ride / send a package   (placeholder)
-  driver-app/     Expo React Native: onboarding, modes, meter         (placeholder)
-  admin-portal/   Next.js: tariffs, taxes, schemas, permit review     (placeholder)
+  api/            Fastify + TypeScript API (quotes, trips, driver mode, onboarding, admin)
+  rider-app/      Expo React Native: Book a ride / Send a package, fr/en
+  driver-app/     Expo React Native: availability modes with taxi lock, onboarding forms, meter
+  admin-portal/   Next.js: tariffs with fare simulator, permit review queue
 packages/
   pricing/        Quote + tax engine (CTQ tax-included meter, redevance, GST/QST/HST, tips, payouts)
   dispatch/       H3 ring search, road-ETA ranking, timed offers, parcel batching
   onboarding/     Onboarding JSON schemas (fr/en) + submission validation
+  client/         Typed API client, French/English strings, demo mode
+  ui/             Shared React Native components (buttons, cards, segmented control…)
 db/
   migrations/     PostgreSQL + PostGIS schema
   seeds/          Dev data: Canada, QC, ON, Gatineau, Ottawa (placeholder polygons)
@@ -31,5 +33,20 @@ pnpm db:seed                             # migrations + dev seed
 pnpm test                                # unit tests; API tests run when DATABASE_URL is set
 pnpm --filter @transpo/api dev           # http://localhost:3000
 ```
+
+### Apps
+
+```bash
+# Rider and driver apps (Expo). Without EXPO_PUBLIC_API_URL they run in demo mode.
+pnpm --filter @transpo/rider-app start          # scan the QR code with Expo Go
+EXPO_PUBLIC_API_URL=http://<your-ip>:3000 EXPO_PUBLIC_USER_ID=<user uuid> pnpm --filter @transpo/rider-app start
+EXPO_PUBLIC_API_URL=http://<your-ip>:3000 EXPO_PUBLIC_DRIVER_ID=<driver uuid> pnpm --filter @transpo/driver-app start
+
+# Admin portal (needs ADMIN_TOKEN set on the API; type it in the portal's token box)
+NEXT_PUBLIC_API_URL=http://localhost:3000 pnpm --filter @transpo/admin-portal dev
+```
+
+Screenshots: `docs/screenshots/`. Sign-in is not built yet: the `x-user-id`, `x-driver-id` and
+`x-admin-token` headers stand in for it and must be replaced before any public release.
 
 Money is stored and computed in integer cents. All prices are CAD.

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_CONFIG, MemoryDriverStore, StraightLineEta, dispatchParcel, dispatchTaxi, isEligible, scoreParcelCandidate,
   type DriverState, type LatLng, type OfferChannel, type ParcelRequest,
-} from '../src/index.js';
+} from '../src/index';
 
 const PARLIAMENT = { lat: 45.4236, lng: -75.7009 }; // Ottawa side
 const MUSEUM_OF_HISTORY = { lat: 45.43, lng: -75.7092 }; // Gatineau side, ~900 m away across the river

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { allPermitsVerified, permitFieldKeys, validateSubmission, type OnboardingSchema } from '../src/index.js';
+import { allPermitsVerified, permitFieldKeys, validateSubmission, type OnboardingSchema } from '../src/index';
 
 const dir = join(__dirname, '..', 'schemas');
 const load = (f: string) => JSON.parse(readFileSync(join(dir, f), 'utf8')) as OnboardingSchema;

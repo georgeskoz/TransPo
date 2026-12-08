@@ -1,9 +1,9 @@
 import { gridDisk, gridRingUnsafe, latLngToCell } from 'h3-js';
 import type {
   DispatchConfig, DispatchRequest, DriverState, DriverStateStore, EtaProvider, OfferChannel, ParcelRequest,
-} from './types.js';
-import { DEFAULT_CONFIG } from './types.js';
-import { scoreParcelCandidate } from './batching.js';
+} from './types';
+import { DEFAULT_CONFIG } from './types';
+import { scoreParcelCandidate } from './batching';
 
 export function hasPermits(d: DriverState, required: string[]): boolean {
   const held = new Set(d.permits);

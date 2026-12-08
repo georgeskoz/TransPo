@@ -1,4 +1,4 @@
-import type { ServiceType, TariffProfile, TaxRules } from './types.js';
+import type { ServiceType, TariffProfile, TaxRules } from './types';
 
 /** 'HH:MM' wall-clock time in an IANA time zone. */
 export function localTimeHHMM(at: Date, timeZone: string): string {
