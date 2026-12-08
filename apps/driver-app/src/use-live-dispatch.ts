@@ -57,8 +57,8 @@ export function useLiveDispatch(api: TransPoClient, online: boolean) {
     show(undefined);
   }, []);
 
-  const advance = useCallback(async (trip: LiveTrip, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', pin?: string) => {
-    const next = await api.updateTripStatus(trip.id, status, pin);
+  const advance = useCallback(async (trip: LiveTrip, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', proof?: { pin?: string; photo_key?: string }) => {
+    const next = await api.updateTripStatus(trip.id, status, proof);
     setTrips((list) => list.map((t) => (t.id === next.id ? { ...t, ...next } : t)).filter(isActive));
   }, [api]);
 

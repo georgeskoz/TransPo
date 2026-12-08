@@ -63,3 +63,17 @@ ON CONFLICT DO NOTHING;
 -- Backdate seed rows so historical quotes in tests resolve (CTQ rates in force since 2022-09-12).
 UPDATE tariff_profiles SET effective_from = '2022-09-12' WHERE version = 1 AND created_by IS NULL AND effective_from > '2022-09-12';
 UPDATE tax_profiles    SET effective_from = '2022-09-12' WHERE version = 1 AND created_by IS NULL AND effective_from > '2022-09-12';
+
+-- Parcel tariff v2 (2026-12): size/weight tier surcharges and demand pricing up to 2.0x.
+-- Amounts are placeholders to tune from the Admin Portal; they match DEFAULT_PARCEL_SURCHARGES.
+INSERT INTO tariff_profiles (jurisdiction_id, service_type, period, window_start, window_end, base_fare_cents, per_km_cents, per_min_wait_cents,
+                             multiplier, max_surge_multiplier, surcharges, version, effective_from)
+SELECT id, 'parcel', p.period, p.ws::time, p.we::time, 450, 145, 35, p.mult, 2.0,
+  '[{"code":"PARCEL_MEDIUM","label":"Medium parcel","amount_cents":300,"applies_when":"parcel_medium","taxable":true},
+    {"code":"PARCEL_LARGE","label":"Large parcel","amount_cents":700,"applies_when":"parcel_large","taxable":true},
+    {"code":"PARCEL_HEAVY","label":"Heavy parcel (over 30 kg)","amount_cents":1000,"applies_when":"parcel_heavy","taxable":true},
+    {"code":"PARCEL_EXPRESS","label":"Express (direct, no other stops)","amount_cents":600,"applies_when":"parcel_express","taxable":true}]',
+  2, '2026-12-01'
+FROM jurisdictions, (VALUES ('day', '05:00', '22:59', 1.0), ('night', '23:00', '04:59', 1.1)) AS p(period, ws, we, mult)
+WHERE code = 'CA'
+ON CONFLICT DO NOTHING;

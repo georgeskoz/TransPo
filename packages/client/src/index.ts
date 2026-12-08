@@ -3,7 +3,7 @@
  * When no API URL is configured, the client runs in demo mode: quotes are computed locally
  * with the real pricing engine and the seed tariffs, so the apps can be tried without a server.
  */
-import { quote as priceQuote, mergeTaxRules, selectTariff, presets, type Quote } from '@transpo/pricing';
+import { quote as priceQuote, mergeTaxRules, parcelTier, selectTariff, presets, type Quote } from '@transpo/pricing';
 import type { OnboardingSchema, FieldError, SubmissionValue } from '@transpo/onboarding';
 import { GAZETTEER, haversineM, resolveJurisdiction, type GeoPlace, type LatLng } from '@transpo/geo';
 
@@ -45,12 +45,62 @@ export interface QuoteRequest {
   requested_at?: string;
   conditions?: string[];
   tip_rate?: number;
+  /** Parcels: size and weight set the price tier. */
+  parcel?: { size: ParcelSize; weight_kg: number; is_express?: boolean };
 }
+
+/** Tier a parcel is priced at: weight can move it up from the size the sender picked. */
+export interface ParcelTierInfo { tier: ParcelSize; heavy: boolean; upgraded: boolean }
 
 export interface QuoteResponse {
   jurisdiction: string[];
   route: { distance_m: number; duration_s: number };
   estimate: Quote;
+  parcel_tier?: ParcelTierInfo;
+}
+
+/** PIN: hand it over. Photo: leave at the door. pin_or_photo: PIN if someone answers, photo otherwise. */
+export type ProofRequired = 'pin' | 'photo' | 'pin_or_photo';
+
+export interface ParcelDetails {
+  size: ParcelSize;
+  weight_kg: number;
+  recipient_name: string;
+  recipient_phone: string;
+  pickup_instructions?: string;
+  dropoff_instructions?: string;
+  /** @deprecated use dropoff_instructions. */
+  instructions?: string;
+  is_express?: boolean;
+  proof_required?: ProofRequired;
+  /** Text the recipient the tracking link and PIN (default true). */
+  notify_recipient?: boolean;
+}
+
+/** GET /v1/track/:token, the public tracking page. */
+export interface TrackingView {
+  status: 'finding_courier' | 'courier_assigned' | 'on_the_way' | 'delivered' | 'cancelled' | 'not_delivered';
+  trip_status: Trip['status'];
+  parcel: { size: ParcelSize; is_express: boolean };
+  sender_first_name: string | null;
+  recipient_first_name: string | null;
+  dropoff_address: string | null;
+  dropoff: LatLng;
+  /** Only once the parcel is on its way. */
+  courier_location: LatLng | null;
+  eta_sec: number | null;
+  proof_method: 'pin' | 'photo' | null;
+  needs_pin: boolean;
+  timeline: { requested_at: string; picked_up_at: string | null; delivered_at: string | null; cancelled_at: string | null };
+}
+
+export interface DeliveryProof {
+  method: 'pin' | 'photo';
+  delivered_at: string;
+  picked_up_at: string | null;
+  /** Short-lived; resolve with absoluteUrl(). */
+  photo_url: string | null;
+  photo_expires_at: string | null;
 }
 
 export interface TripRequest extends QuoteRequest {
@@ -58,7 +108,7 @@ export interface TripRequest extends QuoteRequest {
   /** Shown to the driver on the offer. */
   pickup_address?: string;
   dropoff_address?: string;
-  parcel?: { size: ParcelSize; weight_kg: number; recipient_name: string; recipient_phone: string; instructions?: string; is_express?: boolean };
+  parcel?: ParcelDetails;
 }
 
 export interface Trip {
@@ -69,8 +119,14 @@ export interface Trip {
   pickup_address?: string;
   dropoff_address?: string;
   requested_at: string;
-  /** Parcels only: PIN the recipient gives the courier. Returned once at creation. */
+  /** Parcels only: PIN the recipient gives the courier. Returned once at creation (not for photo-only). */
   delivery_pin?: string;
+  /** Parcels only: public link to share with the recipient. */
+  tracking_url?: string;
+  tracking_token?: string;
+  parcel?: ParcelTierInfo & { size: ParcelSize; proof_required: ProofRequired };
+  /** The price as booked (demand pricing can move between quote and booking). */
+  estimate?: Quote;
 }
 
 export interface DriverProfile {
@@ -329,11 +385,18 @@ export function createClient(opts: ClientOptions = {}) {
       if (demo) {
         let q: QuoteResponse;
         try { q = demoQuote(req); } catch (e) { return Promise.reject(e); }
+        const proof = req.parcel?.proof_required ?? 'pin';
+        const id = `demo-${Date.now()}`;
         const trip: Trip = {
-          id: `demo-${Date.now()}`, service_type: req.service_type, status: 'requested', total_cents: q.estimate.total_cents,
-          requested_at: new Date().toISOString(), delivery_pin: req.parcel ? String(1000 + Math.floor(Math.random() * 9000)) : undefined,
+          id, service_type: req.service_type, status: 'requested', total_cents: q.estimate.total_cents,
+          requested_at: new Date().toISOString(), estimate: q.estimate,
+          delivery_pin: req.parcel && proof !== 'photo' ? String(1000 + Math.floor(Math.random() * 9000)) : undefined,
+          ...(req.parcel && q.parcel_tier ? {
+            tracking_token: id, tracking_url: `/track/${id}`,
+            parcel: { size: req.parcel.size, proof_required: proof, ...q.parcel_tier },
+          } : {}),
         };
-        setTimeout(() => demoLive!.riderRequested(trip, req.pickup, req.dropoff), 0);
+        setTimeout(() => demoLive!.riderRequested(trip, req.pickup, req.dropoff, req.parcel ? { proof: trip.parcel!.proof_required, recipient: req.parcel.recipient_name, dropoff_address: req.dropoff_address ?? null, size: trip.parcel!.tier } : undefined), 0);
         return Promise.resolve(trip);
       }
       return call('/v1/trips', { method: 'POST', body: JSON.stringify(req) });
@@ -345,10 +408,46 @@ export function createClient(opts: ClientOptions = {}) {
     cancelTrip(id: string): Promise<LiveTrip> {
       return demo ? Promise.resolve(demoLive!.cancel(id)) : call(`/v1/trips/${id}/cancel`, { method: 'POST', body: '{}' });
     },
-    /** Driver: arrived -> in_progress / picked_up -> completed. Parcels need the recipient's PIN to complete. */
-    async updateTripStatus(id: string, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', pin?: string): Promise<LiveTrip> {
-      if (!demo) return call(`/v1/trips/${id}/status`, { method: 'POST', body: JSON.stringify({ status, pin }) });
-      try { return demoLive!.advance(id, status, pin); } catch (e) { throw new ApiError(422, (e as Error).message); }
+    /**
+     * Driver: arrived -> in_progress / picked_up -> completed. Parcels need proof to complete:
+     * the recipient's PIN, or the storage key of a doorstep photo from uploadProofPhoto().
+     */
+    async updateTripStatus(id: string, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', proof?: string | { pin?: string; photo_key?: string }): Promise<LiveTrip> {
+      const p = typeof proof === 'string' ? { pin: proof } : proof ?? {};
+      if (!demo) return call(`/v1/trips/${id}/status`, { method: 'POST', body: JSON.stringify({ status, ...p }) });
+      try { return demoLive!.advance(id, status, p); } catch (e) { throw new ApiError(422, (e as Error).message); }
+    },
+    /** Courier: upload the doorstep photo for a parcel being carried; pass the key to updateTripStatus. */
+    async uploadProofPhoto(tripId: string, file: LocalFile): Promise<{ storage_key: string }> {
+      if (demo) return { storage_key: `pod/${tripId}/demo.jpg` };
+      const up = await call<DocumentUpload>(`/v1/trips/${tripId}/proof-photo/upload-url`, {
+        method: 'POST', body: JSON.stringify({ content_type: file.content_type }),
+      });
+      const blob = await (await f(file.uri)).blob();
+      if (blob.size > up.max_bytes) throw new ApiError(413, 'file_too_large');
+      const target = up.url.startsWith('/') ? `${base}${up.url}` : up.url;
+      const res = await f(target, { method: up.method, headers: up.headers, body: blob });
+      if (!res.ok) throw new ApiError(res.status, 'upload_failed');
+      return { storage_key: up.storage_key };
+    },
+    /** Sender: how a parcel was delivered, with a short-lived photo link. */
+    async deliveryProof(tripId: string): Promise<DeliveryProof> {
+      if (demo) { try { return demoLive!.proof(tripId); } catch (e) { throw new ApiError(404, (e as Error).message); } }
+      const p = await call<DeliveryProof>(`/v1/trips/${tripId}/proof`);
+      return { ...p, photo_url: p.photo_url && p.photo_url.startsWith('/') ? `${base}${p.photo_url}` : p.photo_url };
+    },
+    /** Sender: a new tracking link; the previous one stops working. */
+    newTrackingLink(tripId: string): Promise<{ tracking_url: string; tracking_token: string }> {
+      if (demo) return Promise.resolve({ tracking_url: `/track/${tripId}`, tracking_token: tripId });
+      return call(`/v1/trips/${tripId}/tracking-link`, { method: 'POST', body: '{}' });
+    },
+    /** Public tracking page data. No sign-in needed. */
+    async track(token: string): Promise<TrackingView> {
+      if (demo) { try { return demoLive!.track(token); } catch (e) { throw new ApiError(404, (e as Error).message); } }
+      const res = await f(`${base}/v1/track/${encodeURIComponent(token)}`);
+      const body = await res.json().catch(() => ({}));
+      if (!res.ok) throw new ApiError(res.status, body.error ?? 'request_failed');
+      return body as TrackingView;
     },
     /** Driver: position update over HTTP, for background location when the socket is closed. */
     sendLocation(at: LatLng): Promise<{ ok: true }> {
@@ -441,13 +540,17 @@ export function demoQuote(req: QuoteRequest): QuoteResponse {
     ? { codes: j.codes, tariffs: [[], [p.CTQ_DAY, p.CTQ_NIGHT], [p.PARCEL_DAY, p.PARCEL_NIGHT]], tax: [null, p.QC_TAX, null] }
     : { codes: j.codes, tariffs: [[p.OTTAWA_TAXI], [], [p.PARCEL_DAY, p.PARCEL_NIGHT]], tax: [p.OTTAWA_TAX, p.ON_TAX, null] };
   const tariff = selectTariff(chain.tariffs, req.service_type, at, 'America/Toronto');
+  const tier = req.service_type === 'parcel' && req.parcel ? parcelTier(req.parcel) : null;
   const estimate = priceQuote(tariff, mergeTaxRules(chain.tax), {
     service_type: req.service_type,
     operator_type: req.operator_type ?? 'ptc',
     distance_m,
     wait_seconds: 0,
-    conditions: req.conditions,
+    conditions: [...(req.conditions ?? []).filter((c) => !c.startsWith('parcel_')), ...(tier?.conditions ?? [])],
     tip_rate: req.tip_rate,
   });
-  return { jurisdiction: chain.codes, route: { distance_m, duration_s }, estimate };
+  return {
+    jurisdiction: chain.codes, route: { distance_m, duration_s }, estimate,
+    ...(tier ? { parcel_tier: { tier: tier.tier, heavy: tier.heavy, upgraded: tier.upgraded } } : {}),
+  };
 }

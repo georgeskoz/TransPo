@@ -41,13 +41,15 @@ function Pin({ v, at, label, color }: { v: Viewport; at: LatLng; label: string; 
  * under the finger. The base map is a static image from the provider (no native map SDK,
  * so it runs in Expo Go and on web); demo mode draws a schematic with the river.
  */
-export function MapPreview({ pickup, dropoff, path, onTap, hint }: {
+export function MapPreview({ pickup, dropoff, path, onTap, hint, courier }: {
   pickup?: LatLng; dropoff?: LatLng; path?: LatLng[]; onTap?: (p: LatLng) => void; hint?: string;
+  /** Live courier position (tracking page). */
+  courier?: LatLng | null;
 }) {
   const { geo } = useApp();
   const [width, setWidth] = useState(0);
   const [zoomDelta, setZoomDelta] = useState(0);
-  const pts = [pickup, dropoff].filter((p): p is LatLng => !!p);
+  const pts = [pickup, dropoff, courier].filter((p): p is LatLng => !!p);
   useEffect(() => setZoomDelta(0), [pickup?.lat, pickup?.lng, dropoff?.lat, dropoff?.lng]);
   const fit = fitViewport(path && path.length > 1 ? [...pts, ...path] : pts, width || 1, HEIGHT, SERVICE_CENTER);
   const v: Viewport = { ...fit, zoom: Math.max(8, Math.min(17, fit.zoom + zoomDelta)) };
@@ -69,6 +71,7 @@ export function MapPreview({ pickup, dropoff, path, onTap, hint }: {
           {path && path.length > 1 ? <Polyline v={v} path={path} color={colors.brand} width={4} /> : null}
           {pickup ? <Pin v={v} at={pickup} label="A" color={colors.brand} /> : null}
           {dropoff ? <Pin v={v} at={dropoff} label="B" color={colors.parcel} /> : null}
+          {courier ? <Pin v={v} at={courier} label="🛵" color={colors.ink} /> : null}
           {url ? null : AREA_LABELS.map((a) => {
             const p = toScreen(v, a.at);
             return <Text key={a.text} pointerEvents="none" style={{ position: 'absolute', left: p.x - 60, top: p.y - 8, width: 120, textAlign: 'center', color: colors.muted, fontWeight: '600', fontSize: 12 }}>{a.text}</Text>;

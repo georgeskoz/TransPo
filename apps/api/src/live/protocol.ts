@@ -17,7 +17,24 @@ export interface LiveTrip {
   total_cents: number;
   /** Driver messages only. */
   payout_cents?: number;
-  parcel?: { size: 'small' | 'medium' | 'large'; is_express: boolean; recipient_name?: string | null; instructions?: string | null };
+  parcel?: {
+    /** Tier the parcel was priced and dispatched at (weight can raise the size the sender picked). */
+    size: 'small' | 'medium' | 'large';
+    is_express: boolean;
+    /** Over 30 kg. */
+    heavy?: boolean;
+    /** What the courier must collect to finish. */
+    proof_required: 'pin' | 'photo' | 'pin_or_photo';
+    /** Once delivered. */
+    pod_method?: 'pin' | 'photo' | null;
+    delivered_at?: string;
+    /** Driver messages only. */
+    recipient_name?: string | null;
+    pickup_instructions?: string | null;
+    dropoff_instructions?: string | null;
+    /** @deprecated same as dropoff_instructions. */
+    instructions?: string | null;
+  };
   /** Rider messages only, once a driver is assigned. */
   driver_location?: { lat: number; lng: number } | null;
 }

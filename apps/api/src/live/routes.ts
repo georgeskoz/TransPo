@@ -8,6 +8,8 @@ import { LiveHub } from './hub';
 import { Dispatcher, toLiveTrip, type DispatcherOptions } from './dispatcher';
 import { ClientMessage, type ServerMessage } from './protocol';
 import { requireDriver, requireRole } from '../auth';
+import { ProofError, recordDelivery } from '../parcels';
+import type { ObjectStore } from '../storage';
 
 export interface LiveOptions extends DispatcherOptions { staleAfterMs?: number }
 
@@ -29,13 +31,14 @@ async function liveIdentity(req: FastifyRequest, db: pg.Pool): Promise<{ role: '
 const uuid = z.string().uuid();
 const StatusBody = z.object({
   status: z.enum(['arrived', 'in_progress', 'picked_up', 'completed']),
-  /** Parcels: the recipient's delivery PIN, required to complete. */
+  /** Parcels: the recipient's delivery PIN, or a doorstep photo, to complete (see proof_required). */
   pin: z.string().regex(/^\d{4}$/).optional(),
+  photo_key: z.string().max(200).optional(),
 });
 const LocationBody = z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) });
 
 /** Live dispatch: websocket feed, driver location, offers, and trip status changes. */
-export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; options?: LiveOptions }) {
+export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; store: ObjectStore; options?: LiveOptions }) {
   const hub = new LiveHub({ staleAfterMs: deps.options?.staleAfterMs });
   const dispatcher = new Dispatcher(deps.db, deps.repo, hub, deps.options);
   const { db } = deps;
@@ -156,10 +159,16 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     try {
       await client.query('BEGIN');
       if (row.service_type === 'parcel' && body.status === 'completed') {
-        if (!body.pin) { await client.query('ROLLBACK'); return reply.status(400).send({ error: 'delivery_pin_required' }); }
-        const ok = await client.query(
-          `UPDATE parcels SET delivered_at = now() WHERE trip_id = $1 AND otp_hash = crypt($2, otp_hash) RETURNING id`, [id, body.pin]);
-        if (!ok.rowCount) { await client.query('ROLLBACK'); return reply.status(422).send({ error: 'wrong_delivery_pin' }); }
+        try {
+          await recordDelivery(client, deps.store, id, { pin: body.pin, photo_key: body.photo_key });
+        } catch (e) {
+          await client.query('ROLLBACK');
+          if (e instanceof ProofError) return reply.status(e.status).send({ error: e.code });
+          throw e;
+        }
+      }
+      if (row.service_type === 'parcel' && body.status === 'picked_up') {
+        await client.query(`UPDATE parcels SET picked_up_at = now() WHERE trip_id = $1`, [id]);
       }
       const upd = await client.query(
         `UPDATE trips SET status = $3, completed_at = CASE WHEN $3 = 'completed' THEN now() ELSE completed_at END

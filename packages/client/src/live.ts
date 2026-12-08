@@ -17,7 +17,22 @@ export interface LiveTrip {
   dropoff_address: string | null;
   total_cents: number;
   payout_cents?: number;
-  parcel?: { size: 'small' | 'medium' | 'large'; is_express: boolean; recipient_name?: string | null; instructions?: string | null };
+  parcel?: {
+    /** Tier the parcel is priced and carried at (weight can raise the size the sender picked). */
+    size: 'small' | 'medium' | 'large';
+    is_express: boolean;
+    heavy?: boolean;
+    /** What the courier must collect to finish. */
+    proof_required?: 'pin' | 'photo' | 'pin_or_photo';
+    pod_method?: 'pin' | 'photo' | null;
+    delivered_at?: string;
+    /** Driver only. */
+    recipient_name?: string | null;
+    pickup_instructions?: string | null;
+    dropoff_instructions?: string | null;
+    /** @deprecated same as dropoff_instructions. */
+    instructions?: string | null;
+  };
   driver_location?: LatLng | null;
 }
 
