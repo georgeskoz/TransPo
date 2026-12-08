@@ -89,6 +89,29 @@ describe.skipIf(!url)('API (PostGIS)', () => {
       expect(body.estimate.fare_cents).toBe(450 + 1450);
     });
 
+    it('uses the official city limits: Aylmer and Hull are Quebec, ByWard and downtown Ottawa are Ontario', async () => {
+      const cases: [{ lat: number; lng: number }, string[], string[]][] = [
+        [{ lat: 45.3964, lng: -75.8445 }, ['CA-QC-GATINEAU', 'CA-QC', 'CA'], ['GST', 'QST']], // Aylmer
+        [{ lat: 45.4296, lng: -75.7166 }, ['CA-QC-GATINEAU', 'CA-QC', 'CA'], ['GST', 'QST']], // Hull
+        [{ lat: 45.4286, lng: -75.6923 }, ['CA-ON-OTTAWA', 'CA-ON', 'CA'], ['HST']], // ByWard Market
+        [{ lat: 45.4218, lng: -75.699 }, ['CA-ON-OTTAWA', 'CA-ON', 'CA'], ['HST']], // Bank & Sparks
+      ];
+      for (const [pickup, chain, taxes] of cases) {
+        const res = await post('/v1/quotes', { service_type: 'parcel', pickup, dropoff: YOW, requested_at: DAY });
+        expect(res.statusCode, JSON.stringify(pickup)).toBe(200);
+        expect(res.json().jurisdiction).toEqual(chain);
+        expect(res.json().estimate.taxes.map((t: any) => t.code)).toEqual(taxes);
+      }
+    });
+
+    it('gives a point in the unclaimed river strip to the nearer city, but not points past the outer edge', async () => {
+      const chain = async (lat: number, lng: number) =>
+        (await db.query('SELECT code FROM resolve_jurisdiction_chain($1, $2) ORDER BY depth', [lng, lat])).rows.map((r) => r.code);
+      expect(await chain(45.4096, -75.7604)).toEqual(['CA-ON-OTTAWA', 'CA-ON', 'CA']); // Champlain Bridge
+      expect(await chain(45.5014, -75.5169)).toEqual(['CA-QC-GATINEAU', 'CA-QC', 'CA']); // off Petrie Island
+      expect(await chain(45.5017, -75.8158)).toEqual([]); // Chelsea, QC
+    });
+
     it('refuses pickups outside the service area and bad input', async () => {
       expect((await post('/v1/quotes', { service_type: 'taxi', pickup: { lat: 43.65, lng: -79.38 }, dropoff: YOW })).statusCode).toBe(422);
       expect((await post('/v1/quotes', { service_type: 'boat', pickup: YOW, dropoff: YOW })).statusCode).toBe(400);
