@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { backOutTax, quote, roundCents, selectTariff, mergeTaxRules, inWindow } from '../src/index.js';
+import { backOutTax, quote, roundCents, selectTariff, mergeTaxRules, inWindow } from '../src/index';
 import {
   CTQ_DAY, CTQ_NIGHT, OTTAWA_TAXI, OTTAWA_TAXI_INCREMENT, PARCEL_DAY, PARCEL_NIGHT,
   QC_TAX, ON_TAX, OTTAWA_TAX,
-} from '../src/presets.js';
+} from '../src/presets';
 
 // The spec's worked example: 10 km, 4 min wait, daytime, 15% tip, 15% platform fee.
 const SPEC_TRIP = { distance_m: 10_000, wait_seconds: 240, tip_rate: 0.15, platform_fee_rate: 0.15 } as const;

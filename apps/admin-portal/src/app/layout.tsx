@@ -1,0 +1,28 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import "./globals.css";
+import { TokenBox } from "./token-box";
+
+export const metadata: Metadata = {
+  title: "TransPo Admin",
+  description: "Tariffs, taxes, onboarding and driver permit review",
+};
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="fr">
+      <body>
+        <header className="top">
+          <strong>TransPo · Admin</strong>
+          <nav>
+            <Link href="/">Tableau de bord</Link>
+            <Link href="/tariffs">Tarifs</Link>
+            <Link href="/permits">Permis à vérifier</Link>
+          </nav>
+          <TokenBox />
+        </header>
+        <main>{children}</main>
+      </body>
+    </html>
+  );
+}

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_TAXI_LICENSING, MemoryDriverStore, StraightLineEta, dispatchTaxi, parcelPermitRules, taxiPermitRules,
   type DriverState, type OfferChannel,
-} from '../src/index.js';
+} from '../src/index';
 
 const OTTAWA = ['CA-ON-OTTAWA', 'CA-ON', 'CA'];
 const GATINEAU = ['CA-QC-GATINEAU', 'CA-QC', 'CA'];

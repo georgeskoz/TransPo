@@ -1,6 +1,6 @@
 import { latLngToCell } from 'h3-js';
-import type { DriverState, DriverStateStore, EtaProvider, LatLng } from './types.js';
-import { haversineM } from './dispatch.js';
+import type { DriverState, DriverStateStore, EtaProvider, LatLng } from './types';
+import { haversineM } from './dispatch';
 
 /**
  * In-memory DriverStateStore for tests and local development. The Redis version keeps

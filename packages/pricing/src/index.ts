@@ -1,4 +1,4 @@
-export * from './types.js';
-export * from './quote.js';
-export * from './select.js';
-export * as presets from './presets.js';
+export * from './types';
+export * from './quote';
+export * from './select';
+export * as presets from './presets';

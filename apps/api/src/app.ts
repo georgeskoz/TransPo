@@ -3,11 +3,9 @@ import pg from 'pg';
 import { z } from 'zod';
 import { mergeTaxRules, quote, selectTariff } from '@transpo/pricing';
 import { haversineM, type LatLng } from '@transpo/dispatch';
-import type { OnboardingSchema } from '@transpo/onboarding';
-import { readFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { Repo } from './repo.js';
+import { Repo } from './repo';
+import { bundledSchema } from './schemas';
+import { registerV2 } from './routes';
 
 /** Road distance/duration between two points. Swap for OSRM/Valhalla/Google Routes. */
 export interface RouteProvider {
@@ -44,20 +42,20 @@ const OnboardingQuery = z.object({
   class: z.enum(['taxi_and_delivery', 'delivery_only']),
 });
 
-const schemasDir = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..', 'packages', 'onboarding', 'schemas');
-function bundledSchema(chainCodes: string[], driverClass: string): OnboardingSchema | null {
-  for (const code of [...chainCodes]) {
-    try {
-      return JSON.parse(readFileSync(join(schemasDir, `${code.toLowerCase()}.${driverClass}.json`), 'utf8'));
-    } catch { /* try next level */ }
-  }
-  return null;
-}
+export { QuoteBody };
 
 export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; logger?: boolean }): FastifyInstance {
   const app = Fastify({ logger: opts.logger ?? false });
   const repo = new Repo(opts.db);
   const routes = opts.routes ?? roughRoute;
+
+  // CORS for the web builds of the apps and the admin portal. Tighten origins in production.
+  app.addHook('onRequest', async (req, reply) => {
+    reply.header('access-control-allow-origin', process.env.CORS_ORIGIN ?? '*');
+    reply.header('access-control-allow-headers', 'content-type, x-driver-id, x-user-id, x-admin-token');
+    reply.header('access-control-allow-methods', 'GET, POST, PUT, OPTIONS');
+    if (req.method === 'OPTIONS') return reply.status(204).send();
+  });
 
   app.setErrorHandler((err, _req, reply) => {
     if (err instanceof z.ZodError) return reply.status(400).send({ error: 'invalid_request', issues: err.issues });
@@ -68,18 +66,18 @@ export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; logger?: b
   app.get('/health', async () => ({ ok: true }));
 
   // ---------------------------------------------------------------- quotes
-  app.post('/v1/quotes', async (req, reply) => {
-    const body = QuoteBody.parse(req.body);
+  type QuoteInput = z.infer<typeof QuoteBody>;
+  /** Resolves jurisdiction, tariff and taxes for a trip and prices it. */
+  async function price(body: QuoteInput) {
     const at = body.requested_at ? new Date(body.requested_at) : new Date();
     const chain = await repo.jurisdictionChain(body.pickup.lat, body.pickup.lng);
-    if (chain.length === 0) return reply.status(422).send({ error: 'outside_service_area' });
-
+    if (chain.length === 0) return { error: { status: 422, body: { error: 'outside_service_area' } } } as const;
     const [tariffs, tax] = await Promise.all([repo.tariffsForChain(chain, at), repo.taxRulesForChain(chain, at)]);
     let tariff;
     try {
       tariff = selectTariff(tariffs, body.service_type, at, chain[0]!.timezone);
     } catch (e) {
-      return reply.status(422).send({ error: 'service_not_available', detail: (e as Error).message });
+      return { error: { status: 422, body: { error: 'service_not_available', detail: (e as Error).message } } } as const;
     }
     const r = await routes.route(body.pickup, body.dropoff);
     const q = quote(tariff, mergeTaxRules(tax.rules), {
@@ -90,13 +88,16 @@ export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; logger?: b
       conditions: body.conditions,
       tip_rate: body.tip_rate,
     });
-    return {
-      jurisdiction: chain.map((c) => c.code),
-      route: r,
-      estimate: q,
-      tax_profile_ids: tax.ids,
-    };
+    return { chain, tariff, tax, route: r, q } as const;
+  }
+
+  app.post('/v1/quotes', async (req, reply) => {
+    const p = await price(QuoteBody.parse(req.body));
+    if ('error' in p && p.error) return reply.status(p.error.status).send(p.error.body);
+    return { jurisdiction: p.chain.map((c) => c.code), route: p.route, estimate: p.q, tax_profile_ids: p.tax.ids };
   });
+
+  registerV2(app, { db: opts.db, repo, price: (b) => price(QuoteBody.parse(b)) });
 
   // ---------------------------------------------------------------- driver mode
   // TODO(auth): replace the x-driver-id header with the authenticated driver from the session token.

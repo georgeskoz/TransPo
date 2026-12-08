@@ -1,2 +1,14 @@
-{ "name": "@transpo/onboarding", "version": "0.1.0", "type": "module", "main": "src/index.ts",
-  "scripts": { "test": "vitest run", "typecheck": "tsc --noEmit" } }
+{
+  "name": "@transpo/onboarding",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "src/index.ts",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./schemas/*": "./schemas/*"
+  }
+}

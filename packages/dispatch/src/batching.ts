@@ -1,4 +1,4 @@
-import type { DispatchConfig, DriverState, EtaProvider, LatLng, ParcelRequest } from './types.js';
+import type { DispatchConfig, DriverState, EtaProvider, LatLng, ParcelRequest } from './types';
 
 export interface ParcelScore {
   driver_id: string;
