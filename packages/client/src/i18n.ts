@@ -35,6 +35,11 @@ const strings = {
     required: 'Obligatoire', meterTitle: 'Taximètre', start: 'Démarrer', stop: 'Terminer', waiting: 'Attente',
     accept: 'Accepter', decline: 'Refuser', earnings: 'Votre gain', pricingMode: 'Type de prix',
     status: 'Statut', approved: 'Approuvé', pending_review: 'En révision', suspended: 'Suspendu',
+    // live trips
+    tripStatus: { requested: 'Recherche d’un chauffeur', matched: 'Chauffeur en route', arrived: 'Chauffeur arrivé', in_progress: 'En course', picked_up: 'Colis récupéré', completed: 'Terminé', cancelled: 'Annulé', unfulfilled: 'Aucun chauffeur disponible' },
+    cancelTrip: 'Annuler', etaMinutes: 'Arrivée dans', minutes: 'min', liveOffline: 'Connexion perdue, reconnexion…',
+    stepArrived: 'Je suis arrivé', stepStartTaxi: 'Passager à bord', stepPickedUp: 'Colis récupéré', stepCompleteTaxi: 'Terminer la course', stepDeliver: 'Livrer le colis',
+    deliveryPin: 'NIP du destinataire', offerExpired: 'Offre expirée', offerCancelled: 'Le client a annulé', activeTrips: 'Courses en cours', pickupAt: 'Prise en charge',
     // sign-in
     signInTitle: 'Connexion', riderSignInSub: 'Entrez votre numéro de cellulaire. Nous vous enverrons un code par texto.',
     driverSignInSub: 'Connectez-vous avec le numéro de cellulaire de votre compte chauffeur.',
@@ -80,6 +85,10 @@ const strings = {
     required: 'Required', meterTitle: 'Meter', start: 'Start', stop: 'End trip', waiting: 'Waiting',
     accept: 'Accept', decline: 'Decline', earnings: 'You earn', pricingMode: 'Pricing',
     status: 'Status', approved: 'Approved', pending_review: 'Under review', suspended: 'Suspended',
+    tripStatus: { requested: 'Finding a driver', matched: 'Driver on the way', arrived: 'Driver has arrived', in_progress: 'On the way', picked_up: 'Package picked up', completed: 'Completed', cancelled: 'Cancelled', unfulfilled: 'No driver available' },
+    cancelTrip: 'Cancel', etaMinutes: 'Arriving in', minutes: 'min', liveOffline: 'Connection lost, reconnecting…',
+    stepArrived: 'I have arrived', stepStartTaxi: 'Passenger aboard', stepPickedUp: 'Package picked up', stepCompleteTaxi: 'End trip', stepDeliver: 'Deliver package',
+    deliveryPin: 'Recipient PIN', offerExpired: 'Offer expired', offerCancelled: 'The customer cancelled', activeTrips: 'Active trips', pickupAt: 'Pickup',
     signInTitle: 'Sign in', riderSignInSub: 'Enter your mobile number. We will text you a code.',
     driverSignInSub: 'Sign in with the mobile number on your driver account.',
     phone: 'Mobile number', phonePlaceholder: '613 555-0101', sendCode: 'Text me a code',

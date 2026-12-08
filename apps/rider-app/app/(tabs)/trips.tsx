@@ -12,7 +12,7 @@ export default function TripsScreen() {
       {trips.map((t) => (
         <Card key={t.id}>
           <Text style={{ fontSize: 16, fontWeight: '700' }}>{(t as typeof t & { summary?: string }).summary}</Text>
-          <Row label={s.status} value={t.status} />
+          <Row label={s.status} value={s.tripStatus[t.status]} />
           <Row label={s.total} value={money(t.total_cents, locale)} />
         </Card>
       ))}

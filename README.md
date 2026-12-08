@@ -78,3 +78,16 @@ Production storage (`STORAGE_DRIVER=s3`, see `.env.example`):
   and set retention for submitted documents to match the regulators' record-keeping rules.
 
 Money is stored and computed in integer cents. All prices are CAD.
+
+### Live dispatch
+
+`GET /v1/live` opens a websocket for the signed-in rider or driver (protocol in
+`apps/api/src/live/protocol.ts`). Browsers can't set headers on a websocket, so the access token is
+sent as the subprotocol `bearer.<token>` next to `transpo.v1`. Drivers send `location` and `offer_response`; the server sends
+`offer`, `offer_withdrawn`, `trip` and `driver_location`. Trip steps go through
+`POST /v1/trips/:id/status` (driver) and `POST /v1/trips/:id/cancel` (rider).
+
+Matching uses `packages/dispatch`: closest drivers by road ETA in expanding H3 rings (no zones),
+taxis only on their own licensing side of the river, couriers anywhere, one 15 s offer at a time,
+3 rounds before a trip is `unfulfilled`. Live driver state is in memory, so run one API instance
+until the Redis store lands.

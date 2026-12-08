@@ -1,0 +1,219 @@
+import type pg from 'pg';
+import {
+  DEFAULT_CONFIG, dispatchParcel, dispatchTaxi, taxiPermitRules,
+  type DispatchConfig, type DispatchOutcome, type DriverStateStore,
+} from '@transpo/dispatch';
+import { allPermitsVerified } from '@transpo/onboarding';
+import type { Repo } from '../repo';
+import { bundledSchema } from '../schemas';
+import { SIZE_UNITS, VEHICLE_CAPACITY, type DriverProfileState, type LiveHub } from './hub';
+import type { LiveTrip } from './protocol';
+
+export interface DispatcherOptions {
+  config?: Partial<DispatchConfig>;
+  /** Matching rounds before a trip is marked unfulfilled. */
+  rounds?: number;
+  /** Pause between rounds, so drivers coming online or finishing a trip get a chance. */
+  retryDelayMs?: number;
+}
+
+export interface TripRow {
+  id: string; service_type: 'taxi' | 'parcel'; status: LiveTrip['status']; customer_id: string; driver_id: string | null;
+  pickup_lat: number; pickup_lng: number; dropoff_lat: number; dropoff_lng: number;
+  pickup_address: string | null; dropoff_address: string | null; total_cents: number; payout_cents: number | null;
+  parcel_size: 'small' | 'medium' | 'large' | null; is_express: boolean | null; recipient_name: string | null; instructions: string | null;
+}
+
+const TRIP_SQL = `
+  SELECT t.id, t.service_type, t.status, t.customer_id, t.driver_id,
+         ST_Y(t.pickup_point::geometry) AS pickup_lat, ST_X(t.pickup_point::geometry) AS pickup_lng,
+         ST_Y(t.dropoff_point::geometry) AS dropoff_lat, ST_X(t.dropoff_point::geometry) AS dropoff_lng,
+         t.pickup_address, t.dropoff_address, t.total_cents,
+         (t.quote->'driver_payout'->>'net_to_driver_cents')::int AS payout_cents,
+         p.size AS parcel_size, p.is_express, p.recipient_name, p.instructions
+    FROM trips t LEFT JOIN parcels p ON p.trip_id = t.id`;
+
+export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', hub?: LiveHub): LiveTrip {
+  const t: LiveTrip = {
+    id: r.id, service_type: r.service_type, status: r.status, driver_id: r.driver_id,
+    pickup: { lat: r.pickup_lat, lng: r.pickup_lng }, dropoff: { lat: r.dropoff_lat, lng: r.dropoff_lng },
+    pickup_address: r.pickup_address, dropoff_address: r.dropoff_address, total_cents: r.total_cents,
+  };
+  if (r.parcel_size) {
+    t.parcel = { size: r.parcel_size, is_express: !!r.is_express };
+    if (audience === 'driver') Object.assign(t.parcel, { recipient_name: r.recipient_name, instructions: r.instructions });
+  }
+  if (audience === 'driver') t.payout_cents = r.payout_cents ?? undefined;
+  if (audience === 'rider' && r.driver_id && hub) t.driver_location = hub.location(r.driver_id);
+  return t;
+}
+
+/** Database side of live dispatch: loads trips and drivers, runs matching rounds, records results. */
+export class Dispatcher {
+  readonly cfg: DispatchConfig;
+  private running = new Set<string>();
+  private idle: Promise<unknown>[] = [];
+
+  constructor(private db: pg.Pool, private repo: Repo, private hub: LiveHub, private opts: DispatcherOptions = {}) {
+    this.cfg = { ...DEFAULT_CONFIG, ...opts.config };
+  }
+
+  async trip(id: string): Promise<TripRow | null> {
+    const { rows } = await this.db.query(`${TRIP_SQL} WHERE t.id = $1`, [id]);
+    return rows[0] ?? null;
+  }
+
+  async activeTripsFor(role: 'driver' | 'rider', id: string): Promise<TripRow[]> {
+    const col = role === 'driver' ? 't.driver_id' : 't.customer_id';
+    const statuses = role === 'driver' ? ['matched', 'arrived', 'in_progress', 'picked_up'] : ['requested', 'matched', 'arrived', 'in_progress', 'picked_up'];
+    const { rows } = await this.db.query(`${TRIP_SQL} WHERE ${col} = $1 AND t.status = ANY($2) ORDER BY t.requested_at`, [id, statuses]);
+    return rows;
+  }
+
+  /**
+   * Dispatch profile of a driver: capability flags and mode from `drivers`, and permits from
+   * the onboarding forms whose documents are all verified (each form lists the permits it
+   * grants, e.g. 'CA-ON-OTTAWA:taxi'). Taxi permits count only once `taxi_approved` is set.
+   */
+  async loadProfile(driverId: string): Promise<DriverProfileState | null> {
+    const d = await this.repo.getDriver(driverId);
+    if (!d || d.status !== 'approved') return null;
+    const { rows: docs } = await this.db.query(
+      `SELECT p.permit_type, p.verified_status, to_char(p.expires_at, 'YYYY-MM-DD') AS expires_at,
+              j.code, ST_Y(ST_PointOnSurface(j.boundary::geometry)) AS lat, ST_X(ST_PointOnSurface(j.boundary::geometry)) AS lng
+         FROM driver_permits p JOIN jurisdictions j ON j.id = p.jurisdiction_id
+        WHERE p.driver_id = $1 AND p.verified_status = 'verified'`, [driverId]);
+    const permits = new Set<string>();
+    const seen = new Set<string>();
+    for (const doc of docs) {
+      if (seen.has(doc.code)) continue;
+      seen.add(doc.code);
+      const chain = await this.repo.jurisdictionChain(doc.lat, doc.lng);
+      const codes = chain.map((c) => c.code);
+      const schema = (await this.repo.publishedOnboardingSchema(chain, d.driver_class)) ?? bundledSchema(codes, d.driver_class);
+      if (!schema || seen.has(`schema:${schema.jurisdiction_code}`)) continue;
+      seen.add(`schema:${schema.jurisdiction_code}`);
+      const covered = docs.filter((x) => x.code === schema.jurisdiction_code || x.code.startsWith(`${schema.jurisdiction_code}-`));
+      if (!allPermitsVerified(schema, covered)) continue;
+      for (const g of schema.grants_permits ?? []) {
+        if (g.endsWith(':taxi') && !d.taxi_approved) continue;
+        permits.add(g);
+      }
+    }
+    return {
+      driver_id: d.id,
+      can_drive_taxi: !!d.taxi_approved,
+      can_deliver_parcel: !!d.can_deliver_parcel,
+      active_mode: d.active_mode,
+      permits: [...permits],
+      capacity_units: VEHICLE_CAPACITY[d.vehicle_type] ?? 6,
+      acceptance_rate: 0.9, // TODO: track from offer history
+    };
+  }
+
+  /** Re-read a driver after a mode change or a permit decision. */
+  async refreshDriver(driverId: string) {
+    const p = await this.loadProfile(driverId);
+    if (p) this.hub.setProfile(p);
+    return p;
+  }
+
+  /** Start dispatch in the background. Safe to call twice for one trip. */
+  start(tripId: string) {
+    if (this.running.has(tripId)) return;
+    this.running.add(tripId);
+    const run = this.run(tripId)
+      .catch((e) => console.error('dispatch failed', tripId, e))
+      .finally(() => { this.running.delete(tripId); this.hub.broker.forget(tripId); this.hub.offerTrips.delete(tripId); });
+    this.idle.push(run);
+  }
+
+  /** Tests: wait until every started dispatch has finished. */
+  async settle() { while (this.idle.length) await this.idle.shift(); }
+
+  private async run(tripId: string): Promise<DispatchOutcome | null> {
+    const row = await this.trip(tripId);
+    if (!row || row.status !== 'requested') return null;
+    const pickup = { lat: row.pickup_lat, lng: row.pickup_lng };
+
+    let required: string[] = [];
+    let alternatives: string[][] = [];
+    if (row.service_type === 'taxi') {
+      const [pc, dc] = await Promise.all([this.repo.jurisdictionChain(pickup.lat, pickup.lng), this.repo.jurisdictionChain(row.dropoff_lat, row.dropoff_lng)]);
+      // Taxis pick up only on their own side of a border (Ottawa by-law / Quebec);
+      // return-trip pickups only where the per-city switch allows them.
+      const rules = taxiPermitRules(pc.map((c) => c.code), dc.map((c) => c.code));
+      if (!rules) return this.finishUnfulfilled(row);
+      required = rules.required;
+      alternatives = rules.alternatives;
+    }
+    // Parcels: couriers cross the border freely, so no permit filter beyond can_deliver_parcel.
+
+    this.hub.offerTrips.set(tripId, toLiveTrip(row, 'driver'));
+    const tried = new Set<string>();
+    const store = scopedStore(this.hub.store, tried);
+    const deps = { store, eta: this.hub.eta, channel: this.hub.broker };
+    const rounds = this.opts.rounds ?? 3;
+
+    for (let round = 0; round < rounds; round++) {
+      if (round > 0) {
+        await sleep(this.opts.retryDelayMs ?? 15_000);
+        const now = await this.trip(tripId);
+        if (!now || now.status !== 'requested') return null;
+      }
+      const outcome = row.service_type === 'taxi'
+        ? await dispatchTaxi({ trip_id: tripId, service_type: 'taxi', pickup, required_permits: required, alternative_permits: alternatives }, deps, this.cfg)
+        : await dispatchParcel({
+          trip_id: tripId, service_type: 'parcel', pickup, required_permits: [], parcel_id: tripId,
+          dropoff: { lat: row.dropoff_lat, lng: row.dropoff_lng }, size_units: SIZE_UNITS[row.parcel_size ?? 'small'], is_express: !!row.is_express,
+        }, deps, this.cfg);
+
+      if (outcome.status === 'matched') {
+        await this.hub.store.unlock(outcome.driver_id, tripId);
+        const { rows } = await this.db.query(
+          `UPDATE trips SET driver_id = $2, status = 'matched' WHERE id = $1 AND status = 'requested' RETURNING id`, [tripId, outcome.driver_id]);
+        if (!rows.length) {
+          // Rider cancelled while the driver was accepting: free the driver.
+          await this.hub.store.setActiveTrip(outcome.driver_id, this.hub.activeTrips(outcome.driver_id).length ? 'parcel' : 'none');
+          this.hub.toDriver(outcome.driver_id, { type: 'offer_withdrawn', trip_id: tripId, reason: 'trip_cancelled' });
+          return null;
+        }
+        const matched = (await this.trip(tripId))!;
+        this.hub.attachTrip(outcome.driver_id, {
+          id: tripId, customer_id: row.customer_id, service_type: row.service_type, status: 'matched', pickup,
+          dropoff: { lat: row.dropoff_lat, lng: row.dropoff_lng }, parcel_size: row.parcel_size,
+        });
+        this.publish(matched);
+        return outcome;
+      }
+      if (outcome.status === 'unfulfilled_retry') outcome.offered.forEach((id) => tried.add(id));
+    }
+    return this.finishUnfulfilled(row);
+  }
+
+  private async finishUnfulfilled(row: TripRow) {
+    const { rows } = await this.db.query(`UPDATE trips SET status = 'unfulfilled' WHERE id = $1 AND status = 'requested' RETURNING id`, [row.id]);
+    if (rows.length) this.publish({ ...row, status: 'unfulfilled' });
+    return { status: 'no_drivers_nearby' } as const;
+  }
+
+  /** Push the current trip to its rider and driver. */
+  publish(row: TripRow) {
+    this.hub.toRider(row.customer_id, { type: 'trip', trip: toLiveTrip(row, 'rider', this.hub) });
+    if (row.driver_id) this.hub.toDriver(row.driver_id, { type: 'trip', trip: toLiveTrip(row, 'driver') });
+  }
+}
+
+/** Same store, but drivers who already passed on this trip are treated as busy in later rounds. */
+function scopedStore(store: DriverStateStore, skip: Set<string>): DriverStateStore {
+  return {
+    driversInCells: (c) => store.driversInCells(c),
+    getStates: (ids) => store.getStates(ids),
+    isLocked: async (id) => skip.has(id) || store.isLocked(id),
+    tryLock: (id, trip, ttl) => store.tryLock(id, trip, ttl),
+    unlock: (id, trip) => store.unlock(id, trip),
+    setActiveTrip: (id, type) => store.setActiveTrip(id, type),
+  };
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));

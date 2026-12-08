@@ -3,6 +3,7 @@ import { Switch, Text, View } from 'react-native';
 import { Banner, Button, Card, Label, Screen, Segmented, colors } from '@transpo/ui';
 import { money, type Place, type QuoteResponse } from '@transpo/client';
 import { useApp } from '@/src/app-context';
+import { TripTracker } from '@/src/trip-tracker';
 import { TripPlanner } from '@/src/trip-planner';
 import { QuoteSummary, TipPicker } from '@/src/components';
 
@@ -16,6 +17,7 @@ export default function RideScreen() {
   const [quote, setQuote] = useState<QuoteResponse>();
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<string>();
+  const [tripId, setTripId] = useState<string>();
   const [error, setError] = useState<string>();
 
   useEffect(() => setAirport(!!from?.label.includes('YOW')), [from]);
@@ -36,7 +38,8 @@ export default function RideScreen() {
     if (!req || !quote) return;
     setBusy(true);
     try {
-      const trip = await api.createTrip(req);
+      const trip = await api.createTrip({ ...req, pickup_address: from!.label, dropoff_address: to!.label });
+      setTripId(trip.id);
       addTrip({ ...trip, summary: `${from!.label} → ${to!.label}` });
       setDone(`${s.requested} · ${money(quote.estimate.total_cents, locale)}`);
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
@@ -64,7 +67,8 @@ export default function RideScreen() {
 
       {error ? <Banner tone="danger" text={error} /> : null}
       {quote ? <QuoteSummary q={quote} /> : null}
-      {done ? <Banner text={`${done} · ${s.findingDriver}`} /> : null}
+      {done ? <Banner text={done} /> : null}
+      {done && tripId ? <TripTracker id={tripId} /> : null}
 
       {!quote ? (
         <Button title={s.getQuote} onPress={getQuote} disabled={!req} loading={busy} />

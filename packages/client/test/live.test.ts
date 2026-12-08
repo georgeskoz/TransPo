@@ -1,0 +1,100 @@
+import { describe, expect, it, vi } from 'vitest';
+import { applyTripMessage, connectLive, createClient, nextStep, type LiveServerMessage, type LiveTrip } from '../src/index';
+
+const trip = (over: Partial<LiveTrip> = {}): LiveTrip => ({
+  id: 't1', service_type: 'taxi', status: 'requested', driver_id: null, pickup: { lat: 45.42, lng: -75.7 }, dropoff: { lat: 45.4, lng: -75.68 },
+  pickup_address: null, dropoff_address: null, total_cents: 1000, ...over,
+});
+
+describe('applyTripMessage', () => {
+  it('merges hello, status and location messages', () => {
+    let list = applyTripMessage([], { type: 'hello', role: 'rider', trips: [trip()] });
+    list = applyTripMessage(list, { type: 'trip', trip: trip({ status: 'matched', driver_id: 'd1' }) });
+    list = applyTripMessage(list, { type: 'driver_location', trip_id: 't1', lat: 1, lng: 2, eta_sec: 60 });
+    expect(list).toEqual([expect.objectContaining({ status: 'matched', driver_id: 'd1', driver_location: { lat: 1, lng: 2 } })]);
+  });
+});
+
+describe('nextStep', () => {
+  it('follows taxi and parcel flows', () => {
+    expect(nextStep({ service_type: 'taxi', status: 'arrived' })).toBe('in_progress');
+    expect(nextStep({ service_type: 'parcel', status: 'arrived' })).toBe('picked_up');
+    expect(nextStep({ service_type: 'parcel', status: 'picked_up' })).toBe('completed');
+    expect(nextStep({ service_type: 'taxi', status: 'completed' })).toBeNull();
+  });
+});
+
+describe('connectLive', () => {
+  it('sends the token as a subprotocol, queues messages until open, and reconnects after a drop', async () => {
+    vi.useFakeTimers();
+    const socks: any[] = [];
+    class FakeWS {
+      readyState = 0; sent: string[] = []; onopen: any; onclose: any; onmessage: any; onerror: any;
+      constructor(public url: string, public protocols?: string[]) { socks.push(this); }
+      send(d: string) { this.sent.push(d); }
+      close() { this.readyState = 3; this.onclose?.(); }
+    }
+    const got: LiveServerMessage[] = [];
+    let n = 0;
+    const conn = connectLive({ baseUrl: 'https://api.test/', role: 'driver', getToken: async () => `tok${++n}`, WebSocketImpl: FakeWS as any, onMessage: (m) => got.push(m) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socks[0].url).toBe('wss://api.test/v1/live?role=driver');
+    expect(socks[0].protocols).toEqual(['transpo.v1', 'bearer.tok1']);
+    conn.send({ type: 'location', lat: 1, lng: 2 }); // dropped while closed
+    conn.send({ type: 'offer_response', trip_id: 't1', accept: true }); // queued
+    socks[0].readyState = 1; socks[0].onopen();
+    expect(socks[0].sent).toEqual([JSON.stringify({ type: 'offer_response', trip_id: 't1', accept: true })]);
+    socks[0].onmessage({ data: JSON.stringify({ type: 'pong' }) });
+    expect(got).toEqual([{ type: 'pong' }]);
+    socks[0].readyState = 3; socks[0].onclose();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(socks).toHaveLength(2);
+    expect(socks[1].protocols).toEqual(['transpo.v1', 'bearer.tok2']); // fresh token on reconnect
+    conn.close();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(socks).toHaveLength(2);
+    vi.useRealTimers();
+  });
+
+  it('does not open a socket while signed out', async () => {
+    vi.useFakeTimers();
+    const socks: any[] = [];
+    const got: LiveServerMessage[] = [];
+    const conn = connectLive({ baseUrl: 'https://api.test', role: 'rider', getToken: async () => undefined, WebSocketImpl: class { constructor() { socks.push(this); } } as any, onMessage: (m) => got.push(m) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socks).toHaveLength(0);
+    expect(got).toEqual([{ type: 'error', error: 'unauthenticated' }]);
+    conn.close();
+    vi.useRealTimers();
+  });
+});
+
+describe('demo live feed', () => {
+  it('walks a rider request through matched, arrived and completed', async () => {
+    vi.useFakeTimers();
+    const api = createClient({ demoSpeedup: 10 });
+    const seen: string[] = [];
+    api.live('rider', { onMessage: (m) => { if (m.type === 'trip') seen.push(m.trip.status); } });
+    await api.createTrip({ service_type: 'taxi', pickup: { lat: 45.42, lng: -75.7 }, dropoff: { lat: 45.4, lng: -75.68 } });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(seen).toEqual(['requested', 'matched', 'arrived', 'in_progress', 'completed']);
+    vi.useRealTimers();
+  });
+
+  it('offers a demo driver a trip and needs PIN 1234 to deliver a parcel', async () => {
+    vi.useFakeTimers();
+    const api = createClient();
+    let offer: LiveTrip | undefined;
+    const conn = api.live('driver', { onMessage: (m) => { if (m.type === 'offer') offer = m.trip; } });
+    await api.setMode('parcel');
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(offer?.service_type).toBe('parcel');
+    conn.send({ type: 'offer_response', trip_id: offer!.id, accept: true });
+    await api.updateTripStatus(offer!.id, 'arrived');
+    await api.updateTripStatus(offer!.id, 'picked_up');
+    await expect(api.updateTripStatus(offer!.id, 'completed', '0000')).rejects.toThrow('wrong_delivery_pin');
+    await expect(api.updateTripStatus(offer!.id, 'completed', '1234')).resolves.toMatchObject({ status: 'completed' });
+    await api.setMode('offline');
+    vi.useRealTimers();
+  });
+});

@@ -225,10 +225,10 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
 
   // Every request: read the bearer token if there is one. Routes decide whether they need it.
   app.addHook('onRequest', async (req) => {
-    const h = req.headers.authorization;
-    if (!h?.startsWith('Bearer ')) return;
+    const token = bearerToken(req);
+    if (!token) return;
     try {
-      const { payload } = await jwtVerify(h.slice(7), key, { issuer: ISSUER, audience: AUDIENCE, algorithms: ['HS256'], currentDate: now() });
+      const { payload } = await jwtVerify(token, key, { issuer: ISSUER, audience: AUDIENCE, algorithms: ['HS256'], currentDate: now() });
       const role = Role.safeParse(payload.role);
       if (!payload.sub || !role.success || typeof payload.sid !== 'string') return;
       req.auth = { userId: payload.sub, role: role.data, sessionId: payload.sid, staffRole: payload.staff as AuthContext['staffRole'] };
@@ -359,6 +359,21 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
 }
 
 // ----------------------------------------------------------------------------- guards
+
+/**
+ * The access token from `Authorization: Bearer …`, or for websockets (browsers can't set headers
+ * there) from a `bearer.<token>` entry in Sec-WebSocket-Protocol.
+ */
+export function bearerToken(req: FastifyRequest): string | null {
+  const h = req.headers.authorization;
+  if (h?.startsWith('Bearer ')) return h.slice(7);
+  const proto = req.headers['sec-websocket-protocol'];
+  if (typeof proto === 'string') {
+    const hit = proto.split(',').map((p) => p.trim()).find((p) => p.startsWith('bearer.'));
+    if (hit) return hit.slice(7);
+  }
+  return null;
+}
 
 /** Returns the signed-in caller, or sends 401 and returns null. */
 export function requireAuth(req: FastifyRequest, reply: FastifyReply): AuthContext | null {

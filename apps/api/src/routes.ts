@@ -43,7 +43,7 @@ const SubmissionBody = z.object({
 });
 
 /** Trips, driver profile, onboarding submissions and admin endpoints used by the apps. */
-export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; store: ObjectStore; price: (body: unknown) => Promise<Priced> }) {
+export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; store: ObjectStore; price: (body: unknown) => Promise<Priced>; onTripCreated?: (tripId: string) => void }) {
   const { db, repo } = deps;
 
   async function schemaFor(lat: number, lng: number, cls: string): Promise<OnboardingSchema | null> {
@@ -93,7 +93,8 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
         trip.delivery_pin = otp; // shown once to the sender, who shares it with the recipient
       }
       await client.query('COMMIT');
-      // Next step: enqueue dispatch (packages/dispatch) for this trip.
+      // Scheduled trips are dispatched later by a scheduler (not built yet); on-demand ones now.
+      if (!body.scheduled_for) deps.onTripCreated?.(trip.id);
       return reply.status(201).send(trip);
     } catch (e) {
       await client.query('ROLLBACK');
