@@ -5,6 +5,7 @@
  */
 import { quote as priceQuote, mergeTaxRules, selectTariff, presets, type Quote } from '@transpo/pricing';
 import type { OnboardingSchema, FieldError, SubmissionValue } from '@transpo/onboarding';
+import { GAZETTEER, haversineM, resolveJurisdiction, type GeoPlace, type LatLng } from '@transpo/geo';
 
 export type { Quote } from '@transpo/pricing';
 export type { OnboardingSchema, Field, FieldError, SubmissionValue } from '@transpo/onboarding';
@@ -14,8 +15,22 @@ export * from './live';
 import { connectLive, type LiveConnection, type LiveHandlers, type LiveTrip } from './live';
 import { DemoLive } from './demo-live';
 
-export interface LatLng { lat: number; lng: number }
-export interface Place extends LatLng { label: string; side: 'QC' | 'ON' }
+export type { LatLng } from '@transpo/geo';
+
+/** A trip end with its resolved jurisdiction (most specific code first). */
+export interface Place extends LatLng {
+  label: string;
+  address?: string;
+  side: 'QC' | 'ON';
+  city: 'Gatineau' | 'Ottawa';
+  jurisdiction: string[];
+}
+
+/** Attaches the jurisdiction to a searched or tapped place; null when it is outside the service area. */
+export function toPlace(p: GeoPlace): Place | null {
+  const j = resolveJurisdiction(p);
+  return j ? { label: p.label, address: p.address, lat: p.lat, lng: p.lng, side: j.side, city: j.city, jurisdiction: j.codes } : null;
+}
 
 export type ServiceType = 'taxi' | 'parcel';
 export type DriverMode = 'offline' | 'taxi' | 'parcel' | 'both';
@@ -76,7 +91,37 @@ export interface PendingPermit {
   permit_type: string;
   expires_at: string | null;
   created_at: string;
+  has_document: boolean;
+  content_type: string | null;
+  review_note: string | null;
 }
+
+/** Where to PUT a document photo; the URL is single-use and expires in minutes. */
+export interface DocumentUpload {
+  storage_key: string;
+  url: string;
+  method: 'PUT';
+  headers: Record<string, string>;
+  expires_at: string;
+  max_bytes: number;
+}
+
+/** Latest status of each document the driver has sent. */
+export interface DriverDocument {
+  id: string;
+  jurisdiction_code: string;
+  permit_type: string;
+  verified_status: 'pending' | 'verified' | 'rejected' | 'expired';
+  review_note: string | null;
+  /** The driver's own file; re-sent as-is so a resubmission keeps documents already on file. */
+  storage_key: string | null;
+  issued_at: string | null;
+  expires_at: string | null;
+  created_at: string;
+}
+
+/** A file picked on the device: a URI fetch() can read (file://, content://, blob:, data:). */
+export interface LocalFile { uri: string; content_type: string }
 
 export interface TariffRow {
   id: string;
@@ -278,11 +323,12 @@ export function createClient(opts: ClientOptions = {}) {
       },
     },
     quote(req: QuoteRequest): Promise<QuoteResponse> {
-      return demo ? Promise.resolve(demoQuote(req)) : call('/v1/quotes', { method: 'POST', body: JSON.stringify(req) });
+      return demo ? Promise.resolve().then(() => demoQuote(req)) : call('/v1/quotes', { method: 'POST', body: JSON.stringify(req) });
     },
     createTrip(req: TripRequest): Promise<Trip> {
       if (demo) {
-        const q = demoQuote(req);
+        let q: QuoteResponse;
+        try { q = demoQuote(req); } catch (e) { return Promise.reject(e); }
         const trip: Trip = {
           id: `demo-${Date.now()}`, service_type: req.service_type, status: 'requested', total_cents: q.estimate.total_cents,
           requested_at: new Date().toISOString(), delivery_pin: req.parcel ? String(1000 + Math.floor(Math.random() * 9000)) : undefined,
@@ -341,11 +387,32 @@ export function createClient(opts: ClientOptions = {}) {
     submitOnboarding(at: LatLng, driverClass: DriverProfile['driver_class'], values: Record<string, SubmissionValue>): Promise<{ errors: FieldError[] }> {
       return call('/v1/onboarding/submissions', { method: 'POST', body: JSON.stringify({ ...at, class: driverClass, values }) });
     },
+    /** Uploads a document photo or PDF straight to private storage and returns its storage key. */
+    async uploadDocument(fieldKey: string, file: LocalFile): Promise<{ storage_key: string }> {
+      if (demo) return { storage_key: `demo/${fieldKey}/${Date.now()}` };
+      const up = await call<DocumentUpload>('/v1/drivers/me/documents/upload-url', {
+        method: 'POST', body: JSON.stringify({ field_key: fieldKey, content_type: file.content_type }),
+      });
+      const blob = await (await f(file.uri)).blob();
+      if (blob.size > up.max_bytes) throw new ApiError(413, 'file_too_large');
+      const target = up.url.startsWith('/') ? `${base}${up.url}` : up.url; // local dev store is served by the API
+      const res = await f(target, { method: up.method, headers: up.headers, body: blob });
+      if (!res.ok) throw new ApiError(res.status, 'upload_failed');
+      return { storage_key: up.storage_key };
+    },
+    myDocuments(): Promise<DriverDocument[]> {
+      return demo ? Promise.resolve([]) : call('/v1/drivers/me/documents');
+    },
     admin: {
       tariffs: (): Promise<TariffRow[]> => call('/v1/admin/tariffs'),
       pendingPermits: (): Promise<PendingPermit[]> => call('/v1/admin/permits?status=pending'),
-      verifyPermit: (id: string, decision: 'verified' | 'rejected') =>
-        call<{ id: string; verified_status: string; taxi_unlocked: boolean }>(`/v1/admin/permits/${id}/verify`, { method: 'POST', body: JSON.stringify({ decision }) }),
+      verifyPermit: (id: string, decision: 'verified' | 'rejected', extra: { expires_at?: string; note?: string } = {}) =>
+        call<{ id: string; verified_status: string; taxi_unlocked: boolean }>(`/v1/admin/permits/${id}/verify`, { method: 'POST', body: JSON.stringify({ decision, ...extra }) }),
+      /** Short-lived link to view a permit's document. */
+      permitDocument: (id: string) =>
+        call<{ url: string; expires_at: string; content_type: string | null }>(`/v1/admin/permits/${id}/document`),
+      /** Resolves a document URL from permitDocument for use in <img>/<a>. */
+      absoluteUrl: (url: string) => (url.startsWith('/') ? `${base}${url}` : url),
     },
   };
 }
@@ -353,14 +420,7 @@ export function createClient(opts: ClientOptions = {}) {
 export type TransPoClient = ReturnType<typeof createClient>;
 
 /** Well-known places for quick picks and demo mode. */
-export const PLACES: Place[] = [
-  { label: 'Casino du Lac-Leamy', lat: 45.4416, lng: -75.7314, side: 'QC' },
-  { label: 'Musée canadien de l’histoire', lat: 45.43, lng: -75.7092, side: 'QC' },
-  { label: 'Parliament Hill', lat: 45.4236, lng: -75.7009, side: 'ON' },
-  { label: 'Rideau Centre', lat: 45.4255, lng: -75.6925, side: 'ON' },
-  { label: 'Ottawa Airport (YOW)', lat: 45.3225, lng: -75.6692, side: 'ON' },
-  { label: 'Lansdowne Park', lat: 45.4019, lng: -75.6835, side: 'ON' },
-];
+export const PLACES: Place[] = GAZETTEER.map((p) => toPlace(p)!).filter(Boolean);
 
 // ----------------------------------------------------------------------------- demo mode
 const demoDriver: DriverProfile = {
@@ -368,26 +428,18 @@ const demoDriver: DriverProfile = {
   active_mode: 'offline', status: 'approved', vehicle_type: 'car',
 };
 
-/** Demo only: Quebec when north of the river near downtown. The real API uses PostGIS. */
-function demoSide(p: LatLng): 'QC' | 'ON' {
-  return p.lat > 45.4275 + (p.lng + 75.7) * 0.25 ? 'QC' : 'ON';
-}
-
-function haversineM(a: LatLng, b: LatLng) {
-  const R = 6_371_000, r = (x: number) => (x * Math.PI) / 180;
-  const h = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(h));
-}
 
 export function demoQuote(req: QuoteRequest): QuoteResponse {
-  const side = demoSide(req.pickup);
+  const j = resolveJurisdiction(req.pickup);
+  if (!j) throw new ApiError(422, 'outside_service_area');
+  const side = j.side;
   const at = req.requested_at ? new Date(req.requested_at) : new Date();
   const distance_m = Math.round(haversineM(req.pickup, req.dropoff) * 1.3);
   const duration_s = Math.round((distance_m / 1000 / 30) * 3600);
   const p = presets;
   const chain = side === 'QC'
-    ? { codes: ['CA-QC-GATINEAU', 'CA-QC', 'CA'], tariffs: [[], [p.CTQ_DAY, p.CTQ_NIGHT], [p.PARCEL_DAY, p.PARCEL_NIGHT]], tax: [null, p.QC_TAX, null] }
-    : { codes: ['CA-ON-OTTAWA', 'CA-ON', 'CA'], tariffs: [[p.OTTAWA_TAXI], [], [p.PARCEL_DAY, p.PARCEL_NIGHT]], tax: [p.OTTAWA_TAX, p.ON_TAX, null] };
+    ? { codes: j.codes, tariffs: [[], [p.CTQ_DAY, p.CTQ_NIGHT], [p.PARCEL_DAY, p.PARCEL_NIGHT]], tax: [null, p.QC_TAX, null] }
+    : { codes: j.codes, tariffs: [[p.OTTAWA_TAXI], [], [p.PARCEL_DAY, p.PARCEL_NIGHT]], tax: [p.OTTAWA_TAX, p.ON_TAX, null] };
   const tariff = selectTariff(chain.tariffs, req.service_type, at, 'America/Toronto');
   const estimate = priceQuote(tariff, mergeTaxRules(chain.tax), {
     service_type: req.service_type,

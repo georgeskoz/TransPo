@@ -4,7 +4,8 @@ import { Banner, Button, Card, Label, Screen, Segmented, colors } from '@transpo
 import { money, type Place, type QuoteResponse } from '@transpo/client';
 import { useApp } from '@/src/app-context';
 import { TripTracker } from '@/src/trip-tracker';
-import { PlacePicker, QuoteSummary, TipPicker } from '@/src/components';
+import { TripPlanner } from '@/src/trip-planner';
+import { QuoteSummary, TipPicker } from '@/src/components';
 
 export default function RideScreen() {
   const { s, api, addTrip, locale } = useApp();
@@ -48,8 +49,7 @@ export default function RideScreen() {
     <Screen>
       {api.demo ? <Banner text={s.demoMode} /> : null}
       <Card>
-        <PlacePicker label={s.from} value={from} onChange={setFrom} exclude={to} />
-        <PlacePicker label={s.to} value={to} onChange={setTo} exclude={from} />
+        <TripPlanner from={from} to={to} onFrom={setFrom} onTo={setTo} />
       </Card>
 
       <Card>

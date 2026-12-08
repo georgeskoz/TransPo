@@ -8,6 +8,8 @@ import { bundledSchema } from './schemas';
 import { registerV2 } from './routes';
 import { registerLive, type LiveOptions } from './live/routes';
 import { authOptionsFromEnv, registerAuth, requireDriver, type AuthOptions } from './auth';
+import { registerDocuments } from './documents';
+import { storeFromEnv, type ObjectStore } from './storage';
 
 /** Road distance/duration between two points. Swap for OSRM/Valhalla/Google Routes. */
 export interface RouteProvider {
@@ -46,10 +48,11 @@ const OnboardingQuery = z.object({
 
 export { QuoteBody };
 
-export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; logger?: boolean; auth?: AuthOptions; live?: LiveOptions }): FastifyInstance & { live: ReturnType<typeof registerLive> } {
+export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; store?: ObjectStore; logger?: boolean; auth?: AuthOptions; live?: LiveOptions }): FastifyInstance & { live: ReturnType<typeof registerLive> } {
   const app = Fastify({ logger: opts.logger ?? false, trustProxy: process.env.TRUST_PROXY === '1' });
   const repo = new Repo(opts.db);
   const routes = opts.routes ?? roughRoute;
+  const store = opts.store ?? storeFromEnv();
 
   // CORS for the web builds of the apps and the admin portal. Tighten origins in production.
   app.addHook('onRequest', async (req, reply) => {
@@ -102,7 +105,9 @@ export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; logger?: b
   });
 
   const live = registerLive(app, { db: opts.db, repo, options: opts.live });
-  registerV2(app, { db: opts.db, repo, price: (b) => price(QuoteBody.parse(b)), onTripCreated: (id) => live.dispatcher.start(id) });
+  registerV2(app, { db: opts.db, repo, store, price: (b) => price(QuoteBody.parse(b)), onTripCreated: (id) => live.dispatcher.start(id) });
+
+  registerDocuments(app, { db: opts.db, store });
 
   // ---------------------------------------------------------------- driver mode
   app.post('/v1/drivers/me/mode', async (req, reply) => {

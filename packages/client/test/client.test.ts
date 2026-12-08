@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ApiError, DEMO_CODE, PLACES, createClient, demoQuote, memoryStore, money, t, type Session } from '../src/index';
+import { ApiError, DEMO_CODE, PLACES, createClient, demoQuote, memoryStore, money, t, toPlace, type Session } from '../src/index';
 
 const place = (label: string) => PLACES.find((p) => p.label.startsWith(label))!;
 
@@ -103,5 +103,20 @@ describe('formatting', () => {
     expect(money(3233, 'en')).toBe('$32.33');
     expect(money(3233, 'fr').replace(/\s/g, ' ')).toBe('32,33 $');
     expect(t('fr').bookRide).toBe('Réserver une course');
+  });
+});
+
+describe('jurisdiction from coordinates', () => {
+  it('attaches city and chain to places, and rejects points outside the service area', async () => {
+    expect(toPlace({ label: 'x', lat: 45.4416, lng: -75.7314 })).toMatchObject({ side: 'QC', city: 'Gatineau', jurisdiction: ['CA-QC-GATINEAU', 'CA-QC', 'CA'] });
+    expect(toPlace({ label: 'Montréal', lat: 45.5017, lng: -73.5673 })).toBeNull();
+    const c = createClient();
+    await expect(c.quote({ service_type: 'taxi', pickup: { lat: 45.5017, lng: -73.5673 }, dropoff: place('Casino') }))
+      .rejects.toMatchObject({ code: 'outside_service_area' });
+  });
+
+  it('uses the pickup city chain in the demo quote', () => {
+    const q = demoQuote({ service_type: 'taxi', pickup: place('Parliament'), dropoff: place('Casino'), requested_at: '2026-12-07T15:00:00Z' });
+    expect(q.jurisdiction).toEqual(['CA-ON-OTTAWA', 'CA-ON', 'CA']);
   });
 });
