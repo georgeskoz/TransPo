@@ -1,0 +1,36 @@
+{
+  "jurisdiction_code": "CA-ON-OTTAWA",
+  "driver_class": "taxi_and_delivery",
+  "capabilities_granted": { "can_drive_taxi": true, "can_deliver_parcel": true },
+  "grants_permits": ["CA-ON-OTTAWA:taxi", "CA-ON:parcel"],
+  "sections": [
+    { "id": "licensing", "title": { "en": "Ontario / Ottawa Licensing", "fr": "Permis Ontario / Ottawa" },
+      "fields": [
+        { "key": "on_class_g_license", "label": { "en": "Valid Ontario Class G (or Quebec Class 5) driver's licence", "fr": "Permis classe G de l'Ontario (ou classe 5 du Québec)" },
+          "input_type": "file_upload", "required": true, "permit": true,
+          "ai_ocr": { "enabled": true, "extract_fields": ["license_number", "expiry_date", "class"] } },
+        { "key": "ottawa_vfh_driver_license", "label": { "en": "City of Ottawa taxicab driver licence (taxi) or PTC driver approval (app)", "fr": "Permis de chauffeur de taxi d'Ottawa ou approbation SPT" },
+          "input_type": "file_upload", "required": true, "permit": true,
+          "ai_ocr": { "enabled": true, "extract_fields": ["municipal_license_id", "expiry_date"] } },
+        { "key": "accessible_taxi_training", "label": { "en": "Accessible taxicab training certificate (within 2 years)", "fr": "Formation taxi accessible (moins de 2 ans)" },
+          "input_type": "file_upload", "required": true, "permit": true, "validation": { "max_age_days": 730 } }
+      ] },
+    { "id": "background_and_tax", "title": { "en": "Checks, Driving Record & HST", "fr": "Vérifications, dossier de conduite et TVH" },
+      "fields": [
+        { "key": "vulnerable_sector_check", "label": { "en": "Vulnerable Sector Police Record Check (< 90 days old)", "fr": "Vérification des antécédents pour secteur vulnérable (< 90 jours)" },
+          "input_type": "file_upload", "required": true, "permit": true, "validation": { "max_age_days": 90 } },
+        { "key": "driving_abstract", "label": { "en": "MTO driver's abstract (< 30 days old)", "fr": "Relevé de conduite MTO (< 30 jours)" },
+          "input_type": "file_upload", "required": true, "permit": true, "validation": { "max_age_days": 30 } },
+        { "key": "hst_number", "label": { "en": "GST/HST registration number (required from your first dollar for taxi and ride-share drivers)", "fr": "Numéro d'inscription TPS/TVH (obligatoire dès le premier dollar pour les chauffeurs de taxi et de covoiturage)" },
+          "input_type": "text", "required": true, "validation": { "pattern": "^[0-9]{9}RT[0-9]{4}$" } }
+      ] },
+    { "id": "vehicle", "title": { "en": "Vehicle Safety & Insurance", "fr": "Sécurité du véhicule et assurance" },
+      "fields": [
+        { "key": "mto_safety_cert", "label": { "en": "Safety Standards Certificate", "fr": "Certificat de sécurité" },
+          "input_type": "file_upload", "required": true, "permit": true,
+          "ai_ocr": { "enabled": true, "extract_fields": ["vin", "model_year", "expiry_date"] } },
+        { "key": "liability_insurance_2m", "label": { "en": "Liability insurance (min. $2M)", "fr": "Assurance responsabilité (min. 2 M$)" },
+          "input_type": "file_upload", "required": true, "permit": true, "validation": { "min_coverage_cad": 2000000 } }
+      ] }
+  ]
+}

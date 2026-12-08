@@ -1,0 +1,3 @@
+{ "name": "@transpo/dispatch", "version": "0.1.0", "type": "module", "main": "src/index.ts",
+  "dependencies": { "h3-js": "^4.1.0" },
+  "scripts": { "test": "vitest run", "typecheck": "tsc --noEmit" } }

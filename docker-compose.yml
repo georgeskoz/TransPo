@@ -1,0 +1,8 @@
+services:
+  db:
+    image: postgis/postgis:16-3.4
+    environment: { POSTGRES_PASSWORD: transpo, POSTGRES_DB: transpo }
+    ports: ["5432:5432"]
+  redis:
+    image: redis:7
+    ports: ["6379:6379"]

@@ -1,0 +1,85 @@
+import type pg from 'pg';
+import type { TariffProfile, TaxRules } from '@transpo/pricing';
+import type { OnboardingSchema } from '@transpo/onboarding';
+
+export interface JurisdictionLevel { id: string; code: string; level: string; timezone: string; depth: number }
+
+export class Repo {
+  constructor(private db: pg.Pool) {}
+
+  /** Most specific jurisdiction first (municipality > province > country). */
+  async jurisdictionChain(lat: number, lng: number): Promise<JurisdictionLevel[]> {
+    const { rows } = await this.db.query('SELECT * FROM resolve_jurisdiction_chain($1, $2)', [lng, lat]);
+    return rows;
+  }
+
+  /** Active tariffs in force at `at`, latest version per (jurisdiction, service, period), grouped per chain level. */
+  async tariffsForChain(chain: JurisdictionLevel[], at: Date): Promise<TariffProfile[][]> {
+    const { rows } = await this.db.query(
+      `SELECT DISTINCT ON (jurisdiction_id, service_type, period) *
+         FROM tariff_profiles
+        WHERE jurisdiction_id = ANY($1) AND is_active AND effective_from <= $2 AND (effective_to IS NULL OR effective_to > $2)
+        ORDER BY jurisdiction_id, service_type, period, version DESC`,
+      [chain.map((c) => c.id), at],
+    );
+    return chain.map((c) => rows.filter((r) => r.jurisdiction_id === c.id).map(toTariff));
+  }
+
+  async taxRulesForChain(chain: JurisdictionLevel[], at: Date): Promise<{ rules: (TaxRules | null)[]; ids: string[] }> {
+    const { rows } = await this.db.query(
+      `SELECT DISTINCT ON (jurisdiction_id) id, jurisdiction_id, rules
+         FROM tax_profiles
+        WHERE jurisdiction_id = ANY($1) AND effective_from <= $2 AND (effective_to IS NULL OR effective_to > $2)
+        ORDER BY jurisdiction_id, version DESC`,
+      [chain.map((c) => c.id), at],
+    );
+    return {
+      rules: chain.map((c) => rows.find((r) => r.jurisdiction_id === c.id)?.rules ?? null),
+      ids: rows.map((r) => r.id),
+    };
+  }
+
+  async publishedOnboardingSchema(chain: JurisdictionLevel[], driverClass: string): Promise<OnboardingSchema | null> {
+    const { rows } = await this.db.query(
+      `SELECT DISTINCT ON (jurisdiction_id) jurisdiction_id, schema FROM onboarding_schemas
+        WHERE jurisdiction_id = ANY($1) AND driver_class = $2 AND is_published
+        ORDER BY jurisdiction_id, version DESC`,
+      [chain.map((c) => c.id), driverClass],
+    );
+    for (const c of chain) {
+      const hit = rows.find((r) => r.jurisdiction_id === c.id);
+      if (hit) return hit.schema;
+    }
+    return null;
+  }
+
+  async getDriver(id: string) {
+    const { rows } = await this.db.query('SELECT * FROM drivers WHERE id = $1', [id]);
+    return rows[0] ?? null;
+  }
+
+  async setDriverMode(id: string, mode: string) {
+    const { rows } = await this.db.query('UPDATE drivers SET active_mode = $2 WHERE id = $1 RETURNING id, active_mode', [id, mode]);
+    return rows[0];
+  }
+}
+
+function toTariff(r: Record<string, any>): TariffProfile {
+  return {
+    id: r.id,
+    service_type: r.service_type,
+    period: r.period,
+    window_start: String(r.window_start).slice(0, 5),
+    window_end: String(r.window_end).slice(0, 5),
+    base_fare_cents: r.base_fare_cents,
+    per_km_cents: Number(r.per_km_cents),
+    per_min_wait_cents: Number(r.per_min_wait_cents),
+    distance_increment_m: r.distance_increment_m == null ? null : Number(r.distance_increment_m),
+    distance_increment_cents: r.distance_increment_cents,
+    min_fare_cents: r.min_fare_cents,
+    multiplier: Number(r.multiplier),
+    max_surge_multiplier: Number(r.max_surge_multiplier),
+    surcharges: r.surcharges,
+    taxes_included: r.taxes_included,
+  };
+}
