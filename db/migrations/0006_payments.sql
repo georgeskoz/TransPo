@@ -1,4 +1,4 @@
--- Payments (v0.4): rider cards, fare holds and captures, driver payouts, refunds.
+-- Payments (v0.6): rider cards, fare holds and captures, driver payouts, refunds.
 -- Stripe holds every card number; we keep only Stripe ids, statuses and amounts in cents.
 -- Funds flow: "separate charges and transfers". The rider is charged on the platform
 -- account; after capture, the driver's share is transferred to their Stripe connected
