@@ -188,3 +188,5 @@ const s = StyleSheet.create({
   banner: { borderRadius: radius, padding: space(3) },
   bannerText: { fontSize: 14, color: colors.ink },
 });
+
+export { SignInScreen, type SignInProps } from './sign-in';
