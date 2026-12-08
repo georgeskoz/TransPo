@@ -30,6 +30,8 @@ const strings = {
     taxiLocked: 'Taxi verrouillé', taxiLockedDelivery: 'Votre compte est « livraison seulement ».',
     taxiLockedPending: 'Vos documents taxi sont en cours de vérification.',
     onboarding: 'Inscription', submit: 'Envoyer', upload: 'Téléverser', uploaded: 'Téléversé',
+    takePhoto: 'Prendre une photo', chooseFile: 'Choisir un fichier', retake: 'Reprendre', uploading: 'Envoi…', uploadFailed: 'Échec de l’envoi, réessayez',
+    cameraDenied: 'Autorisez l’appareil photo dans les réglages', docVerified: 'Approuvé', docPending: 'En vérification', docRejected: 'Refusé', issuedOn: 'Date de délivrance (AAAA-MM-JJ)', photoHint: 'Photo nette, à plat, les quatre coins visibles',
     required: 'Obligatoire', meterTitle: 'Taximètre', start: 'Démarrer', stop: 'Terminer', waiting: 'Attente',
     accept: 'Accepter', decline: 'Refuser', earnings: 'Votre gain', pricingMode: 'Type de prix',
     status: 'Statut', approved: 'Approuvé', pending_review: 'En révision', suspended: 'Suspendu',
@@ -44,7 +46,7 @@ const strings = {
     driverSetupTitle: 'Créer mon profil chauffeur', chooseClass: 'Que voulez-vous faire ?',
     taxiAndDelivery: 'Taxi et livraison', taxiAndDeliveryHint: 'Permis de taxi requis', deliveryOnly: 'Livraison seulement', deliveryOnlyHint: 'Auto, vélo ou trottinette',
     vehicle: 'Véhicule', car: 'Auto', suv_van: 'VUS / fourgonnette', ebike_scooter: 'Vélo électrique / trottinette', bicycle: 'Vélo', createProfile: 'Créer mon profil',
-    errors: { required: 'Ce champ est obligatoire', pattern: 'Format invalide', option: 'Choix invalide', too_old: 'Document trop ancien', must_accept: 'Vous devez cocher cette case', condition_rejected: 'Permis non admissible' },
+    errors: { required: 'Ce champ est obligatoire', pattern: 'Format invalide', option: 'Choix invalide', too_old: 'Document trop ancien', must_accept: 'Vous devez cocher cette case', condition_rejected: 'Permis non admissible', upload_missing: 'Photo introuvable, veuillez la reprendre', file_too_large: 'Fichier trop volumineux (15 Mo max.)', invalid_storage_key: 'Photo invalide, veuillez la reprendre' },
   },
   en: {
     appName: 'TransPo',
@@ -73,6 +75,8 @@ const strings = {
     taxiLocked: 'Taxi locked', taxiLockedDelivery: 'Your account is delivery-only.',
     taxiLockedPending: 'Your taxi documents are being verified.',
     onboarding: 'Sign-up', submit: 'Submit', upload: 'Upload', uploaded: 'Uploaded',
+    takePhoto: 'Take photo', chooseFile: 'Choose file', retake: 'Retake', uploading: 'Uploading…', uploadFailed: 'Upload failed, try again',
+    cameraDenied: 'Allow camera access in Settings', docVerified: 'Approved', docPending: 'Being verified', docRejected: 'Rejected', issuedOn: 'Issue date (YYYY-MM-DD)', photoHint: 'Sharp photo, flat, all four corners visible',
     required: 'Required', meterTitle: 'Meter', start: 'Start', stop: 'End trip', waiting: 'Waiting',
     accept: 'Accept', decline: 'Decline', earnings: 'You earn', pricingMode: 'Pricing',
     status: 'Status', approved: 'Approved', pending_review: 'Under review', suspended: 'Suspended',
@@ -86,7 +90,7 @@ const strings = {
     driverSetupTitle: 'Create my driver profile', chooseClass: 'What do you want to do?',
     taxiAndDelivery: 'Taxi and delivery', taxiAndDeliveryHint: 'Taxi licence required', deliveryOnly: 'Delivery only', deliveryOnlyHint: 'Car, bike or scooter',
     vehicle: 'Vehicle', car: 'Car', suv_van: 'SUV / van', ebike_scooter: 'E-bike / scooter', bicycle: 'Bicycle', createProfile: 'Create my profile',
-    errors: { required: 'This field is required', pattern: 'Invalid format', option: 'Invalid choice', too_old: 'Document too old', must_accept: 'Please tick this box', condition_rejected: 'Licence not eligible' },
+    errors: { required: 'This field is required', pattern: 'Invalid format', option: 'Invalid choice', too_old: 'Document too old', must_accept: 'Please tick this box', condition_rejected: 'Licence not eligible', upload_missing: 'Photo not found, please take it again', file_too_large: 'File too large (15 MB max)', invalid_storage_key: 'Invalid photo, please take it again' },
   },
 };
 

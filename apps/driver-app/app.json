@@ -34,7 +34,15 @@
           "backgroundColor": "#ffffff"
         }
       ],
-      "expo-secure-store"
+      "expo-secure-store",
+      [
+        "expo-image-picker",
+        {
+          "cameraPermission": "TransPo uses the camera to photograph your licence, permits and insurance for verification. / TransPo utilise l’appareil photo pour photographier vos permis et assurances à des fins de vérification.",
+          "photosPermission": "TransPo lets you choose a photo of your documents for verification. / TransPo vous permet de choisir une photo de vos documents pour la vérification.",
+          "microphonePermission": false
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true

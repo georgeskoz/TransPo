@@ -61,4 +61,20 @@ In development the API prints codes in its log, and `AUTH_EXPOSE_CODES=1` also r
 the apps. In production (`NODE_ENV=production`) the API refuses to start without `AUTH_SECRET`,
 Twilio (SMS) and SendGrid (email) settings; see `.env.example`.
 
+### Driver documents
+
+Drivers photograph each document the onboarding form for their city asks for (licence, permits,
+insurance, checks). The photo goes straight from the phone to a **private** bucket through a
+signed URL that works for one file, for 10 minutes; the API never makes a file public. Submitting
+the form creates one pending row per document in the admin queue (`/permits`), where a reviewer
+opens the photo through a 5-minute signed link, enters the expiry date, and approves or rejects
+it with a reason the driver sees. Taxi mode unlocks when the last required document is approved.
+A renewal sits next to the still-valid approved document until it is approved itself.
+
+Production storage (`STORAGE_DRIVER=s3`, see `.env.example`):
+- keep the bucket private with *Block all public access* on, and server-side encryption on by default;
+- allow `PUT` and `GET` from the app and portal origins in the bucket's CORS rules (needed for the web builds);
+- add a lifecycle rule to delete objects under `drivers/` that were never submitted (for example after 7 days),
+  and set retention for submitted documents to match the regulators' record-keeping rules.
+
 Money is stored and computed in integer cents. All prices are CAD.

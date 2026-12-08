@@ -85,7 +85,37 @@ export interface PendingPermit {
   permit_type: string;
   expires_at: string | null;
   created_at: string;
+  has_document: boolean;
+  content_type: string | null;
+  review_note: string | null;
 }
+
+/** Where to PUT a document photo; the URL is single-use and expires in minutes. */
+export interface DocumentUpload {
+  storage_key: string;
+  url: string;
+  method: 'PUT';
+  headers: Record<string, string>;
+  expires_at: string;
+  max_bytes: number;
+}
+
+/** Latest status of each document the driver has sent. */
+export interface DriverDocument {
+  id: string;
+  jurisdiction_code: string;
+  permit_type: string;
+  verified_status: 'pending' | 'verified' | 'rejected' | 'expired';
+  review_note: string | null;
+  /** The driver's own file; re-sent as-is so a resubmission keeps documents already on file. */
+  storage_key: string | null;
+  issued_at: string | null;
+  expires_at: string | null;
+  created_at: string;
+}
+
+/** A file picked on the device: a URI fetch() can read (file://, content://, blob:, data:). */
+export interface LocalFile { uri: string; content_type: string }
 
 export interface TariffRow {
   id: string;
@@ -318,11 +348,32 @@ export function createClient(opts: ClientOptions = {}) {
     submitOnboarding(at: LatLng, driverClass: DriverProfile['driver_class'], values: Record<string, SubmissionValue>): Promise<{ errors: FieldError[] }> {
       return call('/v1/onboarding/submissions', { method: 'POST', body: JSON.stringify({ ...at, class: driverClass, values }) });
     },
+    /** Uploads a document photo or PDF straight to private storage and returns its storage key. */
+    async uploadDocument(fieldKey: string, file: LocalFile): Promise<{ storage_key: string }> {
+      if (demo) return { storage_key: `demo/${fieldKey}/${Date.now()}` };
+      const up = await call<DocumentUpload>('/v1/drivers/me/documents/upload-url', {
+        method: 'POST', body: JSON.stringify({ field_key: fieldKey, content_type: file.content_type }),
+      });
+      const blob = await (await f(file.uri)).blob();
+      if (blob.size > up.max_bytes) throw new ApiError(413, 'file_too_large');
+      const target = up.url.startsWith('/') ? `${base}${up.url}` : up.url; // local dev store is served by the API
+      const res = await f(target, { method: up.method, headers: up.headers, body: blob });
+      if (!res.ok) throw new ApiError(res.status, 'upload_failed');
+      return { storage_key: up.storage_key };
+    },
+    myDocuments(): Promise<DriverDocument[]> {
+      return demo ? Promise.resolve([]) : call('/v1/drivers/me/documents');
+    },
     admin: {
       tariffs: (): Promise<TariffRow[]> => call('/v1/admin/tariffs'),
       pendingPermits: (): Promise<PendingPermit[]> => call('/v1/admin/permits?status=pending'),
-      verifyPermit: (id: string, decision: 'verified' | 'rejected') =>
-        call<{ id: string; verified_status: string; taxi_unlocked: boolean }>(`/v1/admin/permits/${id}/verify`, { method: 'POST', body: JSON.stringify({ decision }) }),
+      verifyPermit: (id: string, decision: 'verified' | 'rejected', extra: { expires_at?: string; note?: string } = {}) =>
+        call<{ id: string; verified_status: string; taxi_unlocked: boolean }>(`/v1/admin/permits/${id}/verify`, { method: 'POST', body: JSON.stringify({ decision, ...extra }) }),
+      /** Short-lived link to view a permit's document. */
+      permitDocument: (id: string) =>
+        call<{ url: string; expires_at: string; content_type: string | null }>(`/v1/admin/permits/${id}/document`),
+      /** Resolves a document URL from permitDocument for use in <img>/<a>. */
+      absoluteUrl: (url: string) => (url.startsWith('/') ? `${base}${url}` : url),
     },
   };
 }
