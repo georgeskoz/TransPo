@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, type AppStateStatus } from 'react-native';
 import * as Location from 'expo-location';
-import { applyTripMessage, isActive, type LiveConnection, type LiveServerMessage, type LiveTrip, type TransPoClient } from '@transpo/client';
+import { applyTripMessage, isActive, type LiveConnection, type LiveServerMessage, type LiveTrip, type LocationFix, type Strings, type TransPoClient } from '@transpo/client';
+import { colors } from '@transpo/ui';
+import { setForegroundSink, startTracking, stopTracking, toFix, type TrackingState } from './background-location';
 
 export interface LiveOffer { trip: LiveTrip; eta_sec: number; expires_at: number; timeout_sec: number }
 
 /**
- * Driver side of live dispatch: keeps the socket open, streams GPS while online or on a trip,
- * and exposes the current offer and active trips.
+ * Driver side of live dispatch: keeps the socket open, streams GPS while online or on a trip
+ * (also in the background, see background-location.ts), and exposes the current offer and active trips.
  */
-export function useLiveDispatch(api: TransPoClient, online: boolean) {
+export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings) {
   const [offer, setOffer] = useState<LiveOffer>();
   const [trips, setTrips] = useState<LiveTrip[]>([]);
   const [connected, setConnected] = useState(false);
@@ -19,7 +22,11 @@ export function useLiveDispatch(api: TransPoClient, online: boolean) {
 
   useEffect(() => {
     const c = api.live('driver', {
-      onConnection: setConnected,
+      onConnection: (up) => {
+        setConnected(up);
+        // The server assumes a fresh socket is on screen; correct it if we reconnected in the background.
+        if (up && AppState.currentState !== 'active') conn.current?.send({ type: 'app_state', state: 'background' });
+      },
       onMessage: (m: LiveServerMessage) => {
         if (m.type === 'offer') { setNotice(undefined); show({ trip: m.trip, eta_sec: m.eta_sec, expires_at: m.expires_at, timeout_sec: m.timeout_sec }); }
         else if (m.type === 'offer_withdrawn') {
@@ -33,23 +40,45 @@ export function useLiveDispatch(api: TransPoClient, online: boolean) {
     return () => c.close();
   }, [api]);
 
-  // GPS: every ~5 s / 25 m while online or carrying someone.
+  // GPS while online or carrying someone: the background task when "always" is allowed,
+  // otherwise a foreground watch. Fixes go over the socket while the app is open.
   const tracking = !api.demo && (online || trips.length > 0);
+  const [gps, setGps] = useState<TrackingState>('off');
+  const [appState, setAppState] = useState<AppStateStatus>((AppState.currentState as AppStateStatus | null) ?? 'active');
+
   useEffect(() => {
-    if (!tracking) return;
+    const sub = AppState.addEventListener('change', (next) => {
+      setAppState(next);
+      // Lets the server push offers while nobody is looking at the screen.
+      conn.current?.send({ type: 'app_state', state: next === 'active' ? 'active' : 'background' });
+    });
+    return () => sub.remove();
+  }, []);
+
+  useEffect(() => {
+    if (!tracking) { setGps('off'); void stopTracking(); return; }
+    let cancelled = false;
+    startTracking(s, colors.brand).then((st) => { if (!cancelled) setGps(st); }).catch(() => !cancelled && setGps('foreground_only'));
+    return () => { cancelled = true; };
+  }, [tracking, s]);
+
+  const active = appState === 'active';
+  useEffect(() => {
+    if (!tracking || !active) return;
+    const viaSocket = (f: LocationFix) => conn.current?.send({ type: 'location', lat: f.lat, lng: f.lng, heading: f.heading, speed_kmh: f.speed_kmh, accuracy_m: f.accuracy_m });
+    if (gps === 'background') {
+      if (!connected) return; // the task posts over HTTP meanwhile
+      setForegroundSink(viaSocket);
+      return () => setForegroundSink(null);
+    }
+    if (gps !== 'foreground_only') return;
     let sub: Location.LocationSubscription | undefined;
     let stopped = false;
-    (async () => {
-      const perm = await Location.requestForegroundPermissionsAsync();
-      if (!perm.granted || stopped) return;
-      sub = await Location.watchPositionAsync(
-        { accuracy: Location.Accuracy.High, timeInterval: 5000, distanceInterval: 25 },
-        (p) => conn.current?.send({ type: 'location', lat: p.coords.latitude, lng: p.coords.longitude, heading: p.coords.heading ?? undefined }),
-      );
-      if (stopped) sub.remove();
-    })().catch(() => undefined);
+    Location.watchPositionAsync({ accuracy: Location.Accuracy.High, timeInterval: 5000, distanceInterval: 20 }, (p) => viaSocket(toFix(p)))
+      .then((x) => { if (stopped) x.remove(); else sub = x; })
+      .catch(() => undefined);
     return () => { stopped = true; sub?.remove(); };
-  }, [tracking]);
+  }, [tracking, active, gps, connected]);
 
   const respond = useCallback((accept: boolean) => {
     const o = current.current;
@@ -62,5 +91,5 @@ export function useLiveDispatch(api: TransPoClient, online: boolean) {
     setTrips((list) => list.map((t) => (t.id === next.id ? { ...t, ...next } : t)).filter(isActive));
   }, [api]);
 
-  return { offer, trips, connected, notice, respond, advance };
+  return { offer, trips, connected, notice, respond, advance, gps };
 }

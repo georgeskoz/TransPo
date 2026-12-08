@@ -126,7 +126,7 @@ export class Dispatcher {
     this.running.add(tripId);
     const run = this.run(tripId)
       .catch((e) => console.error('dispatch failed', tripId, e))
-      .finally(() => { this.running.delete(tripId); this.hub.broker.forget(tripId); this.hub.offerTrips.delete(tripId); });
+      .finally(() => { this.running.delete(tripId); this.hub.broker.forget(tripId); this.hub.offerDone(tripId); });
     this.idle.push(run);
   }
 
@@ -206,6 +206,9 @@ export class Dispatcher {
   publish(row: TripRow) {
     this.hub.toRider(row.customer_id, { type: 'trip', trip: toLiveTrip(row, 'rider', this.hub) });
     if (row.driver_id) this.hub.toDriver(row.driver_id, { type: 'trip', trip: toLiveTrip(row, 'driver') });
+    // Push for the moments that matter when the app is closed (matched, arrived, delivered...).
+    const etaSec = row.status === 'matched' && row.driver_id ? this.hub.etaTo(row.driver_id, { lat: row.pickup_lat, lng: row.pickup_lng }) : null;
+    this.hub.notifier?.tripStatus(row, { etaSec });
   }
 }
 

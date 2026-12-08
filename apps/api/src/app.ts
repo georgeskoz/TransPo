@@ -13,6 +13,7 @@ import { storeFromEnv, type ObjectStore } from './storage';
 import { PaymentsService, type MeterReading, type PaymentsConfig, type TripRow as PaymentTripRow } from './payments/service';
 import { paymentsConfigFromEnv, platformFeeRate } from './payments/config';
 import { paymentErrorResponse, registerPayments } from './payments/routes';
+import { Notifier, pushSenderFromEnv, type PushSender } from './push';
 
 /** Road distance/duration between two points. Swap for OSRM/Valhalla/Google Routes. */
 export interface RouteProvider {
@@ -52,7 +53,7 @@ const OnboardingQuery = z.object({
 export { QuoteBody };
 
 export interface BuildOptions {
-  db: pg.Pool; routes?: RouteProvider; store?: ObjectStore; logger?: boolean; auth?: AuthOptions; live?: LiveOptions;
+  db: pg.Pool; routes?: RouteProvider; store?: ObjectStore; logger?: boolean; auth?: AuthOptions; live?: LiveOptions; push?: PushSender | null;
   /** null = payments off. Default: from the environment (PAYMENTS_PROVIDER, STRIPE_*). */
   payments?: Omit<PaymentsConfig, 'log'> | null;
   /** Platform commission as a fraction of the pre-tax fare. Default: PLATFORM_FEE_RATE. */
@@ -139,8 +140,16 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     return { jurisdiction: p.chain.map((c) => c.code), route: p.route, estimate: p.q, tax_profile_ids: p.tax.ids };
   });
 
+  // Push notifications: PUSH_PROVIDER=expo|log|off (see push.ts). Tests pass a MemoryPushSender.
+  const pushSender = opts.push !== undefined ? opts.push : pushSenderFromEnv(process.env, (m) => app.log.info(m));
+  const notifier = pushSender ? new Notifier(opts.db, pushSender, (m, e) => app.log.error(e, m)) : null;
+  if (notifier && pushSender?.receipts) {
+    const timer = setInterval(() => { notifier.checkReceipts().catch((e) => app.log.error(e, 'push receipts')); }, 15 * 60_000);
+    timer.unref();
+    app.addHook('onClose', async () => clearInterval(timer));
+  }
   const release = (id: string) => { payments?.releaseTrip(id).catch((e) => app.log.error(e)); };
-  const live = registerLive(app, { db: opts.db, repo, options: { ...opts.live, onUnfulfilled: release }, payments });
+  const live = registerLive(app, { db: opts.db, repo, options: { ...opts.live, onUnfulfilled: release }, notifier, payments });
   registerV2(app, { db: opts.db, repo, store, price: (b) => price(QuoteBody.parse(b)), onTripCreated: (id) => live.dispatcher.start(id), payments });
   registerPayments(app, { db: opts.db, payments, onAuthorized: (id) => live.dispatcher.start(id) });
 

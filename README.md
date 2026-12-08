@@ -102,3 +102,36 @@ Matching uses `packages/dispatch`: closest drivers by road ETA in expanding H3 r
 taxis only on their own licensing side of the river, couriers anywhere, one 15 s offer at a time,
 3 rounds before a trip is `unfulfilled`. Live driver state is in memory, so run one API instance
 until the Redis store lands.
+
+### Live GPS and push notifications
+
+The driver app tracks location with an `expo-location` background task while the driver is online
+or carrying a trip (Android shows a "sharing your location" notification; iOS shows the blue
+indicator). With the app open, fixes go over the socket; in the background they are posted in
+batches to `POST /v1/drivers/me/location` (`{ locations: [...] }`, fixes older than 2 minutes are
+ignored). While a trip is on, a trail is kept in `trip_locations` (about one point per 10 s / 20 m)
+and served at `GET /v1/trips/:id/path` to the rider and that driver.
+
+Riders see the car move on the trip map, with heading and the path driven so far, and get one
+"almost there" push when the driver is about 2 minutes out.
+
+Push goes through Expo (`apps/api/src/push.ts`). Apps register their token at
+`POST /v1/push-tokens` after sign-in; a token belongs to that session, so signing out stops it,
+and tokens Expo reports as `DeviceNotRegistered` are switched off.
+
+| Who | When | Android channel |
+|---|---|---|
+| Driver | Offer while the app is in the background or closed (stays open until it times out; opening the app shows it again) | `offers` (loud) |
+| Driver | Rider cancelled a matched trip | `trips` |
+| Rider | Driver on the way (with ETA), almost there, arrived, parcel picked up, completed/delivered, no drivers available | `trips` |
+
+French or English follows the account's language. Notifications that arrive while the app is open
+stay silent, since the screen already shows the change.
+
+To turn it on for real devices:
+
+1. `npx eas-cli@latest init` in each app (writes `extra.eas.projectId` to `app.json`), or set `EXPO_PUBLIC_EAS_PROJECT_ID`.
+2. Upload an FCM V1 service-account key (Android) and let EAS create the APNs key (iOS): `npx eas-cli@latest credentials`.
+3. Build a development build (`eas build --profile development`): Expo Go has no background location and no remote push on Android.
+4. Set `PUSH_PROVIDER=expo` on the API (and `EXPO_ACCESS_TOKEN` if push security is on).
+

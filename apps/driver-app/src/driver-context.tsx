@@ -1,6 +1,9 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { ApiError, createClient, t, type Account, type DriverProfile, type Locale, type Strings, type TransPoClient } from '@transpo/client';
+import { router } from 'expo-router';
 import { deviceStore } from './session-store';
+import { usePush, type PushState } from './push';
+import { stopTracking } from './background-location';
 
 interface Ctx {
   locale: Locale;
@@ -15,6 +18,8 @@ interface Ctx {
   refresh: () => Promise<void>;
   setDriver: (d: DriverProfile) => void;
   signOut: () => Promise<void>;
+  /** Whether offers can reach this phone while the app is closed. */
+  pushState: PushState | undefined;
 }
 
 const DriverContext = createContext<Ctx | null>(null);
@@ -45,10 +50,15 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
   }, [api]);
   useEffect(() => { refresh().catch(() => undefined); }, [refresh]);
 
+  // Push: offers and cancellations while the app is closed. Tapping one opens the home tab,
+  // where the live socket shows the offer again.
+  const pushState = usePush(api, t(locale), !!account, () => { try { router.navigate('/'); } catch { /* not mounted yet */ } });
+
   const value = useMemo<Ctx>(() => ({
     locale, setLocale, s: t(locale), api, account, setAccount, driver, refresh, setDriver,
-    signOut: () => api.auth.signOut(),
-  }), [locale, api, account, driver, refresh]);
+    signOut: async () => { await stopTracking(); await api.auth.signOut(); },
+    pushState,
+  }), [locale, api, account, driver, refresh, pushState]);
   return <DriverContext.Provider value={value}>{children}</DriverContext.Provider>;
 }
 

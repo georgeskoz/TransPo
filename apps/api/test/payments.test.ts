@@ -15,11 +15,11 @@ const PARLIAMENT = { lat: 45.4236, lng: -75.7009 };
 const RIDEAU_CENTRE = { lat: 45.4255, lng: -75.6925 };
 const LANSDOWNE = { lat: 45.4019, lng: -75.6835 };
 
-const RIDER = '10000000-0000-0000-0000-0000000000c1';
-const DRIVER_USER = '10000000-0000-0000-0000-0000000000c2';
-const STAFF = '10000000-0000-0000-0000-0000000000c3';
-const DRIVER = '20000000-0000-0000-0000-0000000000c1';
-const PHONES = { rider: '+18195550301', driver: '+16135550302' };
+const RIDER = '10000000-0000-0000-0000-0000000000e1';
+const DRIVER_USER = '10000000-0000-0000-0000-0000000000e2';
+const STAFF = '10000000-0000-0000-0000-0000000000e3';
+const DRIVER = '20000000-0000-0000-0000-0000000000e1';
+const PHONES = { rider: '+18195550601', driver: '+16135550602' };
 const STAFF_EMAIL = 'payments-staff@transpo.test';
 
 type Msg = Record<string, any>;
@@ -119,6 +119,9 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     await cleanup();
     await db.query(`DELETE FROM payment_events WHERE stripe_event_id LIKE 'evt_test_%'`);
     await db.query(`DELETE FROM otp_challenges WHERE destination = ANY($1)`, [[PHONES.rider, PHONES.driver, STAFF_EMAIL]]);
+    // Free these contact details if an older run left them on other test users.
+    await db.query(`UPDATE users SET phone_e164 = NULL WHERE phone_e164 = ANY($1) AND NOT id = ANY($2)`, [[PHONES.rider, PHONES.driver], [RIDER, DRIVER_USER]]);
+    await db.query(`UPDATE users SET email = NULL WHERE lower(email) = $1 AND id <> $2`, [STAFF_EMAIL, STAFF]);
     await db.query(`INSERT INTO users (id, phone_e164, email) VALUES ($1, $4, NULL), ($2, $5, NULL), ($3, NULL, $6)
       ON CONFLICT (id) DO UPDATE SET phone_e164 = EXCLUDED.phone_e164, email = EXCLUDED.email`,
       [RIDER, DRIVER_USER, STAFF, PHONES.rider, PHONES.driver, STAFF_EMAIL]);

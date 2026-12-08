@@ -7,10 +7,23 @@ import type { Repo } from '../repo';
 import { LiveHub } from './hub';
 import { Dispatcher, toLiveTrip, type DispatcherOptions } from './dispatcher';
 import { ClientMessage, type ServerMessage } from './protocol';
-import { requireDriver, requireRole } from '../auth';
+import { requireAuth, requireDriver, requireRole } from '../auth';
+import { isExpoPushToken, Notifier } from '../push';
+import { haversineM } from '@transpo/dispatch';
 import type { PaymentsService } from '../payments/service';
 
 export interface LiveOptions extends DispatcherOptions { staleAfterMs?: number }
+
+/** One GPS fix. `at` is epoch ms on the device (background batches arrive late). */
+export interface Fix { lat: number; lng: number; heading?: number | null; speed_kmh?: number | null; accuracy_m?: number | null; at?: number }
+
+/** Rider gets "driver is almost there" once, when the straight-line ETA drops below this. */
+export const NEARBY_SEC = 120;
+/** Trail sampling while on a trip. */
+const CRUMB_MIN_MS = 10_000;
+const CRUMB_MIN_M = 20;
+/** Background fixes older than this are history, not position. */
+const MAX_FIX_AGE_MS = 120_000;
 
 /**
  * Who is on the other end of a socket: the signed-in session (see bearerToken in auth.ts).
@@ -35,22 +48,78 @@ const StatusBody = z.object({
   /** Taxi: the meter reading at drop-off. The rider pays this if it is below the upfront price. */
   meter: z.object({ distance_m: z.number().int().min(0).max(1_000_000), wait_seconds: z.number().int().min(0).max(86_400) }).optional(),
 });
-const LocationBody = z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) });
+const FixBody = z.object({
+  lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180),
+  heading: z.number().min(0).max(360).nullish(), speed_kmh: z.number().min(0).max(300).nullish(), accuracy_m: z.number().min(0).nullish(),
+  /** Epoch ms when the device took the fix. */
+  timestamp: z.number().int().positive().optional(),
+});
+/** One fix, or a batch from the background task (expo-location delivers several at once). */
+const LocationBody = z.union([FixBody, z.object({ locations: z.array(FixBody).min(1).max(100) })]);
+const PushTokenBody = z.object({ token: z.string().max(200).refine(isExpoPushToken, 'not an Expo push token'), platform: z.enum(['ios', 'android', 'web']).optional() });
 
 /** Live dispatch: websocket feed, driver location, offers, and trip status changes. */
-export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; options?: LiveOptions; payments?: PaymentsService | null }) {
+export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; options?: LiveOptions; notifier?: Notifier | null; payments?: PaymentsService | null }) {
   const hub = new LiveHub({ staleAfterMs: deps.options?.staleAfterMs });
   const dispatcher = new Dispatcher(deps.db, deps.repo, hub, deps.options);
   const { db } = deps;
+  const notifier = deps.notifier ?? undefined;
+  hub.notifier = notifier;
 
+  const lastCrumb = new Map<string, Fix & { at: number }>(); // driver -> last recorded trail point
+  const nearbySent = new Set<string>(); // trips whose rider already got "almost there"
+  const crumbWrites = new Set<Promise<unknown>>();
 
-  /** Driver location from any channel: moves them in the matching index and updates their riders. */
-  function onLocation(driverId: string, lat: number, lng: number) {
-    for (const t of hub.updateLocation(driverId, lat, lng)) {
-      const target = t.picked_up ? t.dropoff : t.pickup;
-      hub.toRider(t.customer_id, { type: 'driver_location', trip_id: t.trip_id, lat, lng, eta_sec: hub.etaTo(driverId, target) });
+  /**
+   * Driver location from any channel: moves them in the matching index, streams the position
+   * to their riders, records the trip trail, and sends "almost there" once.
+   */
+  function onLocation(driverId: string, fixes: Fix[]) {
+    const now = Date.now();
+    const fresh = fixes.filter((f) => f.at == null || now - f.at <= MAX_FIX_AGE_MS);
+    const latest = fresh.reduce<Fix | undefined>((a, f) => (!a || (f.at ?? now) >= (a.at ?? now) ? f : a), undefined);
+    const active = latest ? hub.updateLocation(driverId, latest.lat, latest.lng) : hub.activeTrips(driverId);
+    if (!active.length) return;
+    if (latest) {
+      for (const t of active) {
+        const target = t.picked_up ? t.dropoff : t.pickup;
+        const eta = hub.etaTo(driverId, target);
+        hub.toRider(t.customer_id, { type: 'driver_location', trip_id: t.trip_id, lat: latest.lat, lng: latest.lng, heading: latest.heading ?? null, eta_sec: eta });
+        if (!t.picked_up && eta != null && eta <= NEARBY_SEC && !nearbySent.has(t.trip_id)) {
+          nearbySent.add(t.trip_id);
+          notifier?.driverNearby({ id: t.trip_id, service_type: t.service_type, customer_id: t.customer_id, driver_id: driverId });
+        }
+      }
     }
+    recordTrail(driverId, active.map((t) => t.trip_id), fixes);
   }
+
+  function recordTrail(driverId: string, tripIds: string[], fixes: Fix[]) {
+    const keep: (Fix & { at: number })[] = [];
+    let last = lastCrumb.get(driverId);
+    for (const f of [...fixes].sort((a, b) => (a.at ?? 0) - (b.at ?? 0))) {
+      if (f.accuracy_m != null && f.accuracy_m > 100) continue; // too vague to draw
+      const at = f.at ?? Date.now();
+      if (last && (Math.abs(at - last.at) < CRUMB_MIN_MS || haversineM(last, f) < CRUMB_MIN_M)) continue;
+      last = { ...f, at };
+      keep.push(last);
+    }
+    if (!keep.length) return;
+    lastCrumb.set(driverId, last!);
+    const rows = tripIds.flatMap((trip) => keep.map((f) => [trip, f]));
+    const w = db.query(
+      `INSERT INTO trip_locations (trip_id, driver_id, point, heading, speed_kmh, accuracy_m, recorded_at)
+       SELECT t, $1, ST_SetSRID(ST_MakePoint(lng, lat), 4326)::geography, h, s, a, to_timestamp(at / 1000.0)
+         FROM unnest($2::uuid[], $3::float8[], $4::float8[], $5::real[], $6::real[], $7::real[], $8::float8[]) AS x(t, lat, lng, h, s, a, at)`,
+      [driverId, rows.map((r) => r[0]), rows.map((r) => (r[1] as Fix).lat), rows.map((r) => (r[1] as Fix).lng),
+        rows.map((r) => (r[1] as Fix).heading ?? null), rows.map((r) => (r[1] as Fix).speed_kmh ?? null),
+        rows.map((r) => (r[1] as Fix).accuracy_m ?? null), rows.map((r) => (r[1] as Fix & { at: number }).at)],
+    ).catch((e) => app.log.error(e, 'trip trail write failed')).finally(() => crumbWrites.delete(w));
+    crumbWrites.add(w);
+  }
+
+  /** Tests: wait for trail writes. */
+  const settleTrail = async () => { while (crumbWrites.size) await Promise.all([...crumbWrites]); };
 
   app.register(async (scope) => {
   await scope.register(websocket);
@@ -70,7 +139,8 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
       if (msg.type === 'ping') { socket.send(JSON.stringify({ type: 'pong' } satisfies ServerMessage)); return; }
       if (who.role !== 'driver') return; // riders only listen
       const driverId = who.id;
-      if (msg.type === 'location') onLocation(driverId, msg.lat, msg.lng);
+      if (msg.type === 'location') onLocation(driverId, [{ ...msg, at: Date.now() }]);
+      else if (msg.type === 'app_state') hub.setAppState(driverId, msg.state);
       else if (msg.type === 'offer_response' && !hub.broker.respond(driverId, msg.trip_id, msg.accept)) {
         socket.send(JSON.stringify({ type: 'offer_withdrawn', trip_id: msg.trip_id, reason: 'timeout' } satisfies ServerMessage));
       }
@@ -107,6 +177,10 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
       if (gone) return;
       hub.addSocket('driver', who.id, socket);
       socket.send(JSON.stringify({ type: 'hello', role: 'driver', trips: active.map((r) => toLiveTrip(r, 'driver')) } satisfies ServerMessage));
+      hub.setAppState(who.id, 'active');
+      // An offer still open (the driver tapped its notification): show it again.
+      for (const m of hub.liveOfferMessages(who.id)) socket.send(JSON.stringify(m));
+      if (notifier) void notifier.refreshReachable(who.id).catch(() => undefined);
     } else {
       if (gone) return;
       hub.addSocket('rider', who.id, socket);
@@ -123,10 +197,62 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     const me = await requireDriver(req, reply, db);
     if (!me) return reply;
     const id = me.driverId;
-    const { lat, lng } = LocationBody.parse(req.body);
+    const body = LocationBody.parse(req.body);
+    const fixes = ('locations' in body ? body.locations : [body]).map((f) => ({ ...f, at: f.timestamp }));
     if (!hub.profile(id) && !(await dispatcher.refreshDriver(id))) return reply.status(403).send({ error: 'driver_not_approved' });
-    onLocation(id, lat, lng);
+    // A driver tracking in the background can still get offers, by push.
+    if (notifier) await notifier.refreshReachable(id).catch(() => false);
+    onLocation(id, fixes);
     return { ok: true };
+  });
+
+  // ---------------------------------------------------------------- push tokens
+  // The app registers its Expo push token after sign-in; it is tied to that session.
+  app.post('/v1/push-tokens', async (req, reply) => {
+    const a = requireAuth(req, reply);
+    if (!a) return reply;
+    if (a.role !== 'rider' && a.role !== 'driver') return reply.status(403).send({ error: 'forbidden' });
+    const { token, platform } = PushTokenBody.parse(req.body);
+    await db.query(
+      `INSERT INTO push_tokens (token, user_id, session_id, app_role, platform) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (token) DO UPDATE SET user_id = EXCLUDED.user_id, session_id = EXCLUDED.session_id, app_role = EXCLUDED.app_role,
+         platform = EXCLUDED.platform, updated_at = now(), disabled_at = NULL`, [token, a.userId, a.sessionId, a.role, platform ?? null]);
+    if (a.role === 'driver') {
+      const d = (await db.query(`SELECT id FROM drivers WHERE user_id = $1`, [a.userId])).rows[0];
+      if (d && notifier) { notifier.forgetReachable(d.id); await notifier.refreshReachable(d.id); }
+    }
+    return reply.status(201).send({ ok: true });
+  });
+
+  // Notifications turned off in the app, or signing out on this device.
+  app.delete('/v1/push-tokens/:token', async (req, reply) => {
+    const a = requireAuth(req, reply);
+    if (!a) return reply;
+    const { token } = z.object({ token: z.string().max(200) }).parse(req.params);
+    await db.query(`DELETE FROM push_tokens WHERE token = $1 AND user_id = $2`, [token, a.userId]);
+    return reply.status(204).send();
+  });
+
+  // ---------------------------------------------------------------- trip trail
+  /** Driver's path for a trip (for the rider's map after reconnecting, and for support). */
+  app.get('/v1/trips/:id/path', async (req, reply) => {
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const a = req.auth;
+    if (!a) return reply.status(401).send({ error: 'unauthenticated' });
+    const row = await dispatcher.trip(id);
+    let allowed = !!row && a.role === 'rider' && row.customer_id === a.userId;
+    if (row && a.role === 'driver') {
+      const d = (await db.query(`SELECT id FROM drivers WHERE user_id = $1`, [a.userId])).rows[0];
+      allowed = !!d && row.driver_id === d.id;
+    }
+    if (!allowed) return reply.status(404).send({ error: 'trip_not_found' });
+    const { rows } = await db.query(
+      `SELECT ST_Y(point::geometry) AS lat, ST_X(point::geometry) AS lng, (extract(epoch FROM recorded_at) * 1000)::bigint AS at
+         FROM trip_locations WHERE trip_id = $1 ORDER BY recorded_at LIMIT 5000`, [id]);
+    // At most ~500 points on the wire; keep the last one exact.
+    const step = Math.max(1, Math.ceil(rows.length / 500));
+    const points = rows.filter((_, i) => i % step === 0 || i === rows.length - 1).map((r) => ({ lat: r.lat, lng: r.lng, at: Number(r.at) }));
+    return { trip_id: id, points };
   });
 
   app.get('/v1/trips/:id', async (req, reply) => {
@@ -176,8 +302,9 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
       client.release();
     }
 
+    if (body.status === 'arrived') nearbySent.add(id); // no "almost there" after "here"
     if (body.status === 'picked_up' || body.status === 'in_progress') hub.markPickedUp(driverId, id);
-    if (body.status === 'completed') hub.detachTrip(driverId, id);
+    if (body.status === 'completed') { hub.detachTrip(driverId, id); nearbySent.delete(id); }
     let payment: Awaited<ReturnType<PaymentsService['settleTrip']>> | undefined;
     if (body.status === 'completed' && deps.payments) {
       // A failed capture never blocks the drop-off; it shows up for staff in the payment summary.
@@ -206,6 +333,7 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     if (!upd.rowCount) return reply.status(409).send({ error: 'trip_changed' });
     hub.broker.cancelTrip(id);
     if (row.driver_id) hub.detachTrip(row.driver_id, id);
+    nearbySent.delete(id);
     // Cancellation fees are not charged yet: the whole hold is released.
     await deps.payments?.releaseTrip(id);
     const next = (await dispatcher.trip(id))!;
@@ -213,5 +341,5 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     return toLiveTrip(next, 'rider', hub);
   });
 
-  return { hub, dispatcher };
+  return { hub, dispatcher, notifier, settleTrail };
 }

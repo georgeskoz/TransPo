@@ -12,7 +12,7 @@ export type { OnboardingSchema, Field, FieldError, SubmissionValue } from '@tran
 export * from './i18n';
 export * from './format';
 export * from './live';
-import { connectLive, type LiveConnection, type LiveHandlers, type LiveTrip } from './live';
+import { connectLive, type LiveConnection, type LiveHandlers, type LiveTrip, type LocationFix } from './live';
 import { DemoLive } from './demo-live';
 
 export type { LatLng } from '@transpo/geo';
@@ -415,6 +415,23 @@ export function createClient(opts: ClientOptions = {}) {
     /** Driver: position update over HTTP, for background location when the socket is closed. */
     sendLocation(at: LatLng): Promise<{ ok: true }> {
       return demo ? Promise.resolve({ ok: true }) : call('/v1/drivers/me/location', { method: 'POST', body: JSON.stringify(at) });
+    },
+    /** Driver: a batch of fixes from the background location task (oldest first). */
+    sendLocations(fixes: LocationFix[]): Promise<{ ok: true }> {
+      if (demo || !fixes.length) return Promise.resolve({ ok: true });
+      return call('/v1/drivers/me/location', { method: 'POST', body: JSON.stringify({ locations: fixes.slice(-100) }) });
+    },
+    /** Driver's path so far on a trip (rider or that trip's driver). */
+    tripPath(id: string): Promise<{ trip_id: string; points: (LatLng & { at: number })[] }> {
+      return demo ? Promise.resolve({ trip_id: id, points: [] }) : call(`/v1/trips/${id}/path`);
+    },
+    /** Register this device's Expo push token for the signed-in account. */
+    registerPushToken(token: string, platform?: 'ios' | 'android' | 'web'): Promise<{ ok: true }> {
+      return demo ? Promise.resolve({ ok: true }) : call('/v1/push-tokens', { method: 'POST', body: JSON.stringify({ token, platform }) });
+    },
+    /** Stop notifications to this device (notifications turned off in the app). */
+    async unregisterPushToken(token: string): Promise<void> {
+      if (!demo) await call(`/v1/push-tokens/${encodeURIComponent(token)}`, { method: 'DELETE', body: '{}' });
     },
     /** Open the live feed (offers, trip status, driver position). Demo mode simulates it. */
     live(role: 'driver' | 'rider', h: LiveHandlers): LiveConnection {

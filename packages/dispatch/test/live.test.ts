@@ -49,6 +49,18 @@ describe('OfferBroker', () => {
     expect(withdrawn).toEqual(['d1:t1:trip_cancelled']);
   });
 
+  it('lists live offers so a reconnecting driver can see them again', async () => {
+    let now = 1_000_000;
+    const b = new OfferBroker(sink().s, () => now);
+    const p = b.offer('d1', { trip_id: 't1', eta_sec: 90 }, 15);
+    expect(b.liveOffers('d1')).toEqual([{ trip_id: 't1', eta_sec: 90, timeout_sec: 15, expires_at: 1_015_000 }]);
+    expect(b.liveOffers('d2')).toEqual([]);
+    now += 16_000; // expired but the timer has not fired yet
+    expect(b.liveOffers('d1')).toEqual([]);
+    b.respond('d1', 't1', false);
+    await expect(p).resolves.toBe('declined');
+  });
+
   it('treats a disconnect as a timeout', async () => {
     const b = new OfferBroker(sink().s);
     const p = b.offer('d1', { trip_id: 't1', eta_sec: 60 }, 15);
