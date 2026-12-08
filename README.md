@@ -19,7 +19,7 @@ packages/
   ui/             Shared React Native components (buttons, cards, segmented control…)
 db/
   migrations/     PostgreSQL + PostGIS schema
-  seeds/          Dev data: Canada, QC, ON, Gatineau, Ottawa (placeholder polygons)
+  seeds/          Dev data: Canada, QC, ON, Gatineau, Ottawa (official city limits, see data/boundaries)
 docs/SPEC-REVIEW.md   What changed from the original spec and what still needs checking
 ```
 

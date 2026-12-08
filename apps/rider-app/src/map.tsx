@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react';
 import { Image, Pressable, Text, View, type GestureResponderEvent } from 'react-native';
 import { colors } from '@transpo/ui';
-import { SERVICE_AREAS, SERVICE_CENTER, fitViewport, fromScreen, toScreen, type LatLng, type Viewport } from '@transpo/geo';
+import { RIVER_BORDER, SERVICE_CENTER, fitViewport, fromScreen, toScreen, type LatLng, type Viewport } from '@transpo/geo';
 import { useApp } from './app-context';
 
 const HEIGHT = 220;
-// The Ottawa River, as drawn by the service-area boundary (Gatineau's southern edge).
-const RIVER: LatLng[] = SERVICE_AREAS[0].ring.slice(0, 6).map(([lng, lat]) => ({ lat, lng }));
+// The Ottawa River: the official Ottawa/Gatineau border, simplified for drawing.
+const RIVER: LatLng[] = RIVER_BORDER.map(([lng, lat]) => ({ lat, lng }));
 
 const AREA_LABELS = [{ text: 'Gatineau (QC)', at: { lat: 45.462, lng: -75.72 } }, { text: 'Ottawa (ON)', at: { lat: 45.395, lng: -75.7 } }];
 

@@ -120,3 +120,33 @@ describe('jurisdiction from coordinates', () => {
     expect(q.jurisdiction).toEqual(['CA-ON-OTTAWA', 'CA-ON', 'CA']);
   });
 });
+
+describe('taxes follow the official city boundaries', () => {
+  const at = (lat: number, lng: number) => ({ label: 'x', lat, lng });
+  const AYLMER = at(45.3964, -75.8445), HULL = at(45.4296, -75.7166);
+  const BYWARD = at(45.4286, -75.6923), DOWNTOWN = at(45.4218, -75.699);
+  const quote = (pickup: { lat: number; lng: number }, dropoff: { lat: number; lng: number }) =>
+    demoQuote({ service_type: 'taxi', operator_type: 'taxi', pickup, dropoff, requested_at: '2026-12-07T15:00:00Z' });
+
+  it('charges GST + QST and the redevance for Aylmer and Hull pickups, never HST', () => {
+    for (const pickup of [AYLMER, HULL]) {
+      const q = quote(pickup, DOWNTOWN);
+      expect(q.jurisdiction).toEqual(['CA-QC-GATINEAU', 'CA-QC', 'CA']);
+      expect(q.estimate.taxes.map((x) => x.code)).not.toContain('HST');
+      expect(q.estimate.fees.map((f) => f.code)).toEqual(['QC_REDEVANCE']);
+    }
+  });
+
+  it('charges HST for ByWard Market and downtown Ottawa pickups', () => {
+    for (const pickup of [BYWARD, DOWNTOWN]) {
+      const q = quote(pickup, HULL);
+      expect(q.jurisdiction).toEqual(['CA-ON-OTTAWA', 'CA-ON', 'CA']);
+      expect(q.estimate.taxes.map((x) => x.code)).toEqual(['HST']);
+    }
+  });
+
+  it('labels ByWard Market as Ottawa and Aylmer as Gatineau', () => {
+    expect(toPlace(BYWARD)).toMatchObject({ city: 'Ottawa', side: 'ON' });
+    expect(toPlace(AYLMER)).toMatchObject({ city: 'Gatineau', side: 'QC' });
+  });
+});

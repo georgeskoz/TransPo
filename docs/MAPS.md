@@ -33,8 +33,7 @@ pricing is USD 11.50 per 1,000 after 2,500 free) and is a config switch away.
 the service area, show the YOW airport option only for Ontario pickups, and price in demo
 mode. The API still resolves the chain with PostGIS for real quotes.
 
-**Known gap:** the seed polygons are rough. Aylmer (a Gatineau sector, Quebec) currently
-falls in the Ottawa polygon, and the area just north of Rideau St (e.g. ByWard Market) falls
-in the river gap, outside both. Real municipal boundaries (Statistics Canada census
-subdivisions for Gatineau 2481017 and Ottawa 3506008) should replace them in the seed and
-in `packages/geo/src/jurisdiction.ts` together.
+The boundaries are the cities' official limits (City of Ottawa "City Boundary" and
+Ville de Gatineau "Découpage administratif"), generated into the seed and into
+`packages/geo/src/boundaries.ts` by `scripts/build-boundaries.py`. Sources, licences and the
+rule for the unclaimed river strip are in `data/boundaries/README.md`.
