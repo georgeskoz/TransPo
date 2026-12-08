@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ApiError, PLACES, createClient, demoQuote, money, t, toPlace } from '../src/index';
+import { ApiError, DEMO_CODE, PLACES, createClient, demoQuote, memoryStore, money, t, toPlace, type Session } from '../src/index';
 
 const place = (label: string) => PLACES.find((p) => p.label.startsWith(label))!;
 
@@ -30,6 +30,71 @@ describe('http mode', () => {
     });
     await expect(c.setMode('taxi')).rejects.toMatchObject({ status: 403, code: 'taxi_not_permitted' });
     await expect(c.setMode('taxi')).rejects.toBeInstanceOf(ApiError);
+  });
+});
+
+describe('sign-in', () => {
+  const user = { id: 'u1', phone: '+18195550101', email: null, full_name: null, locale: 'fr-CA' as const, staff_role: null, driver_id: null };
+  const tokens = (n: number) => ({ access_token: `a${n}`, refresh_token: `r${n}`, token_type: 'Bearer', expires_in: 900, role: 'rider', user });
+  const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
+
+  it('demo mode accepts the demo code only', async () => {
+    const c = createClient({ role: 'driver' });
+    const ch = await c.auth.start({ phone: '819-555-0101' });
+    expect(ch.dev_code).toBe(DEMO_CODE);
+    await expect(c.auth.verify(ch, '000000')).rejects.toMatchObject({ code: 'wrong_code' });
+    const s = await c.auth.verify(ch, DEMO_CODE, { phone: '819-555-0101' });
+    expect(s.role).toBe('driver');
+    expect((await c.auth.me()).user.phone).toBe('819-555-0101');
+    await c.auth.signOut();
+    expect(await c.auth.restore()).toBeNull();
+  });
+
+  it('sends the role, stores the session and uses it as a bearer token', async () => {
+    const seen: { url: string; auth?: string; body?: string }[] = [];
+    const c = createClient({
+      baseUrl: 'http://api.test', role: 'rider',
+      fetchImpl: (async (url: string, init: RequestInit) => {
+        seen.push({ url, auth: (init.headers as Record<string, string>).authorization, body: init.body as string });
+        if (url.endsWith('/otp/start')) return json({ challenge_id: 'c1', channel: 'sms', expires_in: 600 }, 201);
+        if (url.endsWith('/otp/verify')) return json(tokens(1));
+        return json({ role: 'rider', user });
+      }) as typeof fetch,
+    });
+    const ch = await c.auth.start({ phone: '8195550101' });
+    expect(JSON.parse(seen[0]!.body!)).toMatchObject({ phone: '8195550101', role: 'rider' });
+    await c.auth.verify(ch, ' 123456 ');
+    expect(JSON.parse(seen[1]!.body!)).toEqual({ challenge_id: 'c1', code: '123456' });
+    await c.auth.me();
+    expect(seen[2]!.auth).toBe('Bearer a1');
+  });
+
+  it('refreshes once on 401 for parallel requests and retries them', async () => {
+    let refreshes = 0;
+    const store = memoryStore({ ...tokens(1), expires_at: Date.now() + 600_000 } as Session);
+    const c = createClient({
+      baseUrl: 'http://api.test', store,
+      fetchImpl: (async (url: string, init: RequestInit) => {
+        if (url.endsWith('/auth/refresh')) { refreshes++; await new Promise((r) => setTimeout(r, 5)); return json(tokens(2)); }
+        const auth = (init.headers as Record<string, string>).authorization;
+        return auth === 'Bearer a2' ? json({ role: 'rider', user }) : json({ error: 'unauthenticated' }, 401);
+      }) as typeof fetch,
+    });
+    await Promise.all([c.auth.me(), c.auth.me(), c.auth.me()]);
+    expect(refreshes).toBe(1);
+    expect((await store.load())!.refresh_token).toBe('r2');
+  });
+
+  it('signs out when the refresh token is refused', async () => {
+    let signedOut = false;
+    const store = memoryStore({ ...tokens(1), expires_at: Date.now() - 1 } as Session);
+    const c = createClient({
+      baseUrl: 'http://api.test', store, onSignedOut: () => { signedOut = true; },
+      fetchImpl: (async () => json({ error: 'session_ended' }, 401)) as typeof fetch,
+    });
+    expect(await c.auth.restore()).toBeNull();
+    expect(signedOut).toBe(true);
+    expect(await store.load()).toBeNull();
   });
 });
 

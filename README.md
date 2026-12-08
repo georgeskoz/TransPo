@@ -38,15 +38,27 @@ pnpm --filter @transpo/api dev           # http://localhost:3000
 
 ```bash
 # Rider and driver apps (Expo). Without EXPO_PUBLIC_API_URL they run in demo mode.
-pnpm --filter @transpo/rider-app start          # scan the QR code with Expo Go
-EXPO_PUBLIC_API_URL=http://<your-ip>:3000 EXPO_PUBLIC_USER_ID=<user uuid> pnpm --filter @transpo/rider-app start
-EXPO_PUBLIC_API_URL=http://<your-ip>:3000 EXPO_PUBLIC_DRIVER_ID=<driver uuid> pnpm --filter @transpo/driver-app start
+pnpm --filter @transpo/rider-app start          # demo mode: sign in with any number and code 123456
+EXPO_PUBLIC_API_URL=http://<your-ip>:3000 pnpm --filter @transpo/rider-app start
+EXPO_PUBLIC_API_URL=http://<your-ip>:3000 pnpm --filter @transpo/driver-app start
 
-# Admin portal (needs ADMIN_TOKEN set on the API; type it in the portal's token box)
+# Admin portal: give someone staff access first, then they sign in with a code sent by email
+node scripts/add-staff.mjs you@example.com            # or: --remove you@example.com, or add "reviewer"
 NEXT_PUBLIC_API_URL=http://localhost:3000 pnpm --filter @transpo/admin-portal dev
 ```
 
-Screenshots: `docs/screenshots/`. Sign-in is not built yet: the `x-user-id`, `x-driver-id` and
-`x-admin-token` headers stand in for it and must be replaced before any public release.
+Screenshots: `docs/screenshots/`.
+
+### Sign-in
+
+Passwordless. Riders and drivers get a 6-digit code by SMS, staff by email. The API returns a
+15-minute access token (JWT, sent as `Authorization: Bearer …`) and a 60-day refresh token that is
+replaced on every refresh; reusing an old one ends the session. Each session is for one app
+(rider, driver or admin), so a rider token never opens driver or admin endpoints. Admin access
+comes only from `staff_members` (see `scripts/add-staff.mjs`); nobody can sign up as staff.
+
+In development the API prints codes in its log, and `AUTH_EXPOSE_CODES=1` also returns them to
+the apps. In production (`NODE_ENV=production`) the API refuses to start without `AUTH_SECRET`,
+Twilio (SMS) and SendGrid (email) settings; see `.env.example`.
 
 Money is stored and computed in integer cents. All prices are CAD.

@@ -39,7 +39,8 @@
         {
           "locationWhenInUsePermission": "TransPo utilise votre position pour proposer votre point de prise en charge. / TransPo uses your location to suggest your pickup point."
         }
-      ]
+      ],
+      "expo-secure-store"
     ],
     "experiments": {
       "typedRoutes": true
