@@ -23,6 +23,8 @@ const D = {
   ottawa2: '20000000-0000-0000-0000-0000000000b4', // second Ottawa taxi, farther away
 };
 const USERS = ['10000000-0000-0000-0000-0000000000b1', '10000000-0000-0000-0000-0000000000b2', '10000000-0000-0000-0000-0000000000b3', '10000000-0000-0000-0000-0000000000b4', '10000000-0000-0000-0000-0000000000b5'];
+const PHONES = ['+18195550201', '+18195550202', '+18195550203', '+18195550204', '+18195550205'];
+const USER_OF: Record<string, string> = { [RIDER]: USERS[0]!, [D.ottawa]: USERS[1]!, [D.gatineau]: USERS[2]!, [D.courier]: USERS[3]!, [D.ottawa2]: USERS[4]! };
 
 type Msg = Record<string, any>;
 class Client {
@@ -49,13 +51,30 @@ class Client {
 
 describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
   const db = createPool(url);
-  const app = buildApp({ db, routes: fixedRoute, live: { rounds: 1, retryDelayMs: 0, config: { offer_timeout_sec: 1 } } });
+  const app = buildApp({
+    db, routes: fixedRoute,
+    auth: { secret: 'test-secret-test-secret-test-secret-1234', sender: { async send() {} }, exposeCodes: true },
+    live: { rounds: 1, retryDelayMs: 0, config: { offer_timeout_sec: 1 } },
+  });
   let base = '';
   const open: WebSocket[] = [];
+  const tokens: Record<string, string> = {}; // rider user id or driver id -> access token
 
-  async function connect(role: 'driver' | 'rider', id: string, at?: { lat: number; lng: number }) {
-    const q = role === 'driver' ? `role=driver&driver_id=${id}` : `role=rider&user_id=${id}`;
-    const ws = new WebSocket(`${base.replace('http', 'ws')}/v1/live?${q}`);
+  async function signIn(id: string, role: 'rider' | 'driver') {
+    const phone = PHONES[USERS.indexOf(USER_OF[id]!)]!;
+    const start = await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { phone, role } });
+    const { challenge_id, dev_code } = start.json();
+    const res = await app.inject({ method: 'POST', url: '/v1/auth/otp/verify', payload: { challenge_id, code: dev_code } });
+    tokens[id] = res.json().access_token;
+  }
+  const bearer = (id: string) => ({ authorization: `Bearer ${tokens[id]}` });
+
+  function socket(id?: string) {
+    return new WebSocket(`${base.replace('http', 'ws')}/v1/live`, id ? ['transpo.v1', `bearer.${tokens[id]}`] : undefined);
+  }
+
+  async function connect(_role: 'driver' | 'rider', id: string, at?: { lat: number; lng: number }) {
+    const ws = socket(id);
     open.push(ws);
     const c = new Client(ws);
     await c.next((m) => m.type === 'hello');
@@ -70,7 +89,7 @@ describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
     app.inject({ method: 'POST', url: path, payload, headers });
 
   async function requestTrip(body: object) {
-    const res = await post('/v1/trips', body, { 'x-user-id': RIDER });
+    const res = await post('/v1/trips', body, bearer(RIDER));
     expect(res.statusCode).toBe(201);
     return res.json();
   }
@@ -89,7 +108,9 @@ describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
     base = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
     await db.query(`DELETE FROM trips WHERE customer_id = $1`, [RIDER]);
     await db.query(`DELETE FROM drivers WHERE id = ANY($1)`, [Object.values(D)]);
-    await db.query(`INSERT INTO users (id) SELECT unnest($1::uuid[]) ON CONFLICT DO NOTHING`, [USERS]);
+    await db.query(`DELETE FROM otp_challenges WHERE destination = ANY($1)`, [PHONES]);
+    await db.query(`INSERT INTO users (id, phone_e164) SELECT * FROM unnest($1::uuid[], $2::text[])
+      ON CONFLICT (id) DO UPDATE SET phone_e164 = EXCLUDED.phone_e164`, [USERS, PHONES]);
     await db.query(`INSERT INTO drivers (id, user_id, driver_class, taxi_approved, status, active_mode) VALUES
       ($1, $5, 'taxi_and_delivery', true, 'approved', 'taxi'),
       ($2, $6, 'taxi_and_delivery', true, 'approved', 'taxi'),
@@ -99,6 +120,8 @@ describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
     await grant(D.ottawa2, 'CA-ON-OTTAWA', 'taxi_and_delivery');
     await grant(D.gatineau, 'CA-QC', 'taxi_and_delivery');
     await grant(D.courier, 'CA', 'delivery_only');
+    await signIn(RIDER, 'rider');
+    for (const id of Object.values(D)) await signIn(id, 'driver');
   });
 
   beforeEach(async () => {
@@ -115,15 +138,34 @@ describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
     await app.live.dispatcher.settle();
     await db.query(`DELETE FROM trips WHERE customer_id = $1`, [RIDER]);
     await db.query(`DELETE FROM drivers WHERE id = ANY($1)`, [Object.values(D)]);
+    await db.query(`DELETE FROM auth_sessions WHERE user_id = ANY($1)`, [USERS]);
     await app.close();
     await db.end();
   });
 
   it('rejects a socket without an identity', async () => {
-    const ws = new WebSocket(`${base.replace('http', 'ws')}/v1/live`);
+    const ws = socket();
     open.push(ws);
     const c = new Client(ws);
     expect(await c.next((m) => m.type === 'error')).toEqual({ type: 'error', error: 'unauthenticated' });
+  });
+
+  it('rejects a forged token', async () => {
+    const ws = new WebSocket(`${base.replace('http', 'ws')}/v1/live`, ['transpo.v1', 'bearer.not-a-real-token']);
+    open.push(ws);
+    expect(await new Client(ws).next((m) => m.type === 'error')).toEqual({ type: 'error', error: 'unauthenticated' });
+  });
+
+  it('opens the rider feed for a rider session and the driver feed for a driver session', async () => {
+    const rider = await connect('rider', RIDER);
+    const driver = await connect('driver', D.courier);
+    expect(rider.ws.protocol).toBe('transpo.v1');
+    // A rider token cannot answer offers: its frames are ignored.
+    rider.send({ type: 'offer_response', trip_id: '00000000-0000-0000-0000-000000000000', accept: true });
+    rider.send({ type: 'ping' });
+    expect(await rider.next((m) => m.type === 'pong')).toEqual({ type: 'pong' });
+    driver.send({ type: 'ping' });
+    expect(await driver.next((m) => m.type === 'pong')).toEqual({ type: 'pong' });
   });
 
   it('runs a taxi ride end to end: offer, accept, live location, arrived, aboard, completed', async () => {
@@ -147,14 +189,14 @@ describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
     expect(loc).toMatchObject({ trip_id: trip.id, lat: 45.4245 });
     expect(loc.eta_sec).toBeGreaterThan(0);
 
-    const hdr = { 'x-driver-id': D.ottawa };
+    const hdr = bearer(D.ottawa);
     expect((await post(`/v1/trips/${trip.id}/status`, { status: 'completed' }, hdr)).statusCode).toBe(409); // no skipping
     for (const status of ['arrived', 'in_progress', 'completed']) {
       const res = await post(`/v1/trips/${trip.id}/status`, { status }, hdr);
       expect(res.statusCode).toBe(200);
       await rider.next((m) => m.type === 'trip' && m.trip.status === status);
     }
-    expect((await post(`/v1/trips/${trip.id}/cancel`, {}, { 'x-user-id': RIDER })).statusCode).toBe(409);
+    expect((await post(`/v1/trips/${trip.id}/cancel`, {}, bearer(RIDER))).statusCode).toBe(409);
   });
 
   it('keeps taxis on their own side: a Quebec taxi next to an Ottawa pickup is never offered it', async () => {
@@ -188,7 +230,7 @@ describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
     const rider = await connect('rider', RIDER);
     const courier = await connect('driver', D.courier, RIDEAU_CENTRE);
     const taxi = await connect('driver', D.ottawa, RIDEAU_CENTRE);
-    await post('/v1/drivers/me/mode', { mode: 'offline' }, { 'x-driver-id': D.ottawa });
+    await post('/v1/drivers/me/mode', { mode: 'offline' }, bearer(D.ottawa));
     await requestTrip({ service_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE });
     await rider.next((m) => m.type === 'trip' && m.trip.status === 'unfulfilled');
     expect(courier.offers()).toHaveLength(0);
@@ -207,7 +249,7 @@ describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
     courier.send({ type: 'offer_response', trip_id: trip.id, accept: true });
     await rider.next((m) => m.type === 'trip' && m.trip.status === 'matched');
 
-    const hdr = { 'x-driver-id': D.courier };
+    const hdr = bearer(D.courier);
     for (const status of ['arrived', 'picked_up']) expect((await post(`/v1/trips/${trip.id}/status`, { status }, hdr)).statusCode).toBe(200);
     expect((await post(`/v1/trips/${trip.id}/status`, { status: 'completed' }, hdr)).statusCode).toBe(400);
     const wrong = trip.delivery_pin === '1234' ? '4321' : '1234';
@@ -222,7 +264,7 @@ describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
     const driver = await connect('driver', D.ottawa, RIDEAU_CENTRE);
     const trip = await requestTrip({ service_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE });
     await driver.next((m) => m.type === 'offer');
-    const res = await post(`/v1/trips/${trip.id}/cancel`, {}, { 'x-user-id': RIDER });
+    const res = await post(`/v1/trips/${trip.id}/cancel`, {}, bearer(RIDER));
     expect(res.json().status).toBe('cancelled');
     await driver.next((m) => m.type === 'offer_withdrawn' && m.reason === 'trip_cancelled');
     driver.send({ type: 'offer_response', trip_id: trip.id, accept: true }); // too late
@@ -237,7 +279,7 @@ describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
     await driver.next((m) => m.type === 'offer');
     driver.send({ type: 'offer_response', trip_id: trip.id, accept: true });
     await driver.next((m) => m.type === 'trip' && m.trip.status === 'matched');
-    const ws = new WebSocket(`${base.replace('http', 'ws')}/v1/live?role=rider&user_id=${RIDER}`);
+    const ws = socket(RIDER);
     open.push(ws);
     const hello = await new Client(ws).next((m) => m.type === 'hello');
     expect(hello.trips).toEqual([expect.objectContaining({ id: trip.id, status: 'matched', driver_id: D.ottawa, driver_location: RIDEAU_CENTRE })]);

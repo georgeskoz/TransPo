@@ -25,18 +25,21 @@ describe('nextStep', () => {
 });
 
 describe('connectLive', () => {
-  it('builds the socket URL, queues messages until open, and reconnects after a drop', () => {
+  it('sends the token as a subprotocol, queues messages until open, and reconnects after a drop', async () => {
     vi.useFakeTimers();
     const socks: any[] = [];
     class FakeWS {
       readyState = 0; sent: string[] = []; onopen: any; onclose: any; onmessage: any; onerror: any;
-      constructor(public url: string) { socks.push(this); }
+      constructor(public url: string, public protocols?: string[]) { socks.push(this); }
       send(d: string) { this.sent.push(d); }
       close() { this.readyState = 3; this.onclose?.(); }
     }
     const got: LiveServerMessage[] = [];
-    const conn = connectLive({ baseUrl: 'https://api.test/', role: 'driver', id: 'd1', WebSocketImpl: FakeWS as any, onMessage: (m) => got.push(m) });
-    expect(socks[0].url).toBe('wss://api.test/v1/live?role=driver&driver_id=d1');
+    let n = 0;
+    const conn = connectLive({ baseUrl: 'https://api.test/', role: 'driver', getToken: async () => `tok${++n}`, WebSocketImpl: FakeWS as any, onMessage: (m) => got.push(m) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socks[0].url).toBe('wss://api.test/v1/live?role=driver');
+    expect(socks[0].protocols).toEqual(['transpo.v1', 'bearer.tok1']);
     conn.send({ type: 'location', lat: 1, lng: 2 }); // dropped while closed
     conn.send({ type: 'offer_response', trip_id: 't1', accept: true }); // queued
     socks[0].readyState = 1; socks[0].onopen();
@@ -44,11 +47,24 @@ describe('connectLive', () => {
     socks[0].onmessage({ data: JSON.stringify({ type: 'pong' }) });
     expect(got).toEqual([{ type: 'pong' }]);
     socks[0].readyState = 3; socks[0].onclose();
-    vi.advanceTimersByTime(1000);
+    await vi.advanceTimersByTimeAsync(1000);
     expect(socks).toHaveLength(2);
+    expect(socks[1].protocols).toEqual(['transpo.v1', 'bearer.tok2']); // fresh token on reconnect
     conn.close();
-    vi.advanceTimersByTime(60_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(socks).toHaveLength(2);
+    vi.useRealTimers();
+  });
+
+  it('does not open a socket while signed out', async () => {
+    vi.useFakeTimers();
+    const socks: any[] = [];
+    const got: LiveServerMessage[] = [];
+    const conn = connectLive({ baseUrl: 'https://api.test', role: 'rider', getToken: async () => undefined, WebSocketImpl: class { constructor() { socks.push(this); } } as any, onMessage: (m) => got.push(m) });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(socks).toHaveLength(0);
+    expect(got).toEqual([{ type: 'error', error: 'unauthenticated' }]);
+    conn.close();
     vi.useRealTimers();
   });
 });

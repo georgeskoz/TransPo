@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { applyTripMessage, createClient, t, type LiveTrip, type Locale, type Strings, type Trip, type TransPoClient } from '@transpo/client';
+import { applyTripMessage, createClient, t, type Account, type LiveTrip, type Locale, type Strings, type Trip, type TransPoClient } from '@transpo/client';
+import { deviceStore } from './session-store';
 
 type SavedTrip = Trip & { summary: string };
 
@@ -8,6 +9,11 @@ interface Ctx {
   setLocale: (l: Locale) => void;
   s: Strings;
   api: TransPoClient;
+  /** undefined while the stored session is loading, null when signed out. */
+  account: Account | null | undefined;
+  setAccount: (a: Account | null) => void;
+  reloadAccount: () => Promise<void>;
+  signOut: () => Promise<void>;
 
   addTrip: (t: SavedTrip) => void;
   trips: SavedTrip[];
@@ -23,11 +29,27 @@ const AppContext = createContext<Ctx | null>(null);
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [locale, setLocale] = useState<Locale>('fr');
   const [trips, setTrips] = useState<SavedTrip[]>([]);
+  const [account, setAccount] = useState<Account | null>();
   const [live, setLive] = useState<Ctx['live']>({});
   const [liveConnected, setLiveConnected] = useState(false);
-  const api = useMemo(() => createClient({ baseUrl: process.env.EXPO_PUBLIC_API_URL, getUserId: () => process.env.EXPO_PUBLIC_USER_ID }), []);
+  const api = useMemo(() => createClient({
+    baseUrl: process.env.EXPO_PUBLIC_API_URL,
+    role: 'rider',
+    store: deviceStore('transpo.rider.session'),
+    onSignedOut: () => { setAccount(null); setTrips([]); setLive({}); },
+  }), []);
 
+  const reloadAccount = useCallback(async () => {
+    const session = await api.auth.restore();
+    setAccount(session?.user ?? null);
+    if (session?.user.locale) setLocale(session.user.locale === 'en-CA' ? 'en' : 'fr');
+  }, [api]);
+  useEffect(() => { reloadAccount().catch(() => setAccount(null)); }, [reloadAccount]);
+
+  // Live trip status while signed in (simulated in demo mode).
+  const signedIn = !!account || api.demo;
   useEffect(() => {
+    if (!signedIn) return;
     const conn = api.live('rider', {
       onConnection: setLiveConnected,
       onMessage: (m) => {
@@ -41,7 +63,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       },
     });
     return () => conn.close();
-  }, [api]);
+  }, [api, signedIn]);
 
   const cancelTrip = useCallback(async (id: string) => {
     const tr = await api.cancelTrip(id);
@@ -50,8 +72,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [api]);
 
   const value = useMemo<Ctx>(
-    () => ({ locale, setLocale, s: t(locale), api, trips, addTrip: (x) => setTrips((prev) => [x, ...prev]), live, liveConnected, cancelTrip }),
-    [locale, api, trips, live, liveConnected, cancelTrip],
+    () => ({
+      locale, setLocale, s: t(locale), api, account, setAccount, reloadAccount,
+      signOut: () => api.auth.signOut(),
+      trips, addTrip: (x) => setTrips((prev) => [x, ...prev]), live, liveConnected, cancelTrip,
+    }),
+    [locale, api, account, reloadAccount, trips, live, liveConnected, cancelTrip],
   );
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }

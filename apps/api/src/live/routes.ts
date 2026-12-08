@@ -7,20 +7,22 @@ import type { Repo } from '../repo';
 import { LiveHub } from './hub';
 import { Dispatcher, toLiveTrip, type DispatcherOptions } from './dispatcher';
 import { ClientMessage, type ServerMessage } from './protocol';
+import { requireDriver, requireRole } from '../auth';
 
 export interface LiveOptions extends DispatcherOptions { staleAfterMs?: number }
 
 /**
- * Who is on the other end of a socket or request.
- * TODO(auth): browsers cannot set headers on a websocket, so the socket takes `driver_id` /
- * `user_id` query parameters for now. Swap both for the session token once sign-in lands.
+ * Who is on the other end of a socket: the signed-in session (see bearerToken in auth.ts).
+ * A rider session opens the rider feed, a driver session with a driver profile the driver feed.
  */
-export function liveIdentity(req: FastifyRequest): { role: 'driver' | 'rider'; id: string } | null {
-  const q = req.query as Record<string, string | undefined>;
-  const driver = q.driver_id ?? (req.headers['x-driver-id'] as string | undefined);
-  const user = q.user_id ?? (req.headers['x-user-id'] as string | undefined);
-  if (q.role === 'driver' && driver) return { role: 'driver', id: driver };
-  if (q.role === 'rider' && user) return { role: 'rider', id: user };
+async function liveIdentity(req: FastifyRequest, db: pg.Pool): Promise<{ role: 'driver' | 'rider'; id: string } | null> {
+  const a = req.auth;
+  if (!a) return null;
+  if (a.role === 'rider') return { role: 'rider', id: a.userId };
+  if (a.role === 'driver') {
+    const d = (await db.query(`SELECT id FROM drivers WHERE user_id = $1`, [a.userId])).rows[0];
+    return d ? { role: 'driver', id: d.id } : null;
+  }
   return null;
 }
 
@@ -50,34 +52,39 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
   app.register(async (scope) => {
   await scope.register(websocket);
   scope.get('/v1/live', { websocket: true }, async (socket, req) => {
-    const who = liveIdentity(req);
-    if (!who || !uuid.safeParse(who.id).success) {
-      socket.send(JSON.stringify({ type: 'error', error: 'unauthenticated' } satisfies ServerMessage));
-      socket.close(4401, 'unauthenticated');
-      return;
-    }
     // Attach handlers before any await so early frames are not lost.
     const queue: string[] = [];
     let ready = false;
+    let who: { role: 'driver' | 'rider'; id: string } | null = null;
+    let gone = false;
     const handle = (raw: string) => {
-      if (who.role !== 'driver') return;
+      if (!who) return;
       let msg: ClientMessage;
       try { msg = ClientMessage.parse(JSON.parse(raw)); } catch {
         socket.send(JSON.stringify({ type: 'error', error: 'bad_message' } satisfies ServerMessage));
         return;
       }
-      if (msg.type === 'ping') socket.send(JSON.stringify({ type: 'pong' } satisfies ServerMessage));
-      else if (msg.type === 'location') onLocation(who.id, msg.lat, msg.lng);
-      else if (msg.type === 'offer_response' && !hub.broker.respond(who.id, msg.trip_id, msg.accept)) {
+      if (msg.type === 'ping') { socket.send(JSON.stringify({ type: 'pong' } satisfies ServerMessage)); return; }
+      if (who.role !== 'driver') return; // riders only listen
+      const driverId = who.id;
+      if (msg.type === 'location') onLocation(driverId, msg.lat, msg.lng);
+      else if (msg.type === 'offer_response' && !hub.broker.respond(driverId, msg.trip_id, msg.accept)) {
         socket.send(JSON.stringify({ type: 'offer_withdrawn', trip_id: msg.trip_id, reason: 'timeout' } satisfies ServerMessage));
       }
     };
-    socket.on('message', (data) => {
+    socket.on('message', (data: { toString(): string }) => {
       const raw = data.toString();
       if (ready) handle(raw); else queue.push(raw);
     });
-    socket.on('close', () => hub.removeSocket(who.role, who.id, socket));
+    socket.on('close', () => { gone = true; if (who) hub.removeSocket(who.role, who.id, socket); });
 
+    who = await liveIdentity(req, db);
+    if (!who) {
+      socket.send(JSON.stringify({ type: 'error', error: 'unauthenticated' } satisfies ServerMessage));
+      socket.close(4401, 'unauthenticated');
+      return;
+    }
+    if (gone) return;
     if (who.role === 'driver') {
       const profile = await dispatcher.refreshDriver(who.id);
       if (!profile) {
@@ -94,9 +101,11 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
           pickup: { lat: r.pickup_lat, lng: r.pickup_lng }, dropoff: { lat: r.dropoff_lat, lng: r.dropoff_lng }, parcel_size: r.parcel_size,
         });
       }
+      if (gone) return;
       hub.addSocket('driver', who.id, socket);
       socket.send(JSON.stringify({ type: 'hello', role: 'driver', trips: active.map((r) => toLiveTrip(r, 'driver')) } satisfies ServerMessage));
     } else {
+      if (gone) return;
       hub.addSocket('rider', who.id, socket);
       const active = await dispatcher.activeTripsFor('rider', who.id);
       socket.send(JSON.stringify({ type: 'hello', role: 'rider', trips: active.map((r) => toLiveTrip(r, 'rider', hub)) } satisfies ServerMessage));
@@ -107,10 +116,10 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
   });
 
   // Background location (the app may be suspended with the socket closed).
-  // TODO(auth): x-driver-id stands in for the authenticated driver.
   app.post('/v1/drivers/me/location', async (req, reply) => {
-    const id = req.headers['x-driver-id'];
-    if (typeof id !== 'string' || !uuid.safeParse(id).success) return reply.status(401).send({ error: 'unauthenticated' });
+    const me = await requireDriver(req, reply, db);
+    if (!me) return reply;
+    const id = me.driverId;
     const { lat, lng } = LocationBody.parse(req.body);
     if (!hub.profile(id) && !(await dispatcher.refreshDriver(id))) return reply.status(403).send({ error: 'driver_not_approved' });
     onLocation(id, lat, lng);
@@ -119,18 +128,22 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
 
   app.get('/v1/trips/:id', async (req, reply) => {
     const { id } = z.object({ id: uuid }).parse(req.params);
+    const a = req.auth;
+    if (!a) return reply.status(401).send({ error: 'unauthenticated' });
     const row = await dispatcher.trip(id);
-    const user = req.headers['x-user-id'];
-    const driver = req.headers['x-driver-id'];
-    if (row && user && row.customer_id === user) return toLiveTrip(row, 'rider', hub);
-    if (row && driver && row.driver_id === driver) return toLiveTrip(row, 'driver');
+    if (row && a.role === 'rider' && row.customer_id === a.userId) return toLiveTrip(row, 'rider', hub);
+    if (row && a.role === 'driver') {
+      const d = (await db.query(`SELECT id FROM drivers WHERE user_id = $1`, [a.userId])).rows[0];
+      if (d && row.driver_id === d.id) return toLiveTrip(row, 'driver');
+    }
     return reply.status(404).send({ error: 'trip_not_found' });
   });
 
   // Driver moves the trip along: arrived -> in_progress (taxi) / picked_up (parcel) -> completed.
   app.post('/v1/trips/:id/status', async (req, reply) => {
-    const driverId = req.headers['x-driver-id'];
-    if (typeof driverId !== 'string') return reply.status(401).send({ error: 'unauthenticated' });
+    const me = await requireDriver(req, reply, db);
+    if (!me) return reply;
+    const driverId = me.driverId;
     const { id } = z.object({ id: uuid }).parse(req.params);
     const body = StatusBody.parse(req.body);
     const row = await dispatcher.trip(id);
@@ -169,11 +182,11 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
 
   // Rider cancels before the passenger is aboard / the parcel is collected.
   app.post('/v1/trips/:id/cancel', async (req, reply) => {
-    const userId = req.headers['x-user-id'];
-    if (typeof userId !== 'string') return reply.status(401).send({ error: 'unauthenticated' });
+    const me = requireRole(req, reply, 'rider');
+    if (!me) return reply;
     const { id } = z.object({ id: uuid }).parse(req.params);
     const row = await dispatcher.trip(id);
-    if (!row || row.customer_id !== userId) return reply.status(404).send({ error: 'trip_not_found' });
+    if (!row || row.customer_id !== me.userId) return reply.status(404).send({ error: 'trip_not_found' });
     if (!canTransition(row.service_type, row.status, 'cancelled', 'rider')) {
       return reply.status(409).send({ error: 'invalid_transition', from: row.status, to: 'cancelled' });
     }

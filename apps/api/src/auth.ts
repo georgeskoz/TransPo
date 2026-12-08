@@ -1,0 +1,406 @@
+/**
+ * Sign-in and sessions.
+ *
+ * Passwordless: the user asks for a 6-digit code by SMS (phone) or email, then trades it for
+ * - an access token: a JWT valid 15 minutes, sent as `Authorization: Bearer <token>`;
+ * - a refresh token: "<session id>.<secret>", valid 60 days, replaced on every refresh.
+ *
+ * Each session belongs to one app role (rider, driver or admin). The same person can hold a rider and a
+ * driver session at once, but a rider token never opens driver or admin endpoints. Nobody can sign up as
+ * an admin: only users listed in `staff_members` can open an admin session.
+ */
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type pg from 'pg';
+import { SignJWT, jwtVerify } from 'jose';
+import { z } from 'zod';
+
+export type AppRole = 'rider' | 'driver' | 'admin';
+
+export interface AuthContext {
+  userId: string;
+  role: AppRole;
+  sessionId: string;
+  staffRole?: 'admin' | 'reviewer';
+}
+
+declare module 'fastify' {
+  interface FastifyRequest { auth?: AuthContext }
+}
+
+export interface OtpMessage { channel: 'sms' | 'email'; destination: string; code: string; locale: 'fr-CA' | 'en-CA' }
+
+/** Delivers one-time codes. Plug in Twilio, SendGrid, etc. */
+export interface OtpSender { send(msg: OtpMessage): Promise<void> }
+
+export interface AuthOptions {
+  /** HMAC secret for access tokens and code hashes. At least 32 characters. */
+  secret: string;
+  sender: OtpSender;
+  /** Return the code in the /otp/start response. Development and tests only. */
+  exposeCodes?: boolean;
+  now?: () => Date;
+}
+
+const ACCESS_TTL_S = 15 * 60;
+const REFRESH_TTL_DAYS = 60;
+const CODE_TTL_S = 10 * 60;
+const MAX_ATTEMPTS = 5;
+const MAX_CODES_PER_WINDOW = 5; // per destination
+const CODE_WINDOW_MIN = 15;
+const ISSUER = 'transpo';
+const AUDIENCE = 'transpo-api';
+
+// ----------------------------------------------------------------------------- helpers
+
+/** Canadian/US numbers to E.164. Accepts "(819) 555-0101", "819-555-0101", "+1 819 555 0101". */
+export function normalizePhone(input: string): string | null {
+  const trimmed = input.trim();
+  const digits = trimmed.replace(/\D/g, '');
+  if (trimmed.startsWith('+')) return digits.length >= 8 && digits.length <= 15 ? `+${digits}` : null;
+  if (digits.length === 10) return `+1${digits}`;
+  if (digits.length === 11 && digits.startsWith('1')) return `+${digits}`;
+  return null;
+}
+
+export function normalizeEmail(input: string): string | null {
+  const e = input.trim().toLowerCase();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e) && e.length <= 254 ? e : null;
+}
+
+const sha256 = (s: string) => createHash('sha256').update(s).digest('hex');
+
+function safeEqualHex(a: string, b: string) {
+  const x = Buffer.from(a, 'hex'), y = Buffer.from(b, 'hex');
+  return x.length === y.length && timingSafeEqual(x, y);
+}
+
+/** Console sender for development: prints the code in the API log. */
+export const logSender = (log: (msg: string) => void = console.log): OtpSender => ({
+  async send(m) { log(`[otp] ${m.channel} ${m.destination}: ${m.code}`); },
+});
+
+/** SMS through Twilio Programmable Messaging (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM). */
+export function twilioSmsSender(env = process.env, fetchImpl: typeof fetch = fetch): OtpSender | null {
+  const sid = env.TWILIO_ACCOUNT_SID, token = env.TWILIO_AUTH_TOKEN, from = env.TWILIO_FROM;
+  if (!sid || !token || !from) return null;
+  return {
+    async send(m) {
+      if (m.channel !== 'sms') throw new Error('email delivery is not configured');
+      const body = m.locale === 'en-CA'
+        ? `Your TransPo code is ${m.code}. It expires in 10 minutes.`
+        : `Votre code TransPo est ${m.code}. Il expire dans 10 minutes.`;
+      const res = await fetchImpl(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
+        method: 'POST',
+        headers: { authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}`, 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ To: m.destination, From: from, Body: body }),
+      });
+      if (!res.ok) throw new Error(`twilio ${res.status}`);
+    },
+  };
+}
+
+/** Email through SendGrid (SENDGRID_API_KEY, EMAIL_FROM). Used for staff sign-in to the admin portal. */
+export function sendgridEmailSender(env = process.env, fetchImpl: typeof fetch = fetch): OtpSender | null {
+  const key = env.SENDGRID_API_KEY, from = env.EMAIL_FROM;
+  if (!key || !from) return null;
+  return {
+    async send(m) {
+      if (m.channel !== 'email') throw new Error('sms delivery is not configured');
+      const en = m.locale === 'en-CA';
+      const res = await fetchImpl('https://api.sendgrid.com/v3/mail/send', {
+        method: 'POST',
+        headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
+        body: JSON.stringify({
+          personalizations: [{ to: [{ email: m.destination }] }],
+          from: { email: from, name: 'TransPo' },
+          subject: en ? `Your TransPo code: ${m.code}` : `Votre code TransPo : ${m.code}`,
+          content: [{ type: 'text/plain', value: en
+            ? `Your sign-in code is ${m.code}. It expires in 10 minutes. If you did not ask for it, ignore this email.`
+            : `Votre code de connexion est ${m.code}. Il expire dans 10 minutes. Si vous ne l’avez pas demandé, ignorez ce courriel.` }],
+        }),
+      });
+      if (!res.ok) throw new Error(`sendgrid ${res.status}`);
+    },
+  };
+}
+
+/** Sends SMS codes through `sms` and email codes through `email`; a missing channel falls back to `fallback`. */
+export function routeByChannel(sms: OtpSender | null, email: OtpSender | null, fallback: OtpSender | null): OtpSender {
+  return {
+    async send(m) {
+      const s = (m.channel === 'sms' ? sms : email) ?? fallback;
+      if (!s) throw new Error(`${m.channel} delivery is not configured`);
+      await s.send(m);
+    },
+  };
+}
+
+/** Reads auth settings from the environment. Refuses to start in production without a real secret and sender. */
+export function authOptionsFromEnv(env = process.env, log?: (msg: string) => void): AuthOptions {
+  const prod = env.NODE_ENV === 'production';
+  let secret = env.AUTH_SECRET ?? '';
+  if (secret.length < 32) {
+    if (prod) throw new Error('AUTH_SECRET must be set (32+ characters) in production');
+    secret = 'dev-only-secret-change-me-dev-only-secret';
+  }
+  const sms = twilioSmsSender(env);
+  const email = sendgridEmailSender(env);
+  if (prod && (!sms || !email)) {
+    throw new Error('Set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM (SMS) and SENDGRID_API_KEY, EMAIL_FROM (email) in production');
+  }
+  return { secret, sender: routeByChannel(sms, email, prod ? null : logSender(log)), exposeCodes: !prod && env.AUTH_EXPOSE_CODES === '1' };
+}
+
+// ----------------------------------------------------------------------------- schemas
+
+const Role = z.enum(['rider', 'driver', 'admin']);
+const StartBody = z.object({
+  phone: z.string().max(40).optional(),
+  email: z.string().max(254).optional(),
+  role: Role,
+  locale: z.enum(['fr-CA', 'en-CA']).default('fr-CA'),
+}).refine((b) => !!b.phone !== !!b.email, { message: 'Give either phone or email' });
+const VerifyBody = z.object({ challenge_id: z.string().uuid(), code: z.string().regex(/^\d{6}$/) });
+const RefreshBody = z.object({ refresh_token: z.string().min(10).max(200) });
+const ProfileBody = z.object({ full_name: z.string().trim().min(1).max(120).optional(), locale: z.enum(['fr-CA', 'en-CA']).optional() });
+
+// ----------------------------------------------------------------------------- plugin
+
+export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOptions) {
+  const key = new TextEncoder().encode(opts.secret);
+  const now = opts.now ?? (() => new Date());
+  const codeHash = (challengeId: string, code: string) => createHmac('sha256', opts.secret).update(`${challengeId}:${code}`).digest('hex');
+
+  async function accessToken(a: AuthContext) {
+    return new SignJWT({ role: a.role, sid: a.sessionId, ...(a.staffRole ? { staff: a.staffRole } : {}) })
+      .setProtectedHeader({ alg: 'HS256' })
+      .setSubject(a.userId)
+      .setIssuer(ISSUER)
+      .setAudience(AUDIENCE)
+      .setIssuedAt(Math.floor(now().getTime() / 1000))
+      .setExpirationTime(Math.floor(now().getTime() / 1000) + ACCESS_TTL_S)
+      .sign(key);
+  }
+
+  /** Who this user is allowed to be in the requested app. */
+  async function eligibility(userId: string, role: AppRole): Promise<{ ok: true; staffRole?: AuthContext['staffRole'] } | { ok: false; error: string }> {
+    const u = (await db.query(`SELECT disabled_at FROM users WHERE id = $1`, [userId])).rows[0];
+    if (!u) return { ok: false, error: 'account_not_found' };
+    if (u.disabled_at) return { ok: false, error: 'account_disabled' };
+    if (role === 'admin') {
+      const s = (await db.query(`SELECT staff_role FROM staff_members WHERE user_id = $1`, [userId])).rows[0];
+      if (!s) return { ok: false, error: 'not_staff' };
+      return { ok: true, staffRole: s.staff_role };
+    }
+    if (role === 'driver') {
+      const d = (await db.query(`SELECT status FROM drivers WHERE user_id = $1`, [userId])).rows[0];
+      if (d?.status === 'suspended') return { ok: false, error: 'driver_suspended' };
+    }
+    return { ok: true };
+  }
+
+  async function issue(userId: string, role: AppRole, staffRole: AuthContext['staffRole'], userAgent?: string) {
+    const secret = randomBytes(32).toString('base64url');
+    const expires = new Date(now().getTime() + REFRESH_TTL_DAYS * 86_400_000);
+    const { rows } = await db.query(
+      `INSERT INTO auth_sessions (user_id, app_role, refresh_hash, user_agent, expires_at, created_at, last_used_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $6) RETURNING id`,
+      [userId, role, sha256(secret), userAgent?.slice(0, 300) ?? null, expires, now()]);
+    const sessionId = rows[0].id as string;
+    return tokens({ userId, role, sessionId, staffRole }, `${sessionId}.${secret}`);
+  }
+
+  async function tokens(a: AuthContext, refresh: string) {
+    return { access_token: await accessToken(a), refresh_token: refresh, token_type: 'Bearer', expires_in: ACCESS_TTL_S, role: a.role, user: await profile(a.userId) };
+  }
+
+  async function profile(userId: string) {
+    const { rows } = await db.query(
+      `SELECT u.id, u.phone_e164 AS phone, u.email, u.full_name, u.locale, s.staff_role, d.id AS driver_id
+         FROM users u LEFT JOIN staff_members s ON s.user_id = u.id LEFT JOIN drivers d ON d.user_id = u.id
+        WHERE u.id = $1`, [userId]);
+    return rows[0];
+  }
+
+  // Every request: read the bearer token if there is one. Routes decide whether they need it.
+  app.addHook('onRequest', async (req) => {
+    const token = bearerToken(req);
+    if (!token) return;
+    try {
+      const { payload } = await jwtVerify(token, key, { issuer: ISSUER, audience: AUDIENCE, algorithms: ['HS256'], currentDate: now() });
+      const role = Role.safeParse(payload.role);
+      if (!payload.sub || !role.success || typeof payload.sid !== 'string') return;
+      req.auth = { userId: payload.sub, role: role.data, sessionId: payload.sid, staffRole: payload.staff as AuthContext['staffRole'] };
+    } catch {
+      // Invalid or expired: treated as signed out; the client refreshes on 401.
+    }
+  });
+
+  // ------------------------------------------------------------------ start: send a code
+  app.post('/v1/auth/otp/start', async (req, reply) => {
+    const body = StartBody.parse(req.body);
+    const channel = body.phone ? 'sms' : 'email';
+    const destination = body.phone ? normalizePhone(body.phone) : normalizeEmail(body.email!);
+    if (!destination) return reply.status(400).send({ error: body.phone ? 'invalid_phone' : 'invalid_email' });
+
+    const recent = await db.query(
+      `SELECT count(*)::int AS n FROM otp_challenges WHERE destination = $1 AND created_at > $2`,
+      [destination, new Date(now().getTime() - CODE_WINDOW_MIN * 60_000)]);
+    if (recent.rows[0].n >= MAX_CODES_PER_WINDOW) {
+      return reply.status(429).send({ error: 'too_many_codes', detail: `Try again in ${CODE_WINDOW_MIN} minutes.` });
+    }
+
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    const { rows } = await db.query(
+      `INSERT INTO otp_challenges (channel, destination, app_role, code_hash, expires_at, ip, created_at)
+       VALUES ($1, $2, $3, 'pending', $4, $5, $6) RETURNING id`,
+      [channel, destination, body.role, new Date(now().getTime() + CODE_TTL_S * 1000), req.ip, now()]);
+    const id = rows[0].id as string;
+    await db.query(`UPDATE otp_challenges SET code_hash = $2 WHERE id = $1`, [id, codeHash(id, code)]);
+
+    // Same answer whether or not an account exists, so the endpoint can't be used to look people up.
+    try {
+      await opts.sender.send({ channel, destination, code, locale: body.locale });
+    } catch (e) {
+      req.log.error(e, 'otp delivery failed');
+      return reply.status(502).send({ error: 'code_not_sent' });
+    }
+    return reply.status(201).send({ challenge_id: id, channel, expires_in: CODE_TTL_S, ...(opts.exposeCodes ? { dev_code: code } : {}) });
+  });
+
+  // ------------------------------------------------------------------ verify: trade the code for a session
+  app.post('/v1/auth/otp/verify', async (req, reply) => {
+    const body = VerifyBody.parse(req.body);
+    // Count the attempt first, atomically, so parallel guesses can't exceed the limit.
+    const { rows } = await db.query(
+      `UPDATE otp_challenges SET attempts = attempts + 1
+        WHERE id = $1 AND consumed_at IS NULL AND expires_at > $2 AND attempts < $3
+        RETURNING id, channel, destination, app_role, code_hash`,
+      [body.challenge_id, now(), MAX_ATTEMPTS]);
+    const ch = rows[0];
+    if (!ch) return reply.status(400).send({ error: 'code_expired', detail: 'Request a new code.' });
+    if (!safeEqualHex(ch.code_hash, codeHash(ch.id, body.code))) return reply.status(400).send({ error: 'wrong_code' });
+    const consumed = await db.query(`UPDATE otp_challenges SET consumed_at = $2 WHERE id = $1 AND consumed_at IS NULL`, [ch.id, now()]);
+    if (!consumed.rowCount) return reply.status(400).send({ error: 'code_expired' });
+
+    const role = ch.app_role as AppRole;
+    const col = ch.channel === 'sms' ? 'phone_e164' : 'email';
+    const verifiedCol = ch.channel === 'sms' ? 'phone_verified_at' : 'email_verified_at';
+    const lookup = ch.channel === 'sms' ? `phone_e164 = $1` : `lower(email) = $1`;
+    let user = (await db.query(`SELECT id FROM users WHERE ${lookup}`, [ch.destination])).rows[0];
+    if (!user) {
+      // Staff accounts are created by an existing admin, never by signing in.
+      if (role === 'admin') return reply.status(403).send({ error: 'not_staff' });
+      user = (await db.query(
+        `INSERT INTO users (${col}, ${verifiedCol}) VALUES ($1, $2)
+         ON CONFLICT DO NOTHING RETURNING id`, [ch.destination, now()])).rows[0]
+        ?? (await db.query(`SELECT id FROM users WHERE ${lookup}`, [ch.destination])).rows[0];
+    } else {
+      await db.query(`UPDATE users SET ${verifiedCol} = coalesce(${verifiedCol}, $2) WHERE id = $1`, [user.id, now()]);
+    }
+
+    const el = await eligibility(user.id, role);
+    if (!el.ok) return reply.status(403).send({ error: el.error });
+    return issue(user.id, role, el.staffRole, req.headers['user-agent']);
+  });
+
+  // ------------------------------------------------------------------ refresh (rotating)
+  app.post('/v1/auth/refresh', async (req, reply) => {
+    const { refresh_token } = RefreshBody.parse(req.body);
+    const [sid, secret] = refresh_token.split('.');
+    if (!sid || !secret || !z.string().uuid().safeParse(sid).success) return reply.status(401).send({ error: 'invalid_refresh_token' });
+    const s = (await db.query(`SELECT * FROM auth_sessions WHERE id = $1`, [sid])).rows[0];
+    if (!s || s.revoked_at || s.expires_at <= now()) return reply.status(401).send({ error: 'session_ended' });
+    const h = sha256(secret);
+    if (s.previous_hash && safeEqualHex(h, s.previous_hash)) {
+      // An old refresh token came back: someone else may hold a copy. End the session.
+      await db.query(`UPDATE auth_sessions SET revoked_at = $2 WHERE id = $1`, [sid, now()]);
+      return reply.status(401).send({ error: 'session_ended' });
+    }
+    if (!safeEqualHex(h, s.refresh_hash)) return reply.status(401).send({ error: 'invalid_refresh_token' });
+
+    const el = await eligibility(s.user_id, s.app_role);
+    if (!el.ok) {
+      await db.query(`UPDATE auth_sessions SET revoked_at = $2 WHERE id = $1`, [sid, now()]);
+      return reply.status(403).send({ error: el.error });
+    }
+    const next = randomBytes(32).toString('base64url');
+    const rotated = await db.query(
+      `UPDATE auth_sessions SET previous_hash = refresh_hash, refresh_hash = $2, last_used_at = $3
+        WHERE id = $1 AND refresh_hash = $4 AND revoked_at IS NULL`, [sid, sha256(next), now(), s.refresh_hash]);
+    if (!rotated.rowCount) return reply.status(401).send({ error: 'invalid_refresh_token' }); // lost a race with another refresh
+    return tokens({ userId: s.user_id, role: s.app_role, sessionId: sid, staffRole: el.staffRole }, `${sid}.${next}`);
+  });
+
+  // ------------------------------------------------------------------ sign out
+  app.post('/v1/auth/logout', async (req, reply) => {
+    const a = requireAuth(req, reply);
+    if (!a) return reply;
+    await db.query(`UPDATE auth_sessions SET revoked_at = $2 WHERE id = $1 AND revoked_at IS NULL`, [a.sessionId, now()]);
+    return reply.status(204).send();
+  });
+
+  // ------------------------------------------------------------------ profile
+  app.get('/v1/me', async (req, reply) => {
+    const a = requireAuth(req, reply);
+    if (!a) return reply;
+    return { role: a.role, user: await profile(a.userId) };
+  });
+
+  app.patch('/v1/me', async (req, reply) => {
+    const a = requireAuth(req, reply);
+    if (!a) return reply;
+    const b = ProfileBody.parse(req.body);
+    await db.query(`UPDATE users SET full_name = coalesce($2, full_name), locale = coalesce($3, locale) WHERE id = $1`,
+      [a.userId, b.full_name ?? null, b.locale ?? null]);
+    return { role: a.role, user: await profile(a.userId) };
+  });
+}
+
+// ----------------------------------------------------------------------------- guards
+
+/**
+ * The access token from `Authorization: Bearer …`, or for websockets (browsers can't set headers
+ * there) from a `bearer.<token>` entry in Sec-WebSocket-Protocol.
+ */
+export function bearerToken(req: FastifyRequest): string | null {
+  const h = req.headers.authorization;
+  if (h?.startsWith('Bearer ')) return h.slice(7);
+  const proto = req.headers['sec-websocket-protocol'];
+  if (typeof proto === 'string') {
+    const hit = proto.split(',').map((p) => p.trim()).find((p) => p.startsWith('bearer.'));
+    if (hit) return hit.slice(7);
+  }
+  return null;
+}
+
+/** Returns the signed-in caller, or sends 401 and returns null. */
+export function requireAuth(req: FastifyRequest, reply: FastifyReply): AuthContext | null {
+  if (req.auth) return req.auth;
+  reply.status(401).send({ error: 'unauthenticated' });
+  return null;
+}
+
+/** Returns the caller if their session is for `role`, else sends 401/403 and returns null. */
+export function requireRole(req: FastifyRequest, reply: FastifyReply, role: AppRole): AuthContext | null {
+  const a = requireAuth(req, reply);
+  if (!a) return null;
+  if (a.role !== role) {
+    reply.status(403).send({ error: 'wrong_app', detail: `This needs a ${role} sign-in.` });
+    return null;
+  }
+  return a;
+}
+
+/** Signed-in driver with a driver profile. Sends 401/403/404 and returns null otherwise. */
+export async function requireDriver(req: FastifyRequest, reply: FastifyReply, db: pg.Pool): Promise<(AuthContext & { driverId: string }) | null> {
+  const a = requireRole(req, reply, 'driver');
+  if (!a) return null;
+  const d = (await db.query(`SELECT id FROM drivers WHERE user_id = $1`, [a.userId])).rows[0];
+  if (!d) {
+    reply.status(404).send({ error: 'driver_not_found', detail: 'Create your driver profile first.' });
+    return null;
+  }
+  return { ...a, driverId: d.id };
+}

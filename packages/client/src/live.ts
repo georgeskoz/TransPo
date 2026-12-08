@@ -46,14 +46,18 @@ export interface LiveHandlers {
 }
 
 type WS = { readyState: number; send(d: string): void; close(): void; onopen: unknown; onclose: unknown; onmessage: unknown; onerror: unknown };
+type WSCtor = new (url: string, protocols?: string[]) => WS;
+
+/** Subprotocol the API answers with. The access token rides as a second one, `bearer.<jwt>`. */
+export const LIVE_PROTOCOL = 'transpo.v1';
 
 export function connectLive(
-  opts: { baseUrl: string; role: 'driver' | 'rider'; id: string; WebSocketImpl?: new (url: string) => WS } & LiveHandlers,
+  opts: { baseUrl: string; role: 'driver' | 'rider'; getToken: () => Promise<string | undefined>; WebSocketImpl?: WSCtor } & LiveHandlers,
 ): LiveConnection {
-  const Impl = opts.WebSocketImpl ?? (globalThis as unknown as { WebSocket: new (url: string) => WS }).WebSocket;
-  const idParam = opts.role === 'driver' ? 'driver_id' : 'user_id';
-  // TODO(auth): pass the session token instead of the id.
-  const url = `${opts.baseUrl.replace(/\/$/, '').replace(/^http/, 'ws')}/v1/live?role=${opts.role}&${idParam}=${encodeURIComponent(opts.id)}`;
+  const Impl = opts.WebSocketImpl ?? (globalThis as unknown as { WebSocket: WSCtor }).WebSocket;
+  // Browsers can't set headers on a websocket, so the token goes in Sec-WebSocket-Protocol
+  // (kept out of URLs and access logs).
+  const url = `${opts.baseUrl.replace(/\/$/, '').replace(/^http/, 'ws')}/v1/live?role=${opts.role}`;
   let ws: WS | null = null;
   let closed = false;
   let delay = 1000;
@@ -61,9 +65,16 @@ export function connectLive(
   let retry: ReturnType<typeof setTimeout> | undefined;
   const outbox: string[] = [];
 
-  const open = () => {
+  const open = async () => {
     if (closed) return;
-    const sock = new Impl(url);
+    const token = await opts.getToken().catch(() => undefined);
+    if (closed) return;
+    if (!token) {
+      opts.onMessage({ type: 'error', error: 'unauthenticated' });
+      retry = setTimeout(() => void open(), (delay = Math.min(delay * 2, 15_000)));
+      return;
+    }
+    const sock = new Impl(url, [LIVE_PROTOCOL, `bearer.${token}`]);
     ws = sock;
     sock.onopen = () => {
       delay = 1000;
@@ -78,12 +89,12 @@ export function connectLive(
       clearInterval(ping);
       opts.onConnection?.(false);
       if (closed) return;
-      retry = setTimeout(open, delay);
+      retry = setTimeout(() => void open(), delay);
       delay = Math.min(delay * 2, 15_000);
     };
     sock.onerror = () => { /* onclose follows */ };
   };
-  open();
+  void open();
 
   return {
     send(msg) {

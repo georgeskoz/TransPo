@@ -14,16 +14,31 @@ const NIGHT = '2026-12-08T04:30:00Z'; // 23:30
 
 describe.skipIf(!url)('API (PostGIS)', () => {
   const db = createPool(url);
-  const app = buildApp({ db, routes: fixedRoute });
+  const app = buildApp({ db, routes: fixedRoute, auth: { secret: 'test-secret-test-secret-test-secret-1234', sender: { async send() {} }, exposeCodes: true } });
+  const tok: Record<'rider' | 'courier' | 'taxi' | 'admin', Record<string, string>> = { rider: {}, courier: {}, taxi: {}, admin: {} };
+  /** Signs in through the real OTP flow and returns an Authorization header. */
+  async function signIn(who: { phone?: string; email?: string }, role: 'rider' | 'driver' | 'admin') {
+    const start = await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { ...who, role } });
+    const { challenge_id, dev_code } = start.json();
+    const res = await app.inject({ method: 'POST', url: '/v1/auth/otp/verify', payload: { challenge_id, code: dev_code } });
+    return { authorization: `Bearer ${res.json().access_token}` };
+  }
   const ids = { courier: '20000000-0000-0000-0000-000000000001', taxi: '20000000-0000-0000-0000-000000000002' };
 
   beforeAll(async () => {
-    process.env.ADMIN_TOKEN = 'test-admin';
-    await db.query(`INSERT INTO users (id) VALUES ('10000000-0000-0000-0000-0000000000a1'), ('10000000-0000-0000-0000-0000000000a2') ON CONFLICT DO NOTHING`);
+    await db.query(`DELETE FROM otp_challenges WHERE destination IN ('+18195550101', '+16135550102', 'admin@transpo.test')`);
+    await db.query(`INSERT INTO users (id, phone_e164, email) VALUES ('10000000-0000-0000-0000-0000000000a1', '+18195550101', NULL),
+      ('10000000-0000-0000-0000-0000000000a2', '+16135550102', NULL), ('10000000-0000-0000-0000-0000000000a3', NULL, 'admin@transpo.test')
+      ON CONFLICT (id) DO UPDATE SET phone_e164 = EXCLUDED.phone_e164, email = EXCLUDED.email`);
+    await db.query(`INSERT INTO staff_members (user_id) VALUES ('10000000-0000-0000-0000-0000000000a3') ON CONFLICT DO NOTHING`);
     await db.query(`DELETE FROM drivers WHERE id = ANY($1)`, [[ids.courier, ids.taxi]]);
     await db.query(`INSERT INTO drivers (id, user_id, driver_class, status) VALUES
       ($1, '10000000-0000-0000-0000-0000000000a1', 'delivery_only', 'approved'),
       ($2, '10000000-0000-0000-0000-0000000000a2', 'taxi_and_delivery', 'approved')`, [ids.courier, ids.taxi]);
+    tok.rider = await signIn({ phone: '819-555-0101' }, 'rider');
+    tok.courier = await signIn({ phone: '(819) 555-0101' }, 'driver');
+    tok.taxi = await signIn({ phone: '+1 613 555 0102' }, 'driver');
+    tok.admin = await signIn({ email: 'Admin@TransPo.test' }, 'admin');
   });
   afterAll(async () => {
     await db.query(`DELETE FROM trips WHERE customer_id = '10000000-0000-0000-0000-0000000000a1'`);
@@ -76,18 +91,18 @@ describe.skipIf(!url)('API (PostGIS)', () => {
   describe('POST /v1/drivers/me/mode', () => {
     it('returns 403 when a delivery-only driver asks for taxi or both', async () => {
       for (const mode of ['taxi', 'both']) {
-        const res = await post('/v1/drivers/me/mode', { mode }, { 'x-driver-id': ids.courier });
+        const res = await post('/v1/drivers/me/mode', { mode }, tok.courier);
         expect(res.statusCode).toBe(403);
         expect(res.json().error).toBe('taxi_not_permitted');
       }
-      expect((await post('/v1/drivers/me/mode', { mode: 'parcel' }, { 'x-driver-id': ids.courier })).json().active_mode).toBe('parcel');
+      expect((await post('/v1/drivers/me/mode', { mode: 'parcel' }, tok.courier)).json().active_mode).toBe('parcel');
     });
 
     it('keeps taxi locked until documents are verified, then allows it', async () => {
-      const res = await post('/v1/drivers/me/mode', { mode: 'taxi' }, { 'x-driver-id': ids.taxi });
+      const res = await post('/v1/drivers/me/mode', { mode: 'taxi' }, tok.taxi);
       expect(res.json().error).toBe('taxi_not_approved');
       await db.query('UPDATE drivers SET taxi_approved = true WHERE id = $1', [ids.taxi]);
-      expect((await post('/v1/drivers/me/mode', { mode: 'both' }, { 'x-driver-id': ids.taxi })).json().active_mode).toBe('both');
+      expect((await post('/v1/drivers/me/mode', { mode: 'both' }, tok.taxi)).json().active_mode).toBe('both');
     });
 
     it('database constraints block taxi mode even if the API check is bypassed', async () => {
@@ -95,18 +110,19 @@ describe.skipIf(!url)('API (PostGIS)', () => {
       await expect(db.query(`UPDATE drivers SET taxi_approved = true WHERE id = $1`, [ids.courier])).rejects.toThrow(/chk_taxi_requires_class/);
     });
 
-    it('requires authentication', async () => {
+    it('requires a driver sign-in', async () => {
       expect((await post('/v1/drivers/me/mode', { mode: 'parcel' })).statusCode).toBe(401);
+      expect((await post('/v1/drivers/me/mode', { mode: 'parcel' }, tok.rider)).statusCode).toBe(403);
     });
   });
 
   describe('POST /v1/trips', () => {
-    const rider = '10000000-0000-0000-0000-0000000000a1';
     it('requires a signed-in rider', async () => {
       expect((await post('/v1/trips', { service_type: 'taxi', pickup: PARLIAMENT, dropoff: YOW })).statusCode).toBe(401);
+      expect((await post('/v1/trips', { service_type: 'taxi', pickup: PARLIAMENT, dropoff: YOW }, tok.courier)).statusCode).toBe(403);
     });
     it('stores a taxi trip with the quote snapshot', async () => {
-      const res = await post('/v1/trips', { service_type: 'taxi', operator_type: 'taxi', pickup: LAC_LEAMY, dropoff: YOW, requested_at: DAY }, { 'x-user-id': rider });
+      const res = await post('/v1/trips', { service_type: 'taxi', operator_type: 'taxi', pickup: LAC_LEAMY, dropoff: YOW, requested_at: DAY }, tok.rider);
       expect(res.statusCode).toBe(201);
       const trip = res.json();
       expect(trip.status).toBe('requested');
@@ -119,7 +135,7 @@ describe.skipIf(!url)('API (PostGIS)', () => {
       const res = await post('/v1/trips', {
         service_type: 'parcel', pickup: PARLIAMENT, dropoff: LAC_LEAMY, requested_at: DAY,
         parcel: { size: 'small', weight_kg: 1.2, recipient_name: 'Marie', recipient_phone: '819-555-0100' },
-      }, { 'x-user-id': rider });
+      }, tok.rider);
       expect(res.statusCode).toBe(201);
       const pin = res.json().delivery_pin;
       expect(pin).toMatch(/^\d{4}$/);
@@ -128,13 +144,13 @@ describe.skipIf(!url)('API (PostGIS)', () => {
       await db.query('DELETE FROM trips WHERE id = $1', [res.json().id]);
     });
     it('rejects a parcel request without parcel details', async () => {
-      expect((await post('/v1/trips', { service_type: 'parcel', pickup: PARLIAMENT, dropoff: YOW }, { 'x-user-id': rider })).statusCode).toBe(400);
+      expect((await post('/v1/trips', { service_type: 'parcel', pickup: PARLIAMENT, dropoff: YOW }, tok.rider)).statusCode).toBe(400);
     });
   });
 
   describe('driver profile and onboarding submission', () => {
     it('GET /v1/drivers/me returns capability flags', async () => {
-      const res = await app.inject({ url: '/v1/drivers/me', headers: { 'x-driver-id': ids.courier } });
+      const res = await app.inject({ url: '/v1/drivers/me', headers: tok.courier });
       expect(res.json()).toMatchObject({ driver_class: 'delivery_only', can_drive_taxi: false, can_deliver_parcel: true });
     });
     it('validates a submission against the form for that location', async () => {
@@ -145,11 +161,13 @@ describe.skipIf(!url)('API (PostGIS)', () => {
   });
 
   describe('admin', () => {
-    it('refuses requests without the admin token', async () => {
-      expect((await app.inject({ url: '/v1/admin/tariffs' })).statusCode).toBe(403);
+    it('refuses requests without a staff sign-in', async () => {
+      expect((await app.inject({ url: '/v1/admin/tariffs' })).statusCode).toBe(401);
+      expect((await app.inject({ url: '/v1/admin/tariffs', headers: tok.rider })).statusCode).toBe(403);
+      expect((await app.inject({ url: '/v1/admin/tariffs', headers: tok.taxi })).statusCode).toBe(403);
     });
     it('lists tariffs', async () => {
-      const res = await app.inject({ url: '/v1/admin/tariffs', headers: { 'x-admin-token': 'test-admin' } });
+      const res = await app.inject({ url: '/v1/admin/tariffs', headers: tok.admin });
       expect(res.json().map((t: any) => t.jurisdiction_code)).toEqual(expect.arrayContaining(['CA-QC', 'CA-ON-OTTAWA', 'CA']));
     });
     it('unlocks taxi only when the last required Ottawa document is verified', async () => {
@@ -160,8 +178,8 @@ describe.skipIf(!url)('API (PostGIS)', () => {
       for (const k of keys) {
         permitIds.push((await db.query(`INSERT INTO driver_permits (driver_id, jurisdiction_id, permit_type, expires_at) VALUES ($1, $2, $3, '2030-01-01') RETURNING id`, [ids.taxi, ott, k])).rows[0].id);
       }
-      const verify = (id: string) => post(`/v1/admin/permits/${id}/verify`, { decision: 'verified' }, { 'x-admin-token': 'test-admin' });
-      const pending = await app.inject({ url: '/v1/admin/permits', headers: { 'x-admin-token': 'test-admin' } });
+      const verify = (id: string) => post(`/v1/admin/permits/${id}/verify`, { decision: 'verified' }, tok.admin);
+      const pending = await app.inject({ url: '/v1/admin/permits', headers: tok.admin });
       expect(pending.json().filter((p: any) => p.driver_id === ids.taxi)).toHaveLength(keys.length);
       for (const id of permitIds.slice(0, -1)) expect((await verify(id)).json().taxi_unlocked).toBe(false);
       expect((await verify(permitIds.at(-1)!)).json().taxi_unlocked).toBe(true);
