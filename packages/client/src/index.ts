@@ -10,6 +10,9 @@ export type { Quote } from '@transpo/pricing';
 export type { OnboardingSchema, Field, FieldError, SubmissionValue } from '@transpo/onboarding';
 export * from './i18n';
 export * from './format';
+export * from './live';
+import { connectLive, type LiveConnection, type LiveHandlers, type LiveTrip } from './live';
+import { DemoLive } from './demo-live';
 
 export interface LatLng { lat: number; lng: number }
 export interface Place extends LatLng { label: string; side: 'QC' | 'ON' }
@@ -37,6 +40,9 @@ export interface QuoteResponse {
 
 export interface TripRequest extends QuoteRequest {
   scheduled_for?: string;
+  /** Shown to the driver on the offer. */
+  pickup_address?: string;
+  dropoff_address?: string;
   parcel?: { size: ParcelSize; weight_kg: number; recipient_name: string; recipient_phone: string; instructions?: string; is_express?: boolean };
 }
 
@@ -101,12 +107,15 @@ export interface ClientOptions {
   /** Rider id until real sign-in exists. */
   getUserId?: () => string | undefined;
   fetchImpl?: typeof fetch;
+  /** Demo mode only: speeds up the simulated live feed (tests). */
+  demoSpeedup?: number;
 }
 
 export function createClient(opts: ClientOptions = {}) {
   const base = opts.baseUrl?.replace(/\/$/, '');
   const f = opts.fetchImpl ?? fetch;
   const demo = !base;
+  const demoLive = demo ? new DemoLive(opts.demoSpeedup ?? 1) : null;
 
   async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
     const headers: Record<string, string> = { 'content-type': 'application/json' };
@@ -128,12 +137,37 @@ export function createClient(opts: ClientOptions = {}) {
     createTrip(req: TripRequest): Promise<Trip> {
       if (demo) {
         const q = demoQuote(req);
-        return Promise.resolve({
+        const trip: Trip = {
           id: `demo-${Date.now()}`, service_type: req.service_type, status: 'requested', total_cents: q.estimate.total_cents,
           requested_at: new Date().toISOString(), delivery_pin: req.parcel ? String(1000 + Math.floor(Math.random() * 9000)) : undefined,
-        });
+        };
+        setTimeout(() => demoLive!.riderRequested(trip, req.pickup, req.dropoff), 0);
+        return Promise.resolve(trip);
       }
       return call('/v1/trips', { method: 'POST', body: JSON.stringify(req) });
+    },
+    getTrip(id: string): Promise<LiveTrip> {
+      return call(`/v1/trips/${id}`);
+    },
+    /** Rider: cancel before pickup. */
+    cancelTrip(id: string): Promise<LiveTrip> {
+      return demo ? Promise.resolve(demoLive!.cancel(id)) : call(`/v1/trips/${id}/cancel`, { method: 'POST', body: '{}' });
+    },
+    /** Driver: arrived -> in_progress / picked_up -> completed. Parcels need the recipient's PIN to complete. */
+    async updateTripStatus(id: string, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', pin?: string): Promise<LiveTrip> {
+      if (!demo) return call(`/v1/trips/${id}/status`, { method: 'POST', body: JSON.stringify({ status, pin }) });
+      try { return demoLive!.advance(id, status, pin); } catch (e) { throw new ApiError(422, (e as Error).message); }
+    },
+    /** Driver: position update over HTTP, for background location when the socket is closed. */
+    sendLocation(at: LatLng): Promise<{ ok: true }> {
+      return demo ? Promise.resolve({ ok: true }) : call('/v1/drivers/me/location', { method: 'POST', body: JSON.stringify(at) });
+    },
+    /** Open the live feed (offers, trip status, driver position). Demo mode simulates it. */
+    live(role: 'driver' | 'rider', h: LiveHandlers): LiveConnection {
+      if (demoLive) return demoLive.connect({ ...h, role });
+      const id = role === 'driver' ? opts.getAuth?.() : opts.getUserId?.();
+      if (!id) { setTimeout(() => h.onMessage({ type: 'error', error: 'unauthenticated' }), 0); return { send() {}, close() {} }; }
+      return connectLive({ baseUrl: base!, role, id, ...h });
     },
     getDriver(): Promise<DriverProfile> {
       return demo ? Promise.resolve({ ...demoDriver }) : call('/v1/drivers/me');
@@ -144,6 +178,7 @@ export function createClient(opts: ClientOptions = {}) {
         throw new ApiError(403, demoDriver.driver_class === 'delivery_only' ? 'taxi_not_permitted' : 'taxi_not_approved');
       }
       demoDriver.active_mode = mode;
+      demoLive!.driverOnline(mode);
       return { active_mode: mode };
     },
     onboardingSchema(at: LatLng, driverClass: DriverProfile['driver_class']): Promise<OnboardingSchema> {

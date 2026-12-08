@@ -62,13 +62,15 @@ export interface DriverStateStore {
   tryLock(driverId: string, tripId: string, ttlSec: number): Promise<boolean>;
   /** Delete the lock only if it is still held by this trip (compare-and-delete in Lua). */
   unlock(driverId: string, tripId: string): Promise<void>;
-  setActiveTrip(driverId: string, type: 'taxi' | 'parcel'): Promise<void>;
+  setActiveTrip(driverId: string, type: 'none' | 'taxi' | 'parcel'): Promise<void>;
 }
 
 export type OfferResult = 'accepted' | 'declined' | 'timeout';
 
+export interface OfferPayload { trip_id: string; eta_sec: number; batched?: boolean }
+
 export interface OfferChannel {
-  offer(driverId: string, payload: { trip_id: string; eta_sec: number; batched?: boolean }, timeoutSec: number): Promise<OfferResult>;
+  offer(driverId: string, payload: OfferPayload, timeoutSec: number): Promise<OfferResult>;
 }
 
 export interface DispatchConfig {

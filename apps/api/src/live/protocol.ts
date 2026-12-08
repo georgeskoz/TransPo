@@ -1,0 +1,39 @@
+import { z } from 'zod';
+import type { TripStatus } from '@transpo/dispatch';
+
+/**
+ * Websocket protocol for GET /v1/live. JSON text frames, one message per frame.
+ * The same shapes are exported from @transpo/client for the apps.
+ */
+export interface LiveTrip {
+  id: string;
+  service_type: 'taxi' | 'parcel';
+  status: TripStatus;
+  driver_id: string | null;
+  pickup: { lat: number; lng: number };
+  dropoff: { lat: number; lng: number };
+  pickup_address: string | null;
+  dropoff_address: string | null;
+  total_cents: number;
+  /** Driver messages only. */
+  payout_cents?: number;
+  parcel?: { size: 'small' | 'medium' | 'large'; is_express: boolean; recipient_name?: string | null; instructions?: string | null };
+  /** Rider messages only, once a driver is assigned. */
+  driver_location?: { lat: number; lng: number } | null;
+}
+
+export type ServerMessage =
+  | { type: 'hello'; role: 'driver' | 'rider'; trips: LiveTrip[] }
+  | { type: 'offer'; trip: LiveTrip; eta_sec: number; batched: boolean; expires_at: number; timeout_sec: number }
+  | { type: 'offer_withdrawn'; trip_id: string; reason: 'timeout' | 'trip_cancelled' | 'disconnected' }
+  | { type: 'trip'; trip: LiveTrip }
+  | { type: 'driver_location'; trip_id: string; lat: number; lng: number; eta_sec: number | null }
+  | { type: 'error'; error: string }
+  | { type: 'pong' };
+
+export const ClientMessage = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('location'), lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180), heading: z.number().optional(), speed_kmh: z.number().optional() }),
+  z.object({ type: z.literal('offer_response'), trip_id: z.string(), accept: z.boolean() }),
+  z.object({ type: z.literal('ping') }),
+]);
+export type ClientMessage = z.infer<typeof ClientMessage>;

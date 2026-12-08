@@ -29,6 +29,11 @@ const strings = {
     required: 'Obligatoire', meterTitle: 'Taximètre', start: 'Démarrer', stop: 'Terminer', waiting: 'Attente',
     accept: 'Accepter', decline: 'Refuser', earnings: 'Votre gain', pricingMode: 'Type de prix',
     status: 'Statut', approved: 'Approuvé', pending_review: 'En révision', suspended: 'Suspendu',
+    // live trips
+    tripStatus: { requested: 'Recherche d’un chauffeur', matched: 'Chauffeur en route', arrived: 'Chauffeur arrivé', in_progress: 'En course', picked_up: 'Colis récupéré', completed: 'Terminé', cancelled: 'Annulé', unfulfilled: 'Aucun chauffeur disponible' },
+    cancelTrip: 'Annuler', etaMinutes: 'Arrivée dans', minutes: 'min', liveOffline: 'Connexion perdue, reconnexion…',
+    stepArrived: 'Je suis arrivé', stepStartTaxi: 'Passager à bord', stepPickedUp: 'Colis récupéré', stepCompleteTaxi: 'Terminer la course', stepDeliver: 'Livrer le colis',
+    deliveryPin: 'NIP du destinataire', offerExpired: 'Offre expirée', offerCancelled: 'Le client a annulé', activeTrips: 'Courses en cours', pickupAt: 'Prise en charge',
     errors: { required: 'Ce champ est obligatoire', pattern: 'Format invalide', option: 'Choix invalide', too_old: 'Document trop ancien', must_accept: 'Vous devez cocher cette case', condition_rejected: 'Permis non admissible' },
   },
   en: {
@@ -57,6 +62,10 @@ const strings = {
     required: 'Required', meterTitle: 'Meter', start: 'Start', stop: 'End trip', waiting: 'Waiting',
     accept: 'Accept', decline: 'Decline', earnings: 'You earn', pricingMode: 'Pricing',
     status: 'Status', approved: 'Approved', pending_review: 'Under review', suspended: 'Suspended',
+    tripStatus: { requested: 'Finding a driver', matched: 'Driver on the way', arrived: 'Driver has arrived', in_progress: 'On the way', picked_up: 'Package picked up', completed: 'Completed', cancelled: 'Cancelled', unfulfilled: 'No driver available' },
+    cancelTrip: 'Cancel', etaMinutes: 'Arriving in', minutes: 'min', liveOffline: 'Connection lost, reconnecting…',
+    stepArrived: 'I have arrived', stepStartTaxi: 'Passenger aboard', stepPickedUp: 'Package picked up', stepCompleteTaxi: 'End trip', stepDeliver: 'Deliver package',
+    deliveryPin: 'Recipient PIN', offerExpired: 'Offer expired', offerCancelled: 'The customer cancelled', activeTrips: 'Active trips', pickupAt: 'Pickup',
     errors: { required: 'This field is required', pattern: 'Invalid format', option: 'Invalid choice', too_old: 'Document too old', must_accept: 'Please tick this box', condition_rejected: 'Licence not eligible' },
   },
 };

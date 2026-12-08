@@ -3,6 +3,7 @@ import { Switch, Text, View } from 'react-native';
 import { Banner, Button, Card, Chip, Field, Label, Screen, colors } from '@transpo/ui';
 import { money, type ParcelSize, type Place, type QuoteResponse } from '@transpo/client';
 import { useApp } from '@/src/app-context';
+import { TripTracker } from '@/src/trip-tracker';
 import { PlacePicker, QuoteSummary } from '@/src/components';
 
 const PHONE = /^\+?1?[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{4}$/;
@@ -20,6 +21,7 @@ export default function PackageScreen() {
   const [quote, setQuote] = useState<QuoteResponse>();
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<string>();
+  const [tripId, setTripId] = useState<string>();
   const [error, setError] = useState<string>();
 
   useEffect(() => { setQuote(undefined); setDone(undefined); }, [from, to, size, express]);
@@ -40,9 +42,10 @@ export default function PackageScreen() {
     setBusy(true);
     try {
       const trip = await api.createTrip({
-        service_type: 'parcel', pickup: from, dropoff: to,
+        service_type: 'parcel', pickup: from, dropoff: to, pickup_address: from.label, dropoff_address: to.label,
         parcel: { size, weight_kg: weightKg, recipient_name: name.trim(), recipient_phone: phone.trim(), instructions: notes || undefined, is_express: express },
       });
+      setTripId(trip.id);
       addTrip({ ...trip, summary: `📦 ${from.label} → ${to.label}` });
       setDone(`${s.requested} · ${money(quote.estimate.total_cents, locale)}${trip.delivery_pin ? ` · ${s.pinHint}: ${trip.delivery_pin}` : ''}`);
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
@@ -82,7 +85,8 @@ export default function PackageScreen() {
 
       {error ? <Banner tone="danger" text={error} /> : null}
       {quote ? <QuoteSummary q={quote} /> : null}
-      {done ? <Banner text={`${done} · ${s.findingDriver}`} /> : null}
+      {done ? <Banner text={done} /> : null}
+      {done && tripId ? <TripTracker id={tripId} /> : null}
 
       {!quote ? (
         <Button title={s.getQuote} onPress={getQuote} disabled={!ready} loading={busy} />

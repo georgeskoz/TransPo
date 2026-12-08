@@ -1,31 +1,17 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { Text, View } from 'react-native';
-import { Banner, Button, Card, Row, Screen, Segmented, colors } from '@transpo/ui';
-import { ApiError, money, type DriverMode } from '@transpo/client';
+import { Banner, Card, Label, Screen, Segmented, colors } from '@transpo/ui';
+import { ApiError, type DriverMode } from '@transpo/client';
 import { useDriver } from '@/src/driver-context';
-
-const OFFER_SECONDS = 15;
+import { useLiveDispatch } from '@/src/use-live-dispatch';
+import { ActiveTripCard, OfferCard } from '@/src/live-cards';
 
 export default function HomeScreen() {
   const { s, api, driver, setDriver, locale } = useDriver();
   const [notice, setNotice] = useState<string>();
   const [busy, setBusy] = useState(false);
-  const [offer, setOffer] = useState<{ kind: 'taxi' | 'parcel'; from: string; to: string; eta: number; payout: number; left: number }>();
-
-  // Demo: simulate a timed offer a few seconds after going online.
-  useEffect(() => {
-    if (!api.demo || !driver || driver.active_mode === 'offline') { setOffer(undefined); return; }
-    const kind = driver.active_mode === 'parcel' ? 'parcel' : 'taxi';
-    const t = setTimeout(() => setOffer({ kind, from: 'Rideau Centre', to: kind === 'taxi' ? 'Ottawa Airport (YOW)' : 'Lansdowne Park', eta: 4, payout: kind === 'taxi' ? 2283 : 1180, left: OFFER_SECONDS }), 3000);
-    return () => clearTimeout(t);
-  }, [api.demo, driver?.active_mode]);
-
-  useEffect(() => {
-    if (!offer) return;
-    if (offer.left <= 0) { setOffer(undefined); return; }
-    const t = setTimeout(() => setOffer((o) => (o ? { ...o, left: o.left - 1 } : o)), 1000);
-    return () => clearTimeout(t);
-  }, [offer]);
+  // Offers, active trips and GPS streaming (simulated in demo mode).
+  const live = useLiveDispatch(api, !!driver && driver.active_mode !== 'offline');
 
   if (!driver) return <Screen><Text>…</Text></Screen>;
 
@@ -70,22 +56,12 @@ export default function HomeScreen() {
 
       {notice ? <Banner tone="warn" text={notice} /> : null}
 
-      {offer ? (
-        <Card style={{ borderColor: offer.kind === 'taxi' ? colors.taxi : colors.parcel, borderWidth: 2 }}>
-          <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-            <Text style={{ fontSize: 20, fontWeight: '800' }}>{offer.kind === 'taxi' ? `🚕 ${s.taxi}` : `📦 ${s.parcel}`}</Text>
-            <Text style={{ fontSize: 20, fontWeight: '800', color: offer.left <= 5 ? colors.danger : colors.ink }}>{offer.left}s</Text>
-          </View>
-          <Row label={s.from} value={offer.from} />
-          <Row label={s.to} value={offer.to} />
-          <Row label="ETA" value={`${offer.eta} min`} />
-          <Row strong label={s.earnings} value={money(offer.payout, locale)} />
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <View style={{ flex: 2 }}><Button variant="secondary" title={s.decline} onPress={() => setOffer(undefined)} /></View>
-            <View style={{ flex: 3 }}><Button title={s.accept} onPress={() => setOffer(undefined)} /></View>
-          </View>
-        </Card>
-      ) : null}
+      {!api.demo && !live.connected ? <Banner tone="warn" text={s.liveOffline} /> : null}
+      {live.notice ? <Banner tone="warn" text={s[live.notice]} /> : null}
+      {live.offer ? <OfferCard key={live.offer.trip.id} offer={live.offer} s={s} locale={locale} onRespond={live.respond} /> : null}
+
+      {live.trips.length ? <Label>{s.activeTrips}</Label> : null}
+      {live.trips.map((t) => <ActiveTripCard key={t.id} trip={t} s={s} locale={locale} onAdvance={live.advance} />)}
     </Screen>
   );
 }

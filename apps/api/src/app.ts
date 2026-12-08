@@ -6,6 +6,7 @@ import { haversineM, type LatLng } from '@transpo/dispatch';
 import { Repo } from './repo';
 import { bundledSchema } from './schemas';
 import { registerV2 } from './routes';
+import { registerLive, type LiveOptions } from './live/routes';
 
 /** Road distance/duration between two points. Swap for OSRM/Valhalla/Google Routes. */
 export interface RouteProvider {
@@ -44,7 +45,7 @@ const OnboardingQuery = z.object({
 
 export { QuoteBody };
 
-export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; logger?: boolean }): FastifyInstance {
+export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; logger?: boolean; live?: LiveOptions }): FastifyInstance & { live: ReturnType<typeof registerLive> } {
   const app = Fastify({ logger: opts.logger ?? false });
   const repo = new Repo(opts.db);
   const routes = opts.routes ?? roughRoute;
@@ -97,7 +98,8 @@ export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; logger?: b
     return { jurisdiction: p.chain.map((c) => c.code), route: p.route, estimate: p.q, tax_profile_ids: p.tax.ids };
   });
 
-  registerV2(app, { db: opts.db, repo, price: (b) => price(QuoteBody.parse(b)) });
+  const live = registerLive(app, { db: opts.db, repo, options: opts.live });
+  registerV2(app, { db: opts.db, repo, price: (b) => price(QuoteBody.parse(b)), onTripCreated: (id) => live.dispatcher.start(id) });
 
   // ---------------------------------------------------------------- driver mode
   // TODO(auth): replace the x-driver-id header with the authenticated driver from the session token.
@@ -118,7 +120,9 @@ export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; logger?: b
     if (mode !== 'offline' && d.status !== 'approved') {
       return reply.status(403).send({ error: 'account_not_approved', status: d.status });
     }
-    return repo.setDriverMode(driverId, mode); // DB CHECK constraints are the final backstop
+    const updated = await repo.setDriverMode(driverId, mode); // DB CHECK constraints are the final backstop
+    await live.dispatcher.refreshDriver(driverId);
+    return updated;
   });
 
   // ---------------------------------------------------------------- onboarding schema
@@ -131,7 +135,7 @@ export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; logger?: b
     return schema;
   });
 
-  return app;
+  return Object.assign(app, { live });
 }
 
 export function createPool(url = process.env.DATABASE_URL) {

@@ -50,3 +50,15 @@ Screenshots: `docs/screenshots/`. Sign-in is not built yet: the `x-user-id`, `x-
 `x-admin-token` headers stand in for it and must be replaced before any public release.
 
 Money is stored and computed in integer cents. All prices are CAD.
+
+### Live dispatch
+
+`GET /v1/live?role=driver&driver_id=…` or `?role=rider&user_id=…` opens a websocket (protocol in
+`apps/api/src/live/protocol.ts`). Drivers send `location` and `offer_response`; the server sends
+`offer`, `offer_withdrawn`, `trip` and `driver_location`. Trip steps go through
+`POST /v1/trips/:id/status` (driver) and `POST /v1/trips/:id/cancel` (rider).
+
+Matching uses `packages/dispatch`: closest drivers by road ETA in expanding H3 rings (no zones),
+taxis only on their own licensing side of the river, couriers anywhere, one 15 s offer at a time,
+3 rounds before a trip is `unfulfilled`. Live driver state is in memory, so run one API instance
+until the Redis store lands.
