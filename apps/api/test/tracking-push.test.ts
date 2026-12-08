@@ -97,6 +97,7 @@ describe.skipIf(!url)('live GPS and push notifications', () => {
     base = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
     await db.query(`DELETE FROM trips WHERE customer_id = ANY($1)`, [[RIDER, RIDER2]]);
     await db.query(`DELETE FROM drivers WHERE id = $1`, [DRIVER]);
+    await db.query(`DELETE FROM otp_challenges WHERE destination = ANY($1)`, [PHONES]); // sign-in rate limit
     await db.query(`DELETE FROM push_tokens WHERE user_id = ANY($1)`, [USERS]);
     await db.query(`INSERT INTO users (id, phone_e164) SELECT * FROM unnest($1::uuid[], $2::text[])
       ON CONFLICT (id) DO UPDATE SET phone_e164 = EXCLUDED.phone_e164, locale = 'fr-CA'`, [USERS, PHONES]);
