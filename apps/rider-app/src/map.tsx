@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Image, Pressable, Text, View, type GestureResponderEvent } from 'react-native';
 import { colors } from '@transpo/ui';
 import { RIVER_BORDER, SERVICE_CENTER, fitViewport, fromScreen, toScreen, type LatLng, type Viewport } from '@transpo/geo';
@@ -36,21 +36,52 @@ function Pin({ v, at, label, color }: { v: Viewport; at: LatLng; label: string; 
   );
 }
 
+/** The driver: a car dot with an arrow pointing where they are heading. */
+function DriverMarker({ v, at, heading, label }: { v: Viewport; at: LatLng; heading?: number | null; label: string }) {
+  const p = toScreen(v, at);
+  return (
+    <View pointerEvents="none" accessibilityLabel={label} style={{ position: 'absolute', left: p.x - 16, top: p.y - 16, width: 32, height: 32, alignItems: 'center', justifyContent: 'center' }}>
+      <View style={{ position: 'absolute', width: 32, height: 32, borderRadius: 16, backgroundColor: 'rgba(15,23,42,0.18)' }} />
+      <View style={{ width: 22, height: 22, borderRadius: 11, backgroundColor: colors.ink, borderWidth: 3, borderColor: '#fff', alignItems: 'center', justifyContent: 'center',
+        transform: [{ rotate: `${heading ?? 0}deg` }] }}>
+        <Text style={{ color: '#fff', fontSize: 10, fontWeight: '900', marginTop: -2 }}>{heading != null ? '▲' : '●'}</Text>
+      </View>
+    </View>
+  );
+}
+
+/** True when a point sits outside the middle 80% of the map (time to recentre). */
+function nearEdge(v: Viewport, at: LatLng): boolean {
+  const p = toScreen(v, at);
+  return p.x < v.width * 0.1 || p.x > v.width * 0.9 || p.y < v.height * 0.1 || p.y > v.height * 0.9;
+}
+
 /**
  * Map with pickup (A) and drop-off (B) pins and the route. Tapping reports the coordinate
  * under the finger. The base map is a static image from the provider (no native map SDK,
  * so it runs in Expo Go and on web); demo mode draws a schematic with the river.
  */
-export function MapPreview({ pickup, dropoff, path, onTap, hint }: {
+export function MapPreview({ pickup, dropoff, path, onTap, hint, driver, heading, trail }: {
   pickup?: LatLng; dropoff?: LatLng; path?: LatLng[]; onTap?: (p: LatLng) => void; hint?: string;
+  /** Live trip: the driver's position, heading and where they have driven. */
+  driver?: LatLng | null; heading?: number | null; trail?: LatLng[];
 }) {
-  const { geo } = useApp();
+  const { geo, s } = useApp();
+  const held = useRef<{ key: string; v: Viewport } | undefined>(undefined);
   const [width, setWidth] = useState(0);
   const [zoomDelta, setZoomDelta] = useState(0);
   const pts = [pickup, dropoff].filter((p): p is LatLng => !!p);
   useEffect(() => setZoomDelta(0), [pickup?.lat, pickup?.lng, dropoff?.lat, dropoff?.lng]);
+  if (driver) pts.push(driver);
   const fit = fitViewport(path && path.length > 1 ? [...pts, ...path] : pts, width || 1, HEIGHT, SERVICE_CENTER);
-  const v: Viewport = { ...fit, zoom: Math.max(8, Math.min(17, fit.zoom + zoomDelta)) };
+  let v: Viewport = { ...fit, zoom: Math.max(8, Math.min(17, fit.zoom + zoomDelta)) };
+  if (driver) {
+    // Keep the map still while the car moves inside it: a new base image only when the driver
+    // nears the edge (each static map image is a paid request).
+    const key = `${width}|${pickup?.lat},${pickup?.lng}|${dropoff?.lat},${dropoff?.lng}|${zoomDelta}`;
+    if (!held.current || held.current.key !== key || nearEdge(held.current.v, driver)) held.current = { key, v };
+    v = held.current.v;
+  }
   const url = width > 0 ? geo.mapImageUrl(v) : undefined;
 
   function press(e: GestureResponderEvent) {
@@ -67,8 +98,10 @@ export function MapPreview({ pickup, dropoff, path, onTap, hint }: {
         <View style={{ flex: 1 }} onStartShouldSetResponder={() => !!onTap} onResponderRelease={press} accessibilityHint={hint}>
           {url ? <Image source={{ uri: url }} style={{ position: 'absolute', width, height: HEIGHT }} /> : <Polyline v={v} path={RIVER} color="#9CC3E6" width={10} />}
           {path && path.length > 1 ? <Polyline v={v} path={path} color={colors.brand} width={4} /> : null}
+          {trail && trail.length > 1 ? <Polyline v={v} path={trail} color={colors.ink} width={3} /> : null}
           {pickup ? <Pin v={v} at={pickup} label="A" color={colors.brand} /> : null}
           {dropoff ? <Pin v={v} at={dropoff} label="B" color={colors.parcel} /> : null}
+          {driver ? <DriverMarker v={v} at={driver} heading={heading} label={s.yourDriver} /> : null}
           {url ? null : AREA_LABELS.map((a) => {
             const p = toScreen(v, a.at);
             return <Text key={a.text} pointerEvents="none" style={{ position: 'absolute', left: p.x - 60, top: p.y - 8, width: 120, textAlign: 'center', color: colors.muted, fontWeight: '600', fontSize: 12 }}>{a.text}</Text>;

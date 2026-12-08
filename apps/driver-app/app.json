@@ -42,6 +42,22 @@
           "photosPermission": "TransPo lets you choose a photo of your documents for verification. / TransPo vous permet de choisir une photo de vos documents pour la vérification.",
           "microphonePermission": false
         }
+      ],
+      [
+        "expo-location",
+        {
+          "locationWhenInUsePermission": "TransPo uses your location to offer you nearby rides and deliveries. / TransPo utilise votre position pour vous proposer des courses et livraisons à proximité.",
+          "locationAlwaysAndWhenInUsePermission": "While you are online, TransPo keeps sharing your location with the app in the background so you keep getting offers and your customers can follow your arrival. / Lorsque vous êtes en ligne, TransPo continue de partager votre position en arrière-plan pour que vous receviez des offres et que vos clients suivent votre arrivée.",
+          "isIosBackgroundLocationEnabled": true,
+          "isAndroidBackgroundLocationEnabled": true,
+          "isAndroidForegroundServiceEnabled": true
+        }
+      ],
+      [
+        "expo-notifications",
+        {
+          "color": "#1E3A8A"
+        }
       ]
     ],
     "experiments": {
