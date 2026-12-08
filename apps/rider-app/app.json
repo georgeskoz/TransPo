@@ -42,6 +42,13 @@
       ],
       "expo-secure-store",
       [
+        "@stripe/stripe-react-native",
+        {
+          "merchantIdentifier": "merchant.ca.transpo",
+          "enableGooglePay": true
+        }
+      ],
+      [
         "expo-notifications",
         {
           "color": "#1E3A8A"

@@ -8,6 +8,7 @@ import { bundledSchema } from './schemas';
 import { requireDriver, requireRole } from './auth';
 import { DocumentError, persistDocuments } from './documents';
 import type { ObjectStore } from './storage';
+import type { PaymentsService } from './payments/service';
 
 type Priced =
   | { error: { status: number; body: Record<string, unknown> } }
@@ -16,6 +17,8 @@ type Priced =
 const point = z.object({ lat: z.number(), lng: z.number() });
 const TripBody = z.object({
   service_type: z.enum(['taxi', 'parcel']),
+  operator_type: z.enum(['taxi', 'ptc']).default('ptc'),
+  conditions: z.array(z.string()).default([]),
   pickup: point,
   dropoff: point,
   pickup_address: z.string().max(300).optional(),
@@ -43,7 +46,7 @@ const SubmissionBody = z.object({
 });
 
 /** Trips, driver profile, onboarding submissions and admin endpoints used by the apps. */
-export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; store: ObjectStore; price: (body: unknown) => Promise<Priced>; onTripCreated?: (tripId: string) => void }) {
+export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; store: ObjectStore; price: (body: unknown) => Promise<Priced>; onTripCreated?: (tripId: string) => void; payments?: PaymentsService | null }) {
   const { db, repo } = deps;
 
   async function schemaFor(lat: number, lng: number, cls: string): Promise<OnboardingSchema | null> {
@@ -61,16 +64,19 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     if (body.service_type === 'parcel' && !body.parcel) return reply.status(400).send({ error: 'parcel_details_required' });
     const p = await deps.price(req.body);
     if ('error' in p) return reply.status(p.error.status).send(p.error.body);
+    // With payments on, a booking needs a saved card (402 no_payment_method otherwise).
+    const card = deps.payments ? await deps.payments.defaultCard(userId) : null;
 
     const client = await db.connect();
+    let trip: Record<string, any>;
     try {
       await client.query('BEGIN');
       const { rows } = await client.query(
         `INSERT INTO trips (service_type, customer_id, jurisdiction_id, tariff_id, tax_profile_id, pickup_point, dropoff_point,
                             pickup_address, dropoff_address, scheduled_for, quote, distance_m, fare_cents, fees_cents,
-                            tax_breakdown, tip_cents, total_cents, platform_fee_cents)
+                            tax_breakdown, tip_cents, total_cents, platform_fee_cents, operator_type, conditions)
          VALUES ($1, $2, $3, $4, $5, ST_MakePoint($6, $7)::geography, ST_MakePoint($8, $9)::geography,
-                 $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
+                 $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
          RETURNING id, service_type, status, total_cents, pickup_address, dropoff_address, requested_at`,
         [
           body.service_type, userId, p.chain[0]!.id, p.tariff.id, p.tax.ids[0],
@@ -78,10 +84,10 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
           body.pickup_address ?? null, body.dropoff_address ?? null, body.scheduled_for ?? null, p.q, p.route.distance_m,
           p.q.fare_cents, p.q.fees.reduce((a, f) => a + f.amount_cents, 0),
           Object.fromEntries(p.q.taxes.map((t) => [t.code, t.amount_cents])), p.q.tip_cents, p.q.total_cents,
-          p.q.driver_payout.platform_fee_cents,
+          p.q.driver_payout.platform_fee_cents, body.operator_type, body.conditions,
         ],
       );
-      const trip = rows[0];
+      trip = rows[0];
       if (body.parcel) {
         const otp = String(Math.floor(1000 + Math.random() * 9000));
         await client.query(
@@ -93,15 +99,33 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
         trip.delivery_pin = otp; // shown once to the sender, who shares it with the recipient
       }
       await client.query('COMMIT');
-      // Scheduled trips are dispatched later by a scheduler (not built yet); on-demand ones now.
-      if (!body.scheduled_for) deps.onTripCreated?.(trip.id);
-      return reply.status(201).send(trip);
     } catch (e) {
       await client.query('ROLLBACK');
       throw e;
     } finally {
       client.release();
     }
+
+    // Hold the upfront price on the rider's card before any driver is offered the trip.
+    if (deps.payments && card) {
+      let pay;
+      try {
+        pay = await deps.payments.authorizeTrip(trip.id, card);
+      } catch (e) {
+        await db.query(`UPDATE trips SET status = 'cancelled', cancelled_at = now() WHERE id = $1`, [trip.id]);
+        throw e;
+      }
+      trip.payment = pay;
+      if (pay.status === 'failed') {
+        await db.query(`UPDATE trips SET status = 'cancelled', cancelled_at = now() WHERE id = $1`, [trip.id]);
+        return reply.status(402).send({ error: 'payment_declined', trip_id: trip.id, ...pay });
+      }
+      // 3-D Secure: the app completes it with client_secret, then calls /payment/confirm.
+      if (pay.status === 'requires_action') return reply.status(201).send(trip);
+    }
+    // Scheduled trips are dispatched later by a scheduler (not built yet); on-demand ones now.
+    if (!body.scheduled_for) deps.onTripCreated?.(trip.id);
+    return reply.status(201).send(trip);
   });
 
   // ------------------------------------------------------------------ driver profile

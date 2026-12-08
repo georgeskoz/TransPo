@@ -3,6 +3,7 @@ import { Switch, Text, View } from 'react-native';
 import { Banner, Button, Card, Chip, Field, Label, Screen, colors } from '@transpo/ui';
 import { money, type ParcelSize, type Place, type QuoteResponse } from '@transpo/client';
 import { useApp } from '@/src/app-context';
+import { bookTrip } from '@/src/book';
 import { TripTracker } from '@/src/trip-tracker';
 import { TripPlanner } from '@/src/trip-planner';
 import { QuoteSummary } from '@/src/components';
@@ -42,7 +43,7 @@ export default function PackageScreen() {
     if (!from || !to || !quote) return;
     setBusy(true);
     try {
-      const trip = await api.createTrip({
+      const trip = await bookTrip(api, s, {
         service_type: 'parcel', pickup: from, dropoff: to, pickup_address: from.label, dropoff_address: to.label,
         parcel: { size, weight_kg: weightKg, recipient_name: name.trim(), recipient_phone: phone.trim(), instructions: notes || undefined, is_express: express },
       });

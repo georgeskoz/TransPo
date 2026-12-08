@@ -21,6 +21,7 @@ db/
   migrations/     PostgreSQL + PostGIS schema
   seeds/          Dev data: Canada, QC, ON, Gatineau, Ottawa (official city limits, see data/boundaries)
 docs/SPEC-REVIEW.md   What changed from the original spec and what still needs checking
+docs/PAYMENTS.md      Stripe card payments, driver payouts, receipts, refunds, and the accounts to set up
 ```
 
 ## Run it
@@ -76,6 +77,16 @@ Production storage (`STORAGE_DRIVER=s3`, see `.env.example`):
 - allow `PUT` and `GET` from the app and portal origins in the bucket's CORS rules (needed for the web builds);
 - add a lifecycle rule to delete objects under `drivers/` that were never submitted (for example after 7 days),
   and set retention for submitted documents to match the regulators' record-keeping rules.
+
+### Payments
+
+Riders save a card through Stripe's card sheet, and booking holds the upfront price on it. At
+drop-off the API charges the final price: for taxis, never more than the upfront price, and the
+meter instead when the meter came in lower. It then stores a receipt and pays the driver's share
+to their Stripe Connect account. Holds are released on cancellation, and staff can refund from
+the admin portal. Without Stripe keys payments are off; `PAYMENTS_PROVIDER=fake` runs the whole flow
+locally without a Stripe account. Setup, settings and the Stripe account checklist:
+[docs/PAYMENTS.md](docs/PAYMENTS.md).
 
 Money is stored and computed in integer cents. All prices are CAD.
 

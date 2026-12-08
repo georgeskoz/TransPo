@@ -15,6 +15,8 @@ export interface DispatcherOptions {
   rounds?: number;
   /** Pause between rounds, so drivers coming online or finishing a trip get a chance. */
   retryDelayMs?: number;
+  /** Called when nobody took the trip (e.g. to release the rider's card hold). */
+  onUnfulfilled?: (tripId: string) => void;
 }
 
 export interface TripRow {
@@ -193,7 +195,10 @@ export class Dispatcher {
 
   private async finishUnfulfilled(row: TripRow) {
     const { rows } = await this.db.query(`UPDATE trips SET status = 'unfulfilled' WHERE id = $1 AND status = 'requested' RETURNING id`, [row.id]);
-    if (rows.length) this.publish({ ...row, status: 'unfulfilled' });
+    if (rows.length) {
+      this.publish({ ...row, status: 'unfulfilled' });
+      this.opts.onUnfulfilled?.(row.id);
+    }
     return { status: 'no_drivers_nearby' } as const;
   }
 

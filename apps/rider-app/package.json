@@ -4,6 +4,7 @@
   "main": "expo-router/entry",
   "dependencies": {
     "@expo/vector-icons": "^15.1.1",
+    "@stripe/stripe-react-native": "0.81.0",
     "@transpo/client": "workspace:*",
     "@transpo/geo": "workspace:*",
     "@transpo/onboarding": "workspace:*",

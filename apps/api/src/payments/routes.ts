@@ -1,0 +1,222 @@
+import type { FastifyInstance } from 'fastify';
+import type pg from 'pg';
+import { z } from 'zod';
+import { requireAuth, requireDriver, requireRole } from '../auth';
+import { FakeGateway } from './fake-gateway';
+import { GatewayError } from './gateway';
+import { PaymentError, type PaymentsService } from './service';
+
+const uuid = z.string().uuid();
+const TaxNumbers = z.object({
+  // CRA business number + program: 123456789RT0001
+  gst_hst_number: z.string().regex(/^\d{9}\s?RT\s?\d{4}$/i).nullable().optional(),
+  // Revenu Québec: 1234567890TQ0001
+  qst_number: z.string().regex(/^\d{10}\s?TQ\s?\d{4}$/i).nullable().optional(),
+});
+
+/** Rider cards, trip payment confirmation, tips, receipts, driver payouts, staff refunds, webhooks. */
+export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; payments: PaymentsService | null; onAuthorized: (tripId: string) => void }) {
+  const { db } = deps;
+
+  app.get('/v1/payments/config', async () => ({
+    enabled: !!deps.payments,
+    provider: deps.payments?.gateway.name ?? null,
+    publishable_key: deps.payments?.gateway.publishableKey ?? null,
+  }));
+
+  // Everything below needs payments switched on.
+  app.addHook('preHandler', async (req, reply) => {
+    const path = req.url.split('?')[0]!;
+    const ours = path.startsWith('/v1/payments/') && path !== '/v1/payments/config'
+      || /^\/v1\/trips\/[^/]+\/(payment|payment\/confirm|tip|receipt)$/.test(path)
+      || path.startsWith('/v1/drivers/me/payouts') || /^\/v1\/admin\/(trips\/[^/]+\/(payments|refunds)|payouts\/)/.test(path);
+    if (ours && !deps.payments) return reply.status(503).send({ error: 'payments_disabled' });
+  });
+  const svc = () => deps.payments!;
+
+  // ------------------------------------------------------------------ rider cards
+  app.post('/v1/payments/setup', async (req, reply) => {
+    const me = requireRole(req, reply, 'rider');
+    if (!me) return reply;
+    return svc().startCardSetup(me.userId);
+  });
+
+  app.get('/v1/payments/methods', async (req, reply) => {
+    const me = requireRole(req, reply, 'rider');
+    if (!me) return reply;
+    return svc().listCards(me.userId);
+  });
+
+  app.post('/v1/payments/methods/:id/default', async (req, reply) => {
+    const me = requireRole(req, reply, 'rider');
+    if (!me) return reply;
+    const { id } = z.object({ id: z.string().min(3).max(100) }).parse(req.params);
+    await svc().setDefaultCard(me.userId, id);
+    return svc().listCards(me.userId);
+  });
+
+  app.delete('/v1/payments/methods/:id', async (req, reply) => {
+    const me = requireRole(req, reply, 'rider');
+    if (!me) return reply;
+    const { id } = z.object({ id: z.string().min(3).max(100) }).parse(req.params);
+    await svc().removeCard(me.userId, id);
+    return svc().listCards(me.userId);
+  });
+
+  /** Development only (PAYMENTS_PROVIDER=fake): adds a test card without the native card form. */
+  app.post('/v1/payments/methods/test-card', async (req, reply) => {
+    const me = requireRole(req, reply, 'rider');
+    if (!me) return reply;
+    const g = svc().gateway;
+    if (!(g instanceof FakeGateway)) return reply.status(404).send({ error: 'not_found' });
+    const { payment_method } = z.object({
+      payment_method: z.enum(['pm_card_visa', 'pm_card_mastercard', 'pm_card_chargeDeclined', 'pm_card_threeDSecure2Required']).default('pm_card_visa'),
+    }).parse(req.body ?? {});
+    const c = await svc().customerFor(me.userId);
+    g.addCard(c.customer_id, payment_method);
+    return reply.status(201).send(await svc().listCards(me.userId));
+  });
+
+  // ------------------------------------------------------------------ trip payment
+  async function ownTrip(tripId: string, userId: string) {
+    return (await db.query(`SELECT id, status, driver_id FROM trips WHERE id = $1 AND customer_id = $2`, [tripId, userId])).rows[0] ?? null;
+  }
+
+  app.get('/v1/trips/:id/payment', async (req, reply) => {
+    const me = requireRole(req, reply, 'rider');
+    if (!me) return reply;
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    if (!(await ownTrip(id, me.userId))) return reply.status(404).send({ error: 'trip_not_found' });
+    const s = await svc().paymentSummary(id);
+    return { payments: s.payments, refunds: s.refunds.map(({ amount_cents, reason, status, created_at }) => ({ amount_cents, reason, status, created_at })) };
+  });
+
+  /** The app finished 3-D Secure: check the hold and start looking for a driver. */
+  app.post('/v1/trips/:id/payment/confirm', async (req, reply) => {
+    const me = requireRole(req, reply, 'rider');
+    if (!me) return reply;
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const trip = await ownTrip(id, me.userId);
+    if (!trip) return reply.status(404).send({ error: 'trip_not_found' });
+    const before = await svc().payment(id, 'fare');
+    const p = await svc().confirmTrip(id);
+    if (p.status === 'authorized' && before?.status === 'requires_action' && trip.status === 'requested') deps.onAuthorized(id);
+    if (p.status === 'failed') {
+      await db.query(`UPDATE trips SET status = 'cancelled', cancelled_at = now() WHERE id = $1 AND status = 'requested'`, [id]);
+      return reply.status(402).send({ error: 'payment_declined', ...p });
+    }
+    return p;
+  });
+
+  app.post('/v1/trips/:id/tip', async (req, reply) => {
+    const me = requireRole(req, reply, 'rider');
+    if (!me) return reply;
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const { amount_cents } = z.object({ amount_cents: z.number().int().min(100).max(20_000) }).parse(req.body);
+    const p = await svc().tip(id, me.userId, amount_cents);
+    if (p.status === 'failed') return reply.status(402).send({ error: 'payment_declined', ...p });
+    return reply.status(201).send(p);
+  });
+
+  /** The rider, the trip's driver, or staff. */
+  app.get('/v1/trips/:id/receipt', async (req, reply) => {
+    const a = requireAuth(req, reply);
+    if (!a) return reply;
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const t = (await db.query(
+      `SELECT t.customer_id, d.user_id AS driver_user_id FROM trips t LEFT JOIN drivers d ON d.id = t.driver_id WHERE t.id = $1`, [id])).rows[0];
+    const allowed = t && ((a.role === 'rider' && t.customer_id === a.userId) || (a.role === 'driver' && t.driver_user_id === a.userId) || a.role === 'admin');
+    if (!allowed) return reply.status(404).send({ error: 'trip_not_found' });
+    const r = await svc().receipt(id);
+    return r ?? reply.status(404).send({ error: 'receipt_not_ready' });
+  });
+
+  // ------------------------------------------------------------------ driver payouts
+  app.get('/v1/drivers/me/payouts', async (req, reply) => {
+    const me = await requireDriver(req, reply, db);
+    if (!me) return reply;
+    return svc().payoutStatus(me.driverId);
+  });
+
+  /** Returns a one-time Stripe link where the driver adds their bank account and identity. */
+  app.post('/v1/drivers/me/payouts/onboarding', async (req, reply) => {
+    const me = await requireDriver(req, reply, db);
+    if (!me) return reply;
+    return svc().startOnboarding(me.driverId);
+  });
+
+  app.post('/v1/drivers/me/payouts/refresh', async (req, reply) => {
+    const me = await requireDriver(req, reply, db);
+    if (!me) return reply;
+    return svc().refreshPayoutAccount(me.driverId);
+  });
+
+  app.post('/v1/drivers/me/payouts/dashboard', async (req, reply) => {
+    const me = await requireDriver(req, reply, db);
+    if (!me) return reply;
+    return svc().dashboardLink(me.driverId);
+  });
+
+  /** GST/HST and QST numbers printed on the driver's receipts. Not behind the payments switch. */
+  app.put('/v1/drivers/me/tax-numbers', async (req, reply) => {
+    const me = await requireDriver(req, reply, db);
+    if (!me) return reply;
+    const body = TaxNumbers.parse(req.body);
+    const norm = (v: string | null | undefined) => (v == null ? v : v.replace(/\s+/g, '').toUpperCase());
+    const { rows } = await db.query(
+      `UPDATE drivers SET gst_hst_number = CASE WHEN $2::boolean THEN $3 ELSE gst_hst_number END,
+                          qst_number = CASE WHEN $4::boolean THEN $5 ELSE qst_number END
+        WHERE id = $1 RETURNING gst_hst_number, qst_number`,
+      [me.driverId, body.gst_hst_number !== undefined, norm(body.gst_hst_number), body.qst_number !== undefined, norm(body.qst_number)]);
+    return rows[0];
+  });
+
+  // ------------------------------------------------------------------ staff
+  app.get('/v1/admin/trips/:id/payments', async (req) => {
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    return svc().paymentSummary(id);
+  });
+
+  app.post('/v1/admin/trips/:id/refunds', async (req, reply) => {
+    const me = requireRole(req, reply, 'admin');
+    if (!me) return reply;
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const body = z.object({
+      kind: z.enum(['fare', 'tip']).default('fare'),
+      /** Omit for a full refund of what is left. */
+      amount_cents: z.number().int().positive().optional(),
+      reason: z.string().min(3).max(500),
+      /** Take the same share back from the driver. False = the platform absorbs the refund. */
+      reverse_driver: z.boolean().default(true),
+    }).parse(req.body);
+    const r = await svc().refund({ trip_id: id, ...body, staff_user_id: me.userId });
+    return reply.status(201).send(r);
+  });
+
+  app.post('/v1/admin/payouts/retry', async () => ({ retried: await svc().retryFailedTransfers() }));
+
+  // ------------------------------------------------------------------ webhook
+  // Stripe signs the raw bytes, so this route keeps the body unparsed.
+  app.register(async (scope) => {
+    scope.removeAllContentTypeParsers();
+    scope.addContentTypeParser('*', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
+    scope.post('/v1/payments/webhook', async (req, reply) => {
+      if (!deps.payments) return reply.status(503).send({ error: 'payments_disabled' });
+      const sig = req.headers['stripe-signature'];
+      const ev = deps.payments.gateway.parseWebhook(req.body as Buffer, typeof sig === 'string' ? sig : undefined);
+      const r = await deps.payments.handleEvent(ev);
+      if (r.start_dispatch) {
+        const t = (await db.query(`SELECT status FROM trips WHERE id = $1`, [r.start_dispatch])).rows[0];
+        if (t?.status === 'requested') deps.onAuthorized(r.start_dispatch);
+      }
+      return { received: true, duplicate: r.duplicate };
+    });
+  });
+}
+
+/** Maps payment errors to HTTP responses. Returns null for other errors. */
+export function paymentErrorResponse(err: unknown): { status: number; body: Record<string, unknown> } | null {
+  if (err instanceof PaymentError) return { status: err.status, body: { error: err.code, ...err.extra } };
+  if (err instanceof GatewayError) return { status: err.status, body: { error: err.code, detail: err.message } };
+  return null;
+}
