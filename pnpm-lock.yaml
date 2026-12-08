@@ -170,6 +170,9 @@ importers:
       '@transpo/client':
         specifier: workspace:*
         version: link:../../packages/client
+      '@transpo/geo':
+        specifier: workspace:*
+        version: link:../../packages/geo
       '@transpo/onboarding':
         specifier: workspace:*
         version: link:../../packages/onboarding
@@ -191,6 +194,9 @@ importers:
       expo-linking:
         specifier: ~58.0.17
         version: 58.0.17(expo@58.1.1)(react-native@0.88.1(@babel/core@7.29.17)(@react-native/metro-config@0.88.1(@babel/core@7.29.17))(@types/react@19.3.3)(react@19.3.0))(react@19.3.0)(typescript@6.0.3)
+      expo-location:
+        specifier: ~58.0.24
+        version: 58.0.24(expo@58.1.1)(react-native@0.88.1(@babel/core@7.29.17)(@react-native/metro-config@0.88.1(@babel/core@7.29.17))(@types/react@19.3.3)(react@19.3.0))(react@19.3.0)(typescript@6.0.3)
       expo-router:
         specifier: ~58.0.34
         version: 58.0.34(ce3ccb613299aacd6af580aae0e5ef12)
@@ -240,6 +246,9 @@ importers:
 
   packages/client:
     dependencies:
+      '@transpo/geo':
+        specifier: workspace:*
+        version: link:../geo
       '@transpo/onboarding':
         specifier: workspace:*
         version: link:../onboarding
@@ -252,6 +261,8 @@ importers:
       h3-js:
         specifier: ^4.1.0
         version: 4.5.0
+
+  packages/geo: {}
 
   packages/onboarding: {}
 

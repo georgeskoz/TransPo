@@ -3,7 +3,8 @@ import { Switch, Text, View } from 'react-native';
 import { Banner, Button, Card, Chip, Field, Label, Screen, colors } from '@transpo/ui';
 import { money, type ParcelSize, type Place, type QuoteResponse } from '@transpo/client';
 import { useApp } from '@/src/app-context';
-import { PlacePicker, QuoteSummary } from '@/src/components';
+import { TripPlanner } from '@/src/trip-planner';
+import { QuoteSummary } from '@/src/components';
 
 const PHONE = /^\+?1?[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{4}$/;
 
@@ -56,8 +57,7 @@ export default function PackageScreen() {
     <Screen>
       {api.demo ? <Banner text={s.demoMode} /> : null}
       <Card>
-        <PlacePicker label={s.from} value={from} onChange={setFrom} exclude={to} />
-        <PlacePicker label={s.to} value={to} onChange={setTo} exclude={from} />
+        <TripPlanner from={from} to={to} onFrom={setFrom} onTo={setTo} />
       </Card>
 
       <Card>

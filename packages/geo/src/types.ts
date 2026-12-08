@@ -1,0 +1,56 @@
+export interface LatLng { lat: number; lng: number }
+
+/** A place the rider picked: from search, from a map tap, or from the quick list. */
+export interface GeoPlace extends LatLng {
+  /** Short name shown in the field, e.g. "Rideau Centre" or "123 Rue Principale". */
+  label: string;
+  /** Full formatted address, when the provider has one. */
+  address?: string;
+}
+
+/** One autocomplete row. Coordinates may be missing until the row is picked (Mapbox, Google). */
+export interface Suggestion {
+  id: string;
+  label: string;
+  secondary?: string;
+  place?: GeoPlace;
+}
+
+export interface RoutePreview {
+  distance_m: number;
+  duration_s: number;
+  /** Driving path, simplified for drawing. */
+  path: LatLng[];
+}
+
+export interface SearchOptions {
+  locale?: 'fr' | 'en';
+  /** Bias results toward this point (usually the other end of the trip, or the map centre). */
+  near?: LatLng;
+  signal?: AbortSignal;
+}
+
+export interface MapImageRequest {
+  center: LatLng;
+  /** Web-mercator zoom on 512 px tiles (Mapbox convention). */
+  zoom: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Everything the apps need from a maps vendor. Swap vendors by swapping the provider;
+ * screens never call a vendor API directly.
+ */
+export interface GeoProvider {
+  readonly name: 'demo' | 'mapbox' | 'google';
+  search(query: string, opts?: SearchOptions): Promise<Suggestion[]>;
+  /** Turns a suggestion into a place with coordinates (ends the billing session). */
+  resolve(s: Suggestion, opts?: SearchOptions): Promise<GeoPlace>;
+  reverse(at: LatLng, opts?: SearchOptions): Promise<GeoPlace>;
+  route(from: LatLng, to: LatLng, opts?: { signal?: AbortSignal }): Promise<RoutePreview>;
+  /** Base map image URL for a viewport, or undefined when the provider has no tiles (demo). */
+  mapImageUrl(req: MapImageRequest): string | undefined;
+  /** Attribution text the vendor's terms require next to the map and results. */
+  readonly attribution?: string;
+}

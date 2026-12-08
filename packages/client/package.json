@@ -8,6 +8,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@transpo/geo": "workspace:*",
     "@transpo/pricing": "workspace:*",
     "@transpo/onboarding": "workspace:*"
   }

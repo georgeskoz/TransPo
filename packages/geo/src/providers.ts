@@ -1,0 +1,239 @@
+import { SERVICE_BBOX, SERVICE_CENTER, resolveJurisdiction } from './jurisdiction';
+import { decodePolyline, haversineM, thin } from './viewport';
+import type { GeoPlace, GeoProvider, LatLng, MapImageRequest, RoutePreview, SearchOptions, Suggestion } from './types';
+
+type Fetch = typeof fetch;
+
+export class GeoError extends Error {
+  constructor(public code: 'network' | 'not_found' | 'provider', detail?: string) { super(detail ?? code); }
+}
+
+async function json<T>(f: Fetch, url: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try { res = await f(url, init); } catch (e) {
+    if ((e as Error).name === 'AbortError') throw e;
+    throw new GeoError('network', (e as Error).message);
+  }
+  if (!res.ok) throw new GeoError('provider', `${res.status} ${await res.text().catch(() => '')}`.trim());
+  return res.json() as Promise<T>;
+}
+
+/** RFC 4122 v4 id, used as the autocomplete billing session token. */
+function uuid(): string {
+  const c = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto;
+  if (c?.randomUUID) return c.randomUUID();
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
+    const r = (Math.random() * 16) | 0;
+    return (ch === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+  });
+}
+
+/** One token per search, renewed once a suggestion is resolved, as both vendors bill per session. */
+function sessions() {
+  let token = uuid();
+  return { get: () => token, end: () => { token = uuid(); } };
+}
+
+function straightRoute(a: LatLng, b: LatLng): RoutePreview {
+  // Same 1.3 road factor and 30 km/h as the demo quote, so the preview and the price agree.
+  const distance_m = Math.round(haversineM(a, b) * 1.3);
+  const path = Array.from({ length: 11 }, (_, i) => ({ lat: a.lat + ((b.lat - a.lat) * i) / 10, lng: a.lng + ((b.lng - a.lng) * i) / 10 }));
+  return { distance_m, duration_s: Math.round((distance_m / 1000 / 30) * 3600), path };
+}
+
+function coordLabel(p: LatLng) {
+  const j = resolveJurisdiction(p);
+  return `${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}${j ? ` · ${j.city}` : ''}`;
+}
+
+// ----------------------------------------------------------------------------- demo
+
+/** Approximate coordinates of well-known places, for demo mode and quick picks. */
+export const GAZETTEER: (GeoPlace & { aliases?: string[] })[] = [
+  { label: 'Casino du Lac-Leamy', address: '1 Boul. du Casino, Gatineau, QC', lat: 45.4416, lng: -75.7314 },
+  { label: 'Musée canadien de l’histoire', address: '100 Rue Laurier, Gatineau, QC', lat: 45.43, lng: -75.7092, aliases: ['Canadian Museum of History'] },
+  { label: 'Les Promenades Gatineau', address: '1100 Boul. Maloney O, Gatineau, QC', lat: 45.4846, lng: -75.6556 },
+  { label: 'Parliament Hill', address: '111 Wellington St, Ottawa, ON', lat: 45.4236, lng: -75.7009, aliases: ['Colline du Parlement'] },
+  { label: 'Rideau Centre', address: '50 Rideau St, Ottawa, ON', lat: 45.4255, lng: -75.6925, aliases: ['Centre Rideau'] },
+  { label: 'Ottawa Airport (YOW)', address: '1000 Airport Pkwy, Ottawa, ON', lat: 45.3225, lng: -75.6692, aliases: ['Aéroport d’Ottawa', 'YOW'] },
+  { label: 'Lansdowne Park', address: '1015 Bank St, Ottawa, ON', lat: 45.4019, lng: -75.6835, aliases: ['Parc Lansdowne'] },
+  { label: 'University of Ottawa', address: '75 Laurier Ave E, Ottawa, ON', lat: 45.4231, lng: -75.6831, aliases: ['Université d’Ottawa', 'uOttawa'] },
+  { label: 'Ottawa Train Station (VIA Rail)', address: '200 Tremblay Rd, Ottawa, ON', lat: 45.4166, lng: -75.6517, aliases: ['Gare d’Ottawa'] },
+  { label: 'Bayshore Shopping Centre', address: '100 Bayshore Dr, Ottawa, ON', lat: 45.3497, lng: -75.8063 },
+  { label: 'Place d’Orléans', address: '110 Place d’Orléans Dr, Ottawa, ON', lat: 45.4785, lng: -75.5167 },
+];
+
+const fold = (s: string) => s.normalize('NFD').replace(/[̀-ͯ’']/g, '').toLowerCase();
+const COORDS = /^\s*(-?\d{1,2}\.\d+)\s*[, ]\s*(-?\d{1,3}\.\d+)\s*$/;
+
+export function demoProvider(): GeoProvider {
+  const asSuggestion = (p: GeoPlace): Suggestion => ({ id: p.label, label: p.label, secondary: p.address, place: { label: p.label, address: p.address, lat: p.lat, lng: p.lng } });
+  return {
+    name: 'demo',
+    async search(q) {
+      const m = COORDS.exec(q);
+      if (m) { const p = { lat: Number(m[1]), lng: Number(m[2]) }; return [{ id: q, label: coordLabel(p), place: { ...p, label: coordLabel(p) } }]; }
+      const words = fold(q).split(/\s+/).filter(Boolean);
+      if (!words.length) return [];
+      return GAZETTEER.filter((p) => {
+        const hay = fold([p.label, p.address ?? '', ...(p.aliases ?? [])].join(' '));
+        return words.every((w) => hay.includes(w));
+      }).slice(0, 6).map(asSuggestion);
+    },
+    async resolve(s) {
+      if (!s.place) throw new GeoError('not_found');
+      return s.place;
+    },
+    async reverse(at) {
+      const near = GAZETTEER.map((p) => ({ p, d: haversineM(p, at) })).sort((a, b) => a.d - b.d)[0];
+      if (near && near.d < 250) return { label: near.p.label, address: near.p.address, ...at };
+      return { label: coordLabel(at), ...at };
+    },
+    async route(a, b) { return straightRoute(a, b); },
+    mapImageUrl: () => undefined,
+  };
+}
+
+// ----------------------------------------------------------------------------- Mapbox
+
+/** Mapbox Search Box API (suggest/retrieve/reverse), Directions v5, Static Images. */
+export function mapboxProvider(token: string, f: Fetch = fetch): GeoProvider {
+  const api = 'https://api.mapbox.com';
+  const session = sessions();
+  const bbox = SERVICE_BBOX.join(',');
+  type Feature = { geometry: { coordinates: [number, number] }; properties: { name: string; full_address?: string; place_formatted?: string } };
+  const toPlace = (x: Feature): GeoPlace => ({
+    label: x.properties.name, address: x.properties.full_address ?? x.properties.place_formatted,
+    lng: x.geometry.coordinates[0], lat: x.geometry.coordinates[1],
+  });
+  return {
+    name: 'mapbox',
+    attribution: '© Mapbox © OpenStreetMap',
+    async search(q, o: SearchOptions = {}) {
+      if (!q.trim()) return [];
+      const near = o.near ?? SERVICE_CENTER;
+      const u = new URLSearchParams({
+        q, access_token: token, session_token: session.get(), language: o.locale ?? 'fr', country: 'ca', limit: '6',
+        proximity: `${near.lng},${near.lat}`, bbox, types: 'poi,address,street,place,neighborhood',
+      });
+      const r = await json<{ suggestions: { mapbox_id: string; name: string; full_address?: string; place_formatted?: string }[] }>(
+        f, `${api}/search/searchbox/v1/suggest?${u}`, { signal: o.signal });
+      return r.suggestions.map((x) => ({ id: x.mapbox_id, label: x.name, secondary: x.full_address ?? x.place_formatted }));
+    },
+    async resolve(s, o: SearchOptions = {}) {
+      if (s.place) return s.place;
+      const u = new URLSearchParams({ access_token: token, session_token: session.get(), language: o.locale ?? 'fr' });
+      const r = await json<{ features: Feature[] }>(f, `${api}/search/searchbox/v1/retrieve/${encodeURIComponent(s.id)}?${u}`, { signal: o.signal });
+      session.end();
+      const x = r.features[0];
+      if (!x) throw new GeoError('not_found');
+      return toPlace(x);
+    },
+    async reverse(at, o: SearchOptions = {}) {
+      const u = new URLSearchParams({ access_token: token, longitude: String(at.lng), latitude: String(at.lat), language: o.locale ?? 'fr', limit: '1' });
+      const r = await json<{ features: Feature[] }>(f, `${api}/search/searchbox/v1/reverse?${u}`, { signal: o.signal });
+      const x = r.features[0];
+      // Keep the exact tapped point: the pin is where the rider wants to be picked up.
+      return x ? { ...toPlace(x), ...at } : { label: coordLabel(at), ...at };
+    },
+    async route(a, b, o = {}) {
+      const u = new URLSearchParams({ access_token: token, geometries: 'geojson', overview: 'simplified' });
+      const r = await json<{ routes: { distance: number; duration: number; geometry: { coordinates: [number, number][] } }[] }>(
+        f, `${api}/directions/v5/mapbox/driving/${a.lng},${a.lat};${b.lng},${b.lat}?${u}`, { signal: o.signal });
+      const x = r.routes[0];
+      if (!x) throw new GeoError('not_found', 'no_route');
+      return { distance_m: Math.round(x.distance), duration_s: Math.round(x.duration), path: thin(x.geometry.coordinates.map(([lng, lat]) => ({ lat, lng }))) };
+    },
+    mapImageUrl({ center, zoom, width, height }: MapImageRequest) {
+      const w = Math.min(1280, Math.round(width)), h = Math.min(1280, Math.round(height));
+      return `${api}/styles/v1/mapbox/streets-v12/static/${center.lng.toFixed(6)},${center.lat.toFixed(6)},${zoom}/${w}x${h}@2x?access_token=${token}`;
+    },
+  };
+}
+
+// ----------------------------------------------------------------------------- Google
+
+/** Google Places API (New) autocomplete + details, Geocoding (reverse), Routes API, Static Maps. */
+export function googleProvider(key: string, f: Fetch = fetch): GeoProvider {
+  const session = sessions();
+  const [minLng, minLat, maxLng, maxLat] = SERVICE_BBOX;
+  const headers = (mask?: string): Record<string, string> => ({
+    'content-type': 'application/json', 'X-Goog-Api-Key': key, ...(mask ? { 'X-Goog-FieldMask': mask } : {}),
+  });
+  return {
+    name: 'google',
+    attribution: 'Google',
+    async search(q, o: SearchOptions = {}) {
+      if (!q.trim()) return [];
+      const near = o.near ?? SERVICE_CENTER;
+      const r = await json<{ suggestions?: { placePrediction?: { placeId: string; text: { text: string }; structuredFormat?: { mainText: { text: string }; secondaryText?: { text: string } } } }[] }>(
+        f, 'https://places.googleapis.com/v1/places:autocomplete', {
+          method: 'POST', headers: headers(), signal: o.signal,
+          body: JSON.stringify({
+            input: q, sessionToken: session.get(), languageCode: o.locale ?? 'fr', includedRegionCodes: ['ca'],
+            origin: { latitude: near.lat, longitude: near.lng },
+            locationRestriction: { rectangle: { low: { latitude: minLat, longitude: minLng }, high: { latitude: maxLat, longitude: maxLng } } },
+          }),
+        });
+      return (r.suggestions ?? []).flatMap((x) => {
+        const p = x.placePrediction;
+        if (!p) return [];
+        return [{ id: p.placeId, label: p.structuredFormat?.mainText.text ?? p.text.text, secondary: p.structuredFormat?.secondaryText?.text }];
+      });
+    },
+    async resolve(s, o: SearchOptions = {}) {
+      if (s.place) return s.place;
+      const u = new URLSearchParams({ sessionToken: session.get(), languageCode: o.locale ?? 'fr' });
+      const r = await json<{ displayName?: { text: string }; formattedAddress?: string; location?: { latitude: number; longitude: number } }>(
+        f, `https://places.googleapis.com/v1/places/${encodeURIComponent(s.id)}?${u}`,
+        { headers: headers('id,displayName,formattedAddress,location'), signal: o.signal });
+      session.end();
+      if (!r.location) throw new GeoError('not_found');
+      return { label: r.displayName?.text ?? s.label, address: r.formattedAddress, lat: r.location.latitude, lng: r.location.longitude };
+    },
+    async reverse(at, o: SearchOptions = {}) {
+      const u = new URLSearchParams({ latlng: `${at.lat},${at.lng}`, key, language: o.locale ?? 'fr' });
+      const r = await json<{ status: string; results: { formatted_address: string }[] }>(
+        f, `https://maps.googleapis.com/maps/api/geocode/json?${u}`, { signal: o.signal });
+      const x = r.results[0];
+      if (!x) return { label: coordLabel(at), ...at };
+      return { label: x.formatted_address.split(',')[0]!, address: x.formatted_address, ...at };
+    },
+    async route(a, b, o = {}) {
+      const ll = (p: LatLng) => ({ location: { latLng: { latitude: p.lat, longitude: p.lng } } });
+      const r = await json<{ routes?: { distanceMeters: number; duration: string; polyline: { encodedPolyline: string } }[] }>(
+        f, 'https://routes.googleapis.com/directions/v2:computeRoutes', {
+          method: 'POST', signal: o.signal,
+          headers: headers('routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline'),
+          body: JSON.stringify({ origin: ll(a), destination: ll(b), travelMode: 'DRIVE', routingPreference: 'TRAFFIC_AWARE' }),
+        });
+      const x = r.routes?.[0];
+      if (!x) throw new GeoError('not_found', 'no_route');
+      return { distance_m: x.distanceMeters, duration_s: parseInt(x.duration, 10), path: thin(decodePolyline(x.polyline.encodedPolyline)) };
+    },
+    mapImageUrl({ center, zoom, width, height }: MapImageRequest) {
+      // Google tiles are 256 px, so its zoom is one more than ours. Max 640×640 at scale 2.
+      const w = Math.min(640, Math.round(width)), h = Math.min(640, Math.round(height));
+      const u = new URLSearchParams({ center: `${center.lat.toFixed(6)},${center.lng.toFixed(6)}`, zoom: String(zoom + 1), size: `${w}x${h}`, scale: '2', key });
+      return `https://maps.googleapis.com/maps/api/staticmap?${u}`;
+    },
+  };
+}
+
+export interface GeoConfig {
+  provider?: string;
+  mapboxToken?: string;
+  googleKey?: string;
+  fetchImpl?: Fetch;
+}
+
+/** Picks the configured vendor, falling back to demo when its key is missing. */
+export function createGeoProvider(c: GeoConfig = {}): GeoProvider {
+  // Wrapped so `fetch` is looked up at call time and keeps its `this` (RN and browsers need that).
+  const f: Fetch = c.fetchImpl ?? ((input, init) => fetch(input, init));
+  if (c.provider === 'google' && c.googleKey) return googleProvider(c.googleKey, f);
+  if (c.provider === 'mapbox' && c.mapboxToken) return mapboxProvider(c.mapboxToken, f);
+  if (!c.provider && c.mapboxToken) return mapboxProvider(c.mapboxToken, f);
+  if (!c.provider && c.googleKey) return googleProvider(c.googleKey, f);
+  return demoProvider();
+}

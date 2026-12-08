@@ -1,23 +1,7 @@
 import { View, Text } from 'react-native';
-import { Card, Chip, Divider, Label, Row, Segmented, colors } from '@transpo/ui';
-import { PLACES, km, minutes, money, type Place, type QuoteResponse } from '@transpo/client';
+import { Card, Divider, Label, Row, Segmented, colors } from '@transpo/ui';
+import { km, minutes, money, type QuoteResponse } from '@transpo/client';
 import { useApp } from './app-context';
-
-/** Quick place picker. Address search (Google Places / Mapbox) plugs in here later. */
-export function PlacePicker({ label, value, onChange, exclude }: { label: string; value?: Place; onChange: (p: Place) => void; exclude?: Place }) {
-  return (
-    <View>
-      <Label>{label}</Label>
-      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-        {PLACES.filter((p) => p.label !== exclude?.label).map((p) => (
-          <View key={p.label} style={{ width: '48.5%' }}>
-            <Chip label={p.label} hint={p.side === 'QC' ? 'Gatineau, QC' : 'Ottawa, ON'} selected={value?.label === p.label} onPress={() => onChange(p)} />
-          </View>
-        ))}
-      </View>
-    </View>
-  );
-}
 
 export function TipPicker({ value, onChange }: { value: number; onChange: (v: number) => void }) {
   const { s } = useApp();
