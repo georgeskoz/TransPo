@@ -5,14 +5,29 @@
  */
 import { quote as priceQuote, mergeTaxRules, selectTariff, presets, type Quote } from '@transpo/pricing';
 import type { OnboardingSchema, FieldError, SubmissionValue } from '@transpo/onboarding';
+import { GAZETTEER, haversineM, resolveJurisdiction, type GeoPlace, type LatLng } from '@transpo/geo';
 
 export type { Quote } from '@transpo/pricing';
 export type { OnboardingSchema, Field, FieldError, SubmissionValue } from '@transpo/onboarding';
 export * from './i18n';
 export * from './format';
 
-export interface LatLng { lat: number; lng: number }
-export interface Place extends LatLng { label: string; side: 'QC' | 'ON' }
+export type { LatLng } from '@transpo/geo';
+
+/** A trip end with its resolved jurisdiction (most specific code first). */
+export interface Place extends LatLng {
+  label: string;
+  address?: string;
+  side: 'QC' | 'ON';
+  city: 'Gatineau' | 'Ottawa';
+  jurisdiction: string[];
+}
+
+/** Attaches the jurisdiction to a searched or tapped place; null when it is outside the service area. */
+export function toPlace(p: GeoPlace): Place | null {
+  const j = resolveJurisdiction(p);
+  return j ? { label: p.label, address: p.address, lat: p.lat, lng: p.lng, side: j.side, city: j.city, jurisdiction: j.codes } : null;
+}
 
 export type ServiceType = 'taxi' | 'parcel';
 export type DriverMode = 'offline' | 'taxi' | 'parcel' | 'both';
@@ -269,11 +284,12 @@ export function createClient(opts: ClientOptions = {}) {
       },
     },
     quote(req: QuoteRequest): Promise<QuoteResponse> {
-      return demo ? Promise.resolve(demoQuote(req)) : call('/v1/quotes', { method: 'POST', body: JSON.stringify(req) });
+      return demo ? Promise.resolve().then(() => demoQuote(req)) : call('/v1/quotes', { method: 'POST', body: JSON.stringify(req) });
     },
     createTrip(req: TripRequest): Promise<Trip> {
       if (demo) {
-        const q = demoQuote(req);
+        let q: QuoteResponse;
+        try { q = demoQuote(req); } catch (e) { return Promise.reject(e); }
         return Promise.resolve({
           id: `demo-${Date.now()}`, service_type: req.service_type, status: 'requested', total_cents: q.estimate.total_cents,
           requested_at: new Date().toISOString(), delivery_pin: req.parcel ? String(1000 + Math.floor(Math.random() * 9000)) : undefined,
@@ -314,14 +330,7 @@ export function createClient(opts: ClientOptions = {}) {
 export type TransPoClient = ReturnType<typeof createClient>;
 
 /** Well-known places for quick picks and demo mode. */
-export const PLACES: Place[] = [
-  { label: 'Casino du Lac-Leamy', lat: 45.4416, lng: -75.7314, side: 'QC' },
-  { label: 'Musée canadien de l’histoire', lat: 45.43, lng: -75.7092, side: 'QC' },
-  { label: 'Parliament Hill', lat: 45.4236, lng: -75.7009, side: 'ON' },
-  { label: 'Rideau Centre', lat: 45.4255, lng: -75.6925, side: 'ON' },
-  { label: 'Ottawa Airport (YOW)', lat: 45.3225, lng: -75.6692, side: 'ON' },
-  { label: 'Lansdowne Park', lat: 45.4019, lng: -75.6835, side: 'ON' },
-];
+export const PLACES: Place[] = GAZETTEER.map((p) => toPlace(p)!).filter(Boolean);
 
 // ----------------------------------------------------------------------------- demo mode
 const demoDriver: DriverProfile = {
@@ -329,26 +338,18 @@ const demoDriver: DriverProfile = {
   active_mode: 'offline', status: 'approved', vehicle_type: 'car',
 };
 
-/** Demo only: Quebec when north of the river near downtown. The real API uses PostGIS. */
-function demoSide(p: LatLng): 'QC' | 'ON' {
-  return p.lat > 45.4275 + (p.lng + 75.7) * 0.25 ? 'QC' : 'ON';
-}
-
-function haversineM(a: LatLng, b: LatLng) {
-  const R = 6_371_000, r = (x: number) => (x * Math.PI) / 180;
-  const h = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2;
-  return 2 * R * Math.asin(Math.sqrt(h));
-}
 
 export function demoQuote(req: QuoteRequest): QuoteResponse {
-  const side = demoSide(req.pickup);
+  const j = resolveJurisdiction(req.pickup);
+  if (!j) throw new ApiError(422, 'outside_service_area');
+  const side = j.side;
   const at = req.requested_at ? new Date(req.requested_at) : new Date();
   const distance_m = Math.round(haversineM(req.pickup, req.dropoff) * 1.3);
   const duration_s = Math.round((distance_m / 1000 / 30) * 3600);
   const p = presets;
   const chain = side === 'QC'
-    ? { codes: ['CA-QC-GATINEAU', 'CA-QC', 'CA'], tariffs: [[], [p.CTQ_DAY, p.CTQ_NIGHT], [p.PARCEL_DAY, p.PARCEL_NIGHT]], tax: [null, p.QC_TAX, null] }
-    : { codes: ['CA-ON-OTTAWA', 'CA-ON', 'CA'], tariffs: [[p.OTTAWA_TAXI], [], [p.PARCEL_DAY, p.PARCEL_NIGHT]], tax: [p.OTTAWA_TAX, p.ON_TAX, null] };
+    ? { codes: j.codes, tariffs: [[], [p.CTQ_DAY, p.CTQ_NIGHT], [p.PARCEL_DAY, p.PARCEL_NIGHT]], tax: [null, p.QC_TAX, null] }
+    : { codes: j.codes, tariffs: [[p.OTTAWA_TAXI], [], [p.PARCEL_DAY, p.PARCEL_NIGHT]], tax: [p.OTTAWA_TAX, p.ON_TAX, null] };
   const tariff = selectTariff(chain.tariffs, req.service_type, at, 'America/Toronto');
   const estimate = priceQuote(tariff, mergeTaxRules(chain.tax), {
     service_type: req.service_type,
