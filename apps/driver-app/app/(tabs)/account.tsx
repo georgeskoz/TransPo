@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Banner, Button, Card, Field, Label, Row, Screen, Segmented, Title } from '@transpo/ui';
 import { useDriver } from '@/src/driver-context';
+import { Payouts } from '@/src/payouts';
 
 export default function AccountScreen() {
   const { s, locale, setLocale, api, account, setAccount, driver, signOut } = useDriver();
@@ -27,6 +28,7 @@ export default function AccountScreen() {
         <Button title={s.save} onPress={() => save({ full_name: name.trim() })} loading={busy} disabled={!name.trim()} />
         {saved ? <Banner text={s.saved} /> : null}
       </Card>
+      {driver ? <Payouts /> : null}
       <Card>
         <Label>Langue / Language</Label>
         <Segmented

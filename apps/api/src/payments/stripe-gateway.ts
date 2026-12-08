@@ -1,0 +1,220 @@
+import Stripe from 'stripe';
+import { GatewayError, type CardSummary, type GatewayEvent, type IntentResult, type IntentStatus, type PaymentGateway, type PayoutAccountStatus } from './gateway';
+
+/**
+ * Stripe implementation. Keys come from the environment (STRIPE_SECRET_KEY, STRIPE_PUBLISHABLE_KEY,
+ * STRIPE_WEBHOOK_SECRET). Use sk_test_/pk_test_ keys until launch; nothing here changes for live.
+ */
+export class StripeGateway implements PaymentGateway {
+  readonly name = 'stripe' as const;
+  private stripe: Stripe;
+
+  constructor(private cfg: { secretKey: string; publishableKey: string | null; webhookSecret: string | null }) {
+    this.stripe = new Stripe(cfg.secretKey, { maxNetworkRetries: 2, appInfo: { name: 'TransPo' } });
+  }
+
+  get publishableKey() { return this.cfg.publishableKey; }
+
+  async createCustomer(input: { user_id: string; email?: string | null; phone?: string | null; name?: string | null }) {
+    const c = await this.stripe.customers.create(
+      { email: input.email ?? undefined, phone: input.phone ?? undefined, name: input.name ?? undefined, metadata: { user_id: input.user_id } },
+      { idempotencyKey: `customer:${input.user_id}` },
+    );
+    return c.id;
+  }
+
+  async startCardSetup(customerId: string) {
+    const [si, cs] = await Promise.all([
+      this.stripe.setupIntents.create({ customer: customerId, usage: 'off_session', allowed_payment_method_types: ['card'] }),
+      this.stripe.customerSessions.create({
+        customer: customerId,
+        components: {
+          mobile_payment_element: {
+            enabled: true,
+            features: { payment_method_save: 'enabled', payment_method_remove: 'enabled', payment_method_redisplay: 'enabled' },
+          },
+        },
+      }),
+    ]);
+    return { setup_intent_client_secret: si.client_secret!, customer_session_client_secret: cs.client_secret };
+  }
+
+  async listCards(customerId: string): Promise<CardSummary[]> {
+    const list = await this.stripe.customers.listPaymentMethods(customerId, { type: 'card', limit: 20 });
+    return list.data.map((pm) => ({
+      id: pm.id, brand: pm.card?.brand ?? 'card', last4: pm.card?.last4 ?? '', exp_month: pm.card?.exp_month ?? 0, exp_year: pm.card?.exp_year ?? 0,
+    }));
+  }
+
+  async removeCard(customerId: string, paymentMethodId: string) {
+    const pm = await this.stripe.paymentMethods.retrieve(paymentMethodId);
+    const owner = typeof pm.customer === 'string' ? pm.customer : pm.customer?.id;
+    if (owner !== customerId) throw new GatewayError('Card not found', 'card_not_found', 404);
+    await this.stripe.paymentMethods.detach(paymentMethodId);
+  }
+
+  async authorize(input: Parameters<PaymentGateway['authorize']>[0]): Promise<IntentResult> {
+    try {
+      const pi = await this.stripe.paymentIntents.create(
+        {
+          amount: input.amount_cents,
+          currency: 'cad',
+          customer: input.customer_id,
+          payment_method: input.payment_method_id,
+          allowed_payment_method_types: ['card'],
+          capture_method: input.capture ? 'automatic' : 'manual',
+          confirm: true,
+          off_session: input.off_session,
+          description: input.description,
+          metadata: input.metadata,
+          transfer_group: input.metadata.trip_id ? `trip_${input.metadata.trip_id}` : undefined,
+        },
+        { idempotencyKey: input.idempotency_key },
+      );
+      return toIntent(pi);
+    } catch (e) {
+      // Declines come back as errors that still carry the PaymentIntent.
+      if (e instanceof Stripe.errors.StripeCardError && e.payment_intent) {
+        return { ...toIntent(e.payment_intent), status: 'failed', failure_code: e.decline_code ?? e.code ?? 'card_declined' };
+      }
+      if (e instanceof Stripe.errors.StripeCardError) throw new GatewayError(e.message, e.decline_code ?? e.code ?? 'card_declined');
+      throw e;
+    }
+  }
+
+  async getIntent(id: string) { return toIntent(await this.stripe.paymentIntents.retrieve(id)); }
+
+  async capture(id: string, amount_cents: number, idempotency_key: string) {
+    return toIntent(await this.stripe.paymentIntents.capture(id, { amount_to_capture: amount_cents }, { idempotencyKey: idempotency_key }));
+  }
+
+  async cancel(id: string, idempotency_key: string) {
+    return toIntent(await this.stripe.paymentIntents.cancel(id, {}, { idempotencyKey: idempotency_key }));
+  }
+
+  async refund(input: Parameters<PaymentGateway['refund']>[0]) {
+    const r = await this.stripe.refunds.create(
+      { payment_intent: input.payment_intent_id, amount: input.amount_cents, metadata: { ...input.metadata, reason: input.reason.slice(0, 450) } },
+      { idempotencyKey: input.idempotency_key },
+    );
+    return { id: r.id, status: refundStatus(r.status) };
+  }
+
+  async createPayoutAccount(input: { driver_id: string; email?: string | null; phone?: string | null }) {
+    // Accounts v1 with controller properties (Stripe's current recommendation over "type: express"):
+    // Express Dashboard, Stripe collects KYC, the platform pays Stripe fees and owns losses.
+    const a = await this.stripe.accounts.create(
+      {
+        country: 'CA',
+        email: input.email ?? undefined,
+        business_type: 'individual',
+        controller: {
+          stripe_dashboard: { type: 'express' },
+          fees: { payer: 'application' },
+          losses: { payments: 'application' },
+          requirement_collection: 'stripe',
+        },
+        capabilities: { transfers: { requested: true } },
+        business_profile: { mcc: '4121', product_description: 'Taxi rides and parcel delivery through TransPo' },
+        metadata: { driver_id: input.driver_id },
+      },
+      { idempotencyKey: `payout-account:${input.driver_id}` },
+    );
+    return toAccount(a);
+  }
+
+  async getPayoutAccount(id: string) { return toAccount(await this.stripe.accounts.retrieve(id)); }
+
+  async onboardingLink(accountId: string, urls: { refresh_url: string; return_url: string }) {
+    const link = await this.stripe.accountLinks.create({ account: accountId, type: 'account_onboarding', ...urls });
+    return link.url;
+  }
+
+  async dashboardLink(accountId: string) {
+    return (await this.stripe.accounts.createLoginLink(accountId)).url;
+  }
+
+  async transfer(input: Parameters<PaymentGateway['transfer']>[0]) {
+    const t = await this.stripe.transfers.create(
+      {
+        amount: input.amount_cents, currency: 'cad', destination: input.account_id,
+        source_transaction: input.source_charge_id ?? undefined, transfer_group: input.transfer_group, metadata: input.metadata,
+      },
+      { idempotencyKey: input.idempotency_key },
+    );
+    return { id: t.id };
+  }
+
+  async reverseTransfer(input: { transfer_id: string; amount_cents: number; idempotency_key: string }) {
+    await this.stripe.transfers.createReversal(input.transfer_id, { amount: input.amount_cents }, { idempotencyKey: input.idempotency_key });
+  }
+
+  parseWebhook(rawBody: Buffer, signature: string | undefined): GatewayEvent {
+    if (!this.cfg.webhookSecret) throw new GatewayError('STRIPE_WEBHOOK_SECRET is not set', 'webhook_not_configured', 500);
+    let ev: Stripe.Event;
+    try {
+      ev = this.stripe.webhooks.constructEvent(rawBody, signature ?? '', this.cfg.webhookSecret);
+    } catch {
+      throw new GatewayError('Bad webhook signature', 'bad_signature', 400);
+    }
+    const obj = ev.data.object as unknown;
+    switch (ev.type) {
+      case 'payment_intent.amount_capturable_updated':
+      case 'payment_intent.succeeded':
+      case 'payment_intent.payment_failed':
+      case 'payment_intent.canceled':
+        return { id: ev.id, type: 'intent.updated', intent: toIntent(obj as Stripe.PaymentIntent) };
+      case 'account.updated':
+        return { id: ev.id, type: 'account.updated', account: toAccount(obj as Stripe.Account) };
+      case 'refund.updated':
+      case 'refund.failed': {
+        const r = obj as Stripe.Refund;
+        return { id: ev.id, type: 'refund.updated', refund_id: r.id, status: refundStatus(r.status) };
+      }
+      case 'charge.dispute.created': {
+        const d = obj as Stripe.Dispute;
+        const pi = typeof d.payment_intent === 'string' ? d.payment_intent : d.payment_intent?.id ?? null;
+        return { id: ev.id, type: 'dispute.created', payment_intent_id: pi, charge_id: typeof d.charge === 'string' ? d.charge : d.charge.id };
+      }
+      default:
+        return { id: ev.id, type: 'ignored', raw_type: ev.type };
+    }
+  }
+}
+
+function intentStatus(pi: Stripe.PaymentIntent): IntentStatus {
+  switch (pi.status) {
+    case 'requires_capture': return 'authorized';
+    case 'succeeded': return 'captured';
+    case 'canceled': return 'cancelled';
+    case 'requires_payment_method': return 'failed'; // declined; a new card is needed
+    default: return 'requires_action'; // requires_action / requires_confirmation / processing
+  }
+}
+
+function toIntent(pi: Stripe.PaymentIntent): IntentResult {
+  const charge = typeof pi.latest_charge === 'string' ? pi.latest_charge : pi.latest_charge?.id ?? null;
+  return {
+    id: pi.id,
+    status: intentStatus(pi),
+    amount_cents: pi.amount,
+    captured_cents: pi.status === 'succeeded' ? pi.amount_received : 0,
+    charge_id: charge,
+    client_secret: pi.client_secret,
+    failure_code: pi.last_payment_error?.decline_code ?? pi.last_payment_error?.code ?? null,
+  };
+}
+
+function toAccount(a: Stripe.Account): PayoutAccountStatus {
+  return {
+    id: a.id,
+    details_submitted: a.details_submitted ?? false,
+    payouts_enabled: a.payouts_enabled ?? false,
+    transfers_active: a.capabilities?.transfers === 'active',
+    requirements_due: [...(a.requirements?.currently_due ?? []), ...(a.requirements?.past_due ?? [])],
+  };
+}
+
+function refundStatus(s: string | null): 'succeeded' | 'pending' | 'failed' {
+  return s === 'succeeded' ? 'succeeded' : s === 'failed' || s === 'canceled' ? 'failed' : 'pending';
+}

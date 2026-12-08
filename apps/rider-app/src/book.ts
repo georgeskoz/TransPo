@@ -1,0 +1,29 @@
+import { ApiError, type Strings, type TransPoClient, type Trip, type TripRequest } from '@transpo/client';
+import { authenticatePayment } from './card-form';
+
+/**
+ * Books a trip and handles the card hold: if the bank asks for 3-D Secure, runs it and confirms,
+ * so dispatch starts. Throws an Error with a message for the rider.
+ */
+export async function bookTrip(api: TransPoClient, s: Strings, req: TripRequest): Promise<Trip> {
+  let trip: Trip;
+  try {
+    trip = await api.createTrip(req);
+  } catch (e) {
+    if (e instanceof ApiError && e.code === 'no_payment_method') throw new Error(s.needCard);
+    if (e instanceof ApiError && e.code === 'payment_declined') throw new Error(s.paymentDeclined);
+    throw e;
+  }
+  if (trip.payment?.status === 'requires_action' && trip.payment.client_secret) {
+    const cfg = await api.payments.config();
+    const ok = await authenticatePayment(trip.payment.client_secret, cfg.publishable_key);
+    if (!ok) throw new Error(s.paymentAuthFailed);
+    try {
+      trip = { ...trip, payment: await api.payments.confirmTrip(trip.id) };
+    } catch (e) {
+      if (e instanceof ApiError && e.code === 'payment_declined') throw new Error(s.paymentDeclined);
+      throw e;
+    }
+  }
+  return trip;
+}

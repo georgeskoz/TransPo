@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Banner, Button, Card, Field, Label, Row, Screen, Segmented, Title } from '@transpo/ui';
 import { useApp } from '@/src/app-context';
+import { PaymentCards } from '@/src/payment-cards';
 
 export default function AccountScreen() {
   const { s, locale, setLocale, api, account, setAccount, signOut } = useApp();
@@ -26,6 +27,7 @@ export default function AccountScreen() {
         <Button title={s.save} onPress={() => save({ full_name: name.trim() })} loading={busy} disabled={!name.trim()} />
         {saved ? <Banner text={s.saved} /> : null}
       </Card>
+      <PaymentCards />
       <Card>
         <Label>Langue / Language</Label>
         <Segmented

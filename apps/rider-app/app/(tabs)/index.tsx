@@ -3,6 +3,7 @@ import { Switch, Text, View } from 'react-native';
 import { Banner, Button, Card, Label, Screen, Segmented, colors } from '@transpo/ui';
 import { money, type Place, type QuoteResponse } from '@transpo/client';
 import { useApp } from '@/src/app-context';
+import { bookTrip } from '@/src/book';
 import { TripTracker } from '@/src/trip-tracker';
 import { TripPlanner } from '@/src/trip-planner';
 import { QuoteSummary, TipPicker } from '@/src/components';
@@ -38,7 +39,7 @@ export default function RideScreen() {
     if (!req || !quote) return;
     setBusy(true);
     try {
-      const trip = await api.createTrip({ ...req, pickup_address: from!.label, dropoff_address: to!.label });
+      const trip = await bookTrip(api, s, { ...req, pickup_address: from!.label, dropoff_address: to!.label });
       setTripId(trip.id);
       addTrip({ ...trip, summary: `${from!.label} → ${to!.label}` });
       setDone(`${s.requested} · ${money(quote.estimate.total_cents, locale)}`);

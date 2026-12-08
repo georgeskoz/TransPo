@@ -8,6 +8,7 @@ import { LiveHub } from './hub';
 import { Dispatcher, toLiveTrip, type DispatcherOptions } from './dispatcher';
 import { ClientMessage, type ServerMessage } from './protocol';
 import { requireDriver, requireRole } from '../auth';
+import type { PaymentsService } from '../payments/service';
 
 export interface LiveOptions extends DispatcherOptions { staleAfterMs?: number }
 
@@ -31,11 +32,13 @@ const StatusBody = z.object({
   status: z.enum(['arrived', 'in_progress', 'picked_up', 'completed']),
   /** Parcels: the recipient's delivery PIN, required to complete. */
   pin: z.string().regex(/^\d{4}$/).optional(),
+  /** Taxi: the meter reading at drop-off. The rider pays this if it is below the upfront price. */
+  meter: z.object({ distance_m: z.number().int().min(0).max(1_000_000), wait_seconds: z.number().int().min(0).max(86_400) }).optional(),
 });
 const LocationBody = z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) });
 
 /** Live dispatch: websocket feed, driver location, offers, and trip status changes. */
-export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; options?: LiveOptions }) {
+export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; options?: LiveOptions; payments?: PaymentsService | null }) {
   const hub = new LiveHub({ staleAfterMs: deps.options?.staleAfterMs });
   const dispatcher = new Dispatcher(deps.db, deps.repo, hub, deps.options);
   const { db } = deps;
@@ -175,9 +178,17 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
 
     if (body.status === 'picked_up' || body.status === 'in_progress') hub.markPickedUp(driverId, id);
     if (body.status === 'completed') hub.detachTrip(driverId, id);
+    let payment: Awaited<ReturnType<PaymentsService['settleTrip']>> | undefined;
+    if (body.status === 'completed' && deps.payments) {
+      // A failed capture never blocks the drop-off; it shows up for staff in the payment summary.
+      payment = await deps.payments.settleTrip(id, body.meter ?? null).catch((e) => {
+        app.log.error(e);
+        return { status: 'settle_failed' as const };
+      });
+    }
     const next = (await dispatcher.trip(id))!;
     dispatcher.publish(next);
-    return toLiveTrip(next, 'driver');
+    return payment ? { ...toLiveTrip(next, 'driver'), payment } : toLiveTrip(next, 'driver');
   });
 
   // Rider cancels before the passenger is aboard / the parcel is collected.
@@ -195,6 +206,8 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     if (!upd.rowCount) return reply.status(409).send({ error: 'trip_changed' });
     hub.broker.cancelTrip(id);
     if (row.driver_id) hub.detachTrip(row.driver_id, id);
+    // Cancellation fees are not charged yet: the whole hold is released.
+    await deps.payments?.releaseTrip(id);
     const next = (await dispatcher.trip(id))!;
     dispatcher.publish(next);
     return toLiveTrip(next, 'rider', hub);
