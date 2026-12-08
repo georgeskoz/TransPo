@@ -10,6 +10,8 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1186.0",
+    "@aws-sdk/s3-request-presigner": "^3.1186.0",
     "@transpo/dispatch": "workspace:*",
     "@transpo/onboarding": "workspace:*",
     "@transpo/pricing": "workspace:*",
@@ -17,5 +19,8 @@
     "pg": "^8.13.0",
     "zod": "^3.23.0"
   },
-  "devDependencies": { "@types/pg": "^8.11.0", "tsx": "^4.19.0" }
+  "devDependencies": {
+    "@types/pg": "^8.11.0",
+    "tsx": "^4.19.0"
+  }
 }

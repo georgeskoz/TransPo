@@ -41,7 +41,12 @@ export type SubmissionValue =
   | boolean
   | { storage_key: string; issued_at?: string; ocr?: Record<string, unknown> };
 
-export interface FieldError { key: string; code: 'required' | 'pattern' | 'option' | 'too_old' | 'must_accept' | 'condition_rejected' }
+export interface FieldError {
+  key: string;
+  code: 'required' | 'pattern' | 'option' | 'too_old' | 'must_accept' | 'condition_rejected'
+    /** Set by the API when it stores the uploaded documents. */
+    | 'upload_missing' | 'file_too_large' | 'invalid_storage_key';
+}
 
 const DAY_MS = 86_400_000;
 
@@ -70,7 +75,9 @@ export function validateSubmission(
     }
     if (typeof v === 'string' && val.options && !val.options.includes(v)) errors.push({ key: f.key, code: 'option' });
     if (typeof v === 'object' && v && 'storage_key' in v) {
-      if (val.max_age_days && v.issued_at && now.getTime() - Date.parse(v.issued_at) > val.max_age_days * DAY_MS) {
+      if (v.issued_at !== undefined && !/^\d{4}-\d{2}-\d{2}/.test(v.issued_at)) errors.push({ key: f.key, code: 'pattern' });
+      else if (val.max_age_days && !v.issued_at) errors.push({ key: f.key, code: 'required' }); // age rules need the issue date
+      else if (val.max_age_days && v.issued_at && now.getTime() - Date.parse(v.issued_at) > val.max_age_days * DAY_MS) {
         errors.push({ key: f.key, code: 'too_old' });
       }
       const conds = v.ocr?.conditions;

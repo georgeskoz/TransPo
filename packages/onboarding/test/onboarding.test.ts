@@ -62,6 +62,12 @@ describe('Ottawa and courier rules', () => {
     expect(errs).toContainEqual({ key: 'driving_abstract', code: 'too_old' });
   });
 
+  it('needs a readable issue date on documents with an age limit', () => {
+    expect(validateSubmission(OTT, { driving_abstract: { storage_key: 'k' } }, NOW)).toContainEqual({ key: 'driving_abstract', code: 'required' });
+    expect(validateSubmission(OTT, { driving_abstract: { storage_key: 'k', issued_at: 'yesterday' } }, NOW)).toContainEqual({ key: 'driving_abstract', code: 'pattern' });
+    expect(validateSubmission(OTT, { mto_safety_cert: { storage_key: 'k' } }, NOW).map((e) => e.key)).not.toContain('mto_safety_cert');
+  });
+
   it('only requires insurance for motorised couriers', () => {
     const base = { drivers_license_or_id: doc(), standard_criminal_check: doc() };
     expect(validateSubmission(COURIER, { ...base, delivery_mode: 'bicycle' }, NOW)).toEqual([]);

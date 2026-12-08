@@ -6,6 +6,8 @@ import { haversineM, type LatLng } from '@transpo/dispatch';
 import { Repo } from './repo';
 import { bundledSchema } from './schemas';
 import { registerV2 } from './routes';
+import { registerDocuments } from './documents';
+import { storeFromEnv, type ObjectStore } from './storage';
 
 /** Road distance/duration between two points. Swap for OSRM/Valhalla/Google Routes. */
 export interface RouteProvider {
@@ -44,10 +46,11 @@ const OnboardingQuery = z.object({
 
 export { QuoteBody };
 
-export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; logger?: boolean }): FastifyInstance {
+export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; store?: ObjectStore; logger?: boolean }): FastifyInstance {
   const app = Fastify({ logger: opts.logger ?? false });
   const repo = new Repo(opts.db);
   const routes = opts.routes ?? roughRoute;
+  const store = opts.store ?? storeFromEnv();
 
   // CORS for the web builds of the apps and the admin portal. Tighten origins in production.
   app.addHook('onRequest', async (req, reply) => {
@@ -97,7 +100,9 @@ export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; logger?: b
     return { jurisdiction: p.chain.map((c) => c.code), route: p.route, estimate: p.q, tax_profile_ids: p.tax.ids };
   });
 
-  registerV2(app, { db: opts.db, repo, price: (b) => price(QuoteBody.parse(b)) });
+  registerV2(app, { db: opts.db, repo, store, price: (b) => price(QuoteBody.parse(b)) });
+
+  registerDocuments(app, { db: opts.db, store });
 
   // ---------------------------------------------------------------- driver mode
   // TODO(auth): replace the x-driver-id header with the authenticated driver from the session token.

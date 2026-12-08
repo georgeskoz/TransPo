@@ -5,6 +5,8 @@ import type { Quote, TariffProfile } from '@transpo/pricing';
 import { allPermitsVerified, validateSubmission, type OnboardingSchema } from '@transpo/onboarding';
 import type { Repo, JurisdictionLevel } from './repo';
 import { bundledSchema } from './schemas';
+import { DocumentError, persistDocuments } from './documents';
+import type { ObjectStore } from './storage';
 
 type Priced =
   | { error: { status: number; body: Record<string, unknown> } }
@@ -35,7 +37,7 @@ const SubmissionBody = z.object({
 });
 
 /** Trips, driver profile, onboarding submissions and admin endpoints used by the apps. */
-export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; price: (body: unknown) => Promise<Priced> }) {
+export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; store: ObjectStore; price: (body: unknown) => Promise<Priced> }) {
   const { db, repo } = deps;
 
   async function schemaFor(lat: number, lng: number, cls: string): Promise<OnboardingSchema | null> {
@@ -106,13 +108,37 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
   });
 
   // ------------------------------------------------------------------ onboarding submission
+  // Without a driver id this only validates (used while filling in the form). With one, a valid
+  // submission stores each uploaded permit document as a pending row for the admin queue.
+  // TODO(auth): x-driver-id stands in for the authenticated driver.
   app.post('/v1/onboarding/submissions', async (req, reply) => {
     const body = SubmissionBody.parse(req.body);
     const schema = await schemaFor(body.lat, body.lng, body.class);
     if (!schema) return reply.status(422).send({ error: 'outside_service_area' });
     const errors = validateSubmission(schema, body.values as never);
-    // Next step: store permit rows + uploaded documents for the signed-in driver.
-    return { errors, jurisdiction_code: schema.jurisdiction_code };
+    const driverId = req.headers['x-driver-id'];
+    if (errors.length || typeof driverId !== 'string') return { errors, jurisdiction_code: schema.jurisdiction_code };
+
+    const driver = z.string().uuid().safeParse(driverId).success
+      ? (await db.query('SELECT driver_class FROM drivers WHERE id = $1', [driverId])).rows[0] : undefined;
+    if (!driver) return reply.status(404).send({ error: 'driver_not_found' });
+    if (driver.driver_class !== body.class) return reply.status(409).send({ error: 'driver_class_mismatch', driver_class: driver.driver_class });
+
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const documents = await persistDocuments(client, deps.store, driverId, schema, body.values as never);
+      await client.query('COMMIT');
+      return { errors, jurisdiction_code: schema.jurisdiction_code, documents };
+    } catch (e) {
+      await client.query('ROLLBACK');
+      if (e instanceof DocumentError) {
+        return { errors: [{ key: e.key, code: e.code }], jurisdiction_code: schema.jurisdiction_code };
+      }
+      throw e;
+    } finally {
+      client.release();
+    }
   });
 
   // ------------------------------------------------------------------ admin
@@ -137,7 +163,8 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     const status = z.object({ status: z.enum(['pending', 'verified', 'rejected', 'expired']).default('pending') }).parse(req.query).status;
     const { rows } = await db.query(
       `SELECT p.id, p.driver_id, u.full_name AS driver_name, j.code AS jurisdiction_code, p.permit_type,
-              to_char(p.expires_at, 'YYYY-MM-DD') AS expires_at, p.created_at
+              to_char(p.expires_at, 'YYYY-MM-DD') AS expires_at, p.created_at, p.review_note,
+              p.storage_key IS NOT NULL AS has_document, p.document_data->>'content_type' AS content_type
          FROM driver_permits p JOIN drivers d ON d.id = p.driver_id JOIN users u ON u.id = d.user_id
          JOIN jurisdictions j ON j.id = p.jurisdiction_id
         WHERE p.verified_status = $1 ORDER BY p.created_at`, [status]);
@@ -146,11 +173,40 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
 
   app.post('/v1/admin/permits/:id/verify', async (req, reply) => {
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const { decision } = z.object({ decision: z.enum(['verified', 'rejected']) }).parse(req.body);
-    const { rows } = await db.query(
-      `UPDATE driver_permits SET verified_status = $2, reviewed_at = now() WHERE id = $1 AND verified_status = 'pending'
-       RETURNING id, driver_id, jurisdiction_id, verified_status`, [id, decision]);
-    const permit = rows[0];
+    const body = z.object({
+      decision: z.enum(['verified', 'rejected']),
+      /** Expiry read off the document by the reviewer (until OCR fills it in). */
+      expires_at: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+      note: z.string().max(500).optional(),
+    }).parse(req.body);
+    const { decision } = body;
+    const client = await db.connect();
+    let permit;
+    try {
+      await client.query('BEGIN');
+      permit = (await client.query(
+        `SELECT id, driver_id, jurisdiction_id, permit_type FROM driver_permits WHERE id = $1 AND verified_status = 'pending' FOR UPDATE`,
+        [id])).rows[0];
+      if (permit && decision === 'verified') {
+        // A renewal replaces the document it renews.
+        await client.query(
+          `UPDATE driver_permits SET verified_status = 'superseded'
+            WHERE driver_id = $1 AND jurisdiction_id = $2 AND permit_type = $3 AND verified_status = 'verified'`,
+          [permit.driver_id, permit.jurisdiction_id, permit.permit_type]);
+      }
+      if (permit) {
+        permit = (await client.query(
+          `UPDATE driver_permits SET verified_status = $2, reviewed_at = now(), review_note = $3, expires_at = COALESCE($4::date, expires_at)
+            WHERE id = $1 RETURNING id, driver_id, jurisdiction_id, verified_status`,
+          [id, decision, body.note ?? null, body.expires_at ?? null])).rows[0];
+      }
+      await client.query('COMMIT');
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
     if (!permit) return reply.status(404).send({ error: 'pending_permit_not_found' });
 
     // Unlock taxi once every required document for the driver's taxi form is verified.
