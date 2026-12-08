@@ -17,7 +17,7 @@ export const SERVICE_AREAS = [
  * The two cities' files leave thin strips of the Ottawa River (up to ~400 m across, near
  * Petrie Island) that neither claims. A point there (a bridge, a boat launch, GPS drift)
  * goes to the nearer city when it is within this distance of both. Same value as
- * resolve_jurisdiction_chain() in db/migrations/0004_river_gap.sql.
+ * resolve_jurisdiction_chain() in db/migrations/0007_river_gap.sql.
  */
 export const RIVER_GAP_TOLERANCE_M = 400;
 

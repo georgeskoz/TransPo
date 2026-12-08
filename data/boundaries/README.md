@@ -36,5 +36,5 @@ The two files also leave strips of the Ottawa River that neither city claims (up
 across near Petrie Island, tens of metres elsewhere). A point there (a bridge, GPS drift
 off a shore) goes to the nearer city when both are within 400 m:
 `RIVER_GAP_TOLERANCE_M` in `packages/geo/src/jurisdiction.ts` and
-`resolve_jurisdiction_chain()` in `db/migrations/0004_river_gap.sql`. Points past the
+`resolve_jurisdiction_chain()` in `db/migrations/0007_river_gap.sql`. Points past the
 outer edge of the service area (Chelsea, Pontiac, Almonte...) still resolve to nothing.
