@@ -104,7 +104,19 @@ app shows an estimate, the driver starts the meter at pickup, and the rider pays
 official rate. **Parcels** have an upfront price and may use demand pricing. It is not a
 ride-sharing (PTC / répondant) platform, so the licences below are the taxi-dispatch ones.
 
-### Ottawa (City of Ottawa, Vehicle-for-Hire By-law 2016-272)
+**Operator and launch area (decided 2026-12-09):** TransPo is built for **Pro Taxi**, which already
+holds its Quebec licences. The launch is **Gatineau only**. Ottawa taxis are built but switched off
+in production (`TAXI_CLOSED_AREAS=CA-ON-OTTAWA` in `deploy/.env.production`): the apps refuse taxi
+pickups in Ottawa with a clear message, while Gatineau taxis may still drop off in Ottawa and parcels
+work on both sides. The Ottawa section below is kept for later; to open Ottawa, get the broker
+licence, then empty `TAXI_CLOSED_AREAS` and restart the API.
+
+**To confirm with Pro Taxi before launch:** that its CTQ répartiteur registration covers ride
+requests received through an app; which certified sales-recording system (SEV) its drivers already
+use for Revenu Québec (gap A2); and which company's Stripe and Twilio accounts collect fares and send
+texts (the receipts and the toll-free verification carry that company's legal name).
+
+### Ottawa (City of Ottawa, Vehicle-for-Hire By-law 2016-272): on hold, for later
 
 - **Taxicab broker licence**: needed to dispatch taxis in Ottawa
   ([by-law](https://ottawa.ca/en/vehicle-hire-law-no-2016-272), s.35, s.68, s.84). It requires a
@@ -355,7 +367,7 @@ for more iPhone testers use TestFlight (`eas build --profile production` then `e
 | # | Gap | Why it matters | My recommendation |
 |---|---|---|---|
 | A1 | **Is the phone's GPS meter the legal meter?** The app meters every taxi ride, but regulators may require the car's approved taximeter. | If the City or the CTQ says no, the fare must come from the car's meter. | Ask both (section 3). If needed, I add a step where the driver enters the reading of the car's meter at drop-off, checked against the GPS trail the same way. |
-| A2 | **Quebec: one piece left.** Registers, CTQ reports, French-first invoices, GST/QST handling and drivers' statements are built ([QUEBEC.md](QUEBEC.md)). Sending invoices to Revenu Québec (MEV-WEB) needs a sales-recording system Revenu Québec certifies. | Production keeps Gatineau rides closed until then (`QC_PILOT_WITHOUT_BILLING=1` for a closed test-card pilot). | Ask Revenu Québec (partners) whether TransPo should be certified or use a certified commercial system; the open questions are in QUEBEC.md §5. Pilot **Ottawa rides + parcels on both sides** first. |
+| A2 | **Quebec: one piece left.** Registers, CTQ reports, French-first invoices, GST/QST handling and drivers' statements are built ([QUEBEC.md](QUEBEC.md)). Sending invoices to Revenu Québec (MEV-WEB) needs a sales-recording system Revenu Québec certifies. | Production keeps Gatineau rides closed until then (`QC_PILOT_WITHOUT_BILLING=1` for a closed test-card pilot). | Ask Revenu Québec (partners) whether TransPo should be certified or use a certified commercial system; the open questions are in QUEBEC.md §5. Ask Pro Taxi which certified system its drivers already use: connecting to it may be quicker than certifying TransPo. Ottawa is on hold, so a paid launch waits for this; a closed Gatineau pilot with test cards can run now. |
 | A3 | ~~Parcel delivery prices~~ **Done in PR 8 (merged):** $4.50 minimum (first km), $1.00 per additional km, plus demand pricing up to 2x. See [DELIVERY.md](DELIVERY.md). | None. | None. |
 | A4 | ~~No in-app account deletion.~~ **Done**: in both apps and on the web, keeping trip and payment records anonymised for 6 years after the tax year (CRA, Revenu Québec). | | See [ACCOUNT-DELETION.md](ACCOUNT-DELETION.md). Ask the accountant/lawyer to confirm no rule needs longer. |
 | A5 | **Tax and fee settings unconfirmed** (who remits tax and the redevance, commission rate, Ottawa HST, YOW fee). | Wrong receipts and wrong payouts. | One meeting with an accountant; the settings are already there. |
