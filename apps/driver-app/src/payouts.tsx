@@ -51,6 +51,11 @@ export function Payouts() {
       {st?.ready ? <Banner text={s.payoutsReady} /> : <Text style={{ color: colors.muted }}>{s.payoutsHint}</Text>}
       {st ? <Row label={s.payoutsSent} value={money(st.sent_cents, locale)} /> : null}
       {st && st.held_cents > 0 ? <Row label={s.payoutsHeld} value={money(st.held_cents, locale)} strong /> : null}
+      {st?.tax_remitter ? (
+        <Text style={{ color: colors.muted }}>
+          {s.taxMode}{locale === 'fr' ? ' : ' : ': '}{st.tax_remitter === 'agent' ? s.taxModeAgent : st.tax_remitter === 'platform' ? s.taxModePlatform : s.taxModeDriver}
+        </Text>
+      ) : null}
       {!st?.ready ? (
         <Button title={st?.account ? s.payoutsContinue : s.payoutsSetup} onPress={() => open('onboarding')} loading={busy} />
       ) : (

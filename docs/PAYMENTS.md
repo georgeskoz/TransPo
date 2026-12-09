@@ -118,7 +118,7 @@ stand-in. The rider app then shows "Ajouter une carte de test" instead of Stripe
 | `PAYMENTS_PROVIDER` | `stripe`, `fake` (local only) or `off`. Default: `stripe` when `STRIPE_SECRET_KEY` is set, else `off`. With `off`, bookings need no card (as before). Production must use `stripe`. |
 | `STRIPE_SECRET_KEY` / `STRIPE_PUBLISHABLE_KEY` / `STRIPE_WEBHOOK_SECRET` | From the Stripe Dashboard. |
 | `STRIPE_ALLOW_LIVE` | `1` to accept `sk_live_` keys. |
-| `PAYMENTS_TAX_REMITTER` | `driver` (default), `platform` or `agent`, see above. Ontario and the rest of Canada. |
+| `PAYMENTS_TAX_REMITTER` | `driver` (default), `platform` or `agent`, see above. Ontario and the rest of Canada. Fallback only: the portal's **Paramètres** page sets the mode per market and per driver (docs/QUEBEC.md §8). |
 | `QC_TAX_REMITTER` | Same, for rides that start in Quebec. Default `driver` (see [QUEBEC.md](QUEBEC.md)). |
 | `PLATFORM_FEE_RATE` | Platform fee as a fraction of the pre-tax fare, for places without market settings (portal **Frais plateforme**). |
 | `PLATFORM_LEGAL_NAME`, `PLATFORM_GST_HST_NUMBER`, `PLATFORM_QST_NUMBER` | Printed on receipts. |

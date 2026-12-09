@@ -1,4 +1,5 @@
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { defaultMarket, isQuebec, tariffEditErrors, type TaxRemitter } from '@transpo/pricing';
 import type pg from 'pg';
 import { z } from 'zod';
 import { requireRole } from './auth';
@@ -12,58 +13,293 @@ const FeeRuleBody = z.object({
   flat_cents: z.number().int().min(0).max(10_000),
 });
 const FeesBody = z.object({ taxi: FeeRuleBody, parcel: FeeRuleBody });
+const Remitter = z.enum(['driver', 'agent', 'platform']);
+const Reason = z.string().trim().max(500).optional();
+const BrandBody = z.object({
+  name: z.string().trim().min(1).max(40),
+  tagline_fr: z.string().trim().max(80).nullable(),
+  tagline_en: z.string().trim().max(80).nullable(),
+  powered_by: z.boolean(),
+  logo_url: z.string().regex(/^https:\/\/\S+$/, 'https URL').max(500).nullable(),
+  color: z.string().regex(/^#[0-9A-Fa-f]{6}$/).nullable(),
+});
+const MarketPatch = z.object({
+  platform_fee: FeesBody.optional(),
+  brand: BrandBody.optional(),
+  receipt: z.object({ show_operator: z.boolean() }).optional(),
+  /** remitter null = back to the environment default. */
+  tax: z.object({ remitter: Remitter.nullable() }).optional(),
+  reason: Reason,
+});
+const blank = (v: string | null | undefined) => (v == null || v.trim() === '' ? null : v.trim());
+const OperatorBody = z.object({
+  legal_name: z.string().trim().min(1).max(120),
+  display_name: z.string().trim().min(1).max(40),
+  // CRA: 123456789RT0001. Revenu Québec: 1234567890TQ0001. NEQ: 10 digits.
+  gst_hst_number: z.string().regex(/^\d{9}\s?RT\s?\d{4}$/i).nullable().or(z.literal('')).transform(blank),
+  qst_number: z.string().regex(/^\d{10}\s?TQ\s?\d{4}$/i).nullable().or(z.literal('')).transform(blank),
+  neq: z.string().regex(/^\d{10}$/).nullable().or(z.literal('')).transform(blank),
+  ctq_number: z.string().max(40).nullable().or(z.literal('')).transform(blank),
+  reason: Reason,
+});
+const TariffBody = z.object({
+  base_fare_cents: z.number(), per_km_cents: z.number(), per_min_wait_cents: z.number(),
+  min_fare_cents: z.number(), multiplier: z.number(), max_surge_multiplier: z.number(),
+  reason: Reason,
+});
+
+type Area = 'market' | 'platform_fee' | 'brand' | 'receipt' | 'tax' | 'operator' | 'tariff' | 'driver_tax';
+type Db = pg.Pool | pg.PoolClient;
+
+/** One line in the settings log: who changed what, from what, to what, and why. */
+export async function logChange(db: Db, by: string, area: Area, target: string, before: unknown, after: unknown, reason?: string) {
+  await db.query(
+    `INSERT INTO settings_changes (changed_by, changed_by_name, area, target, before, after, reason)
+     SELECT $1, COALESCE(u.full_name, u.email), $2, $3, $4::jsonb, $5::jsonb, $6 FROM (SELECT $1::uuid AS id) x LEFT JOIN users u ON u.id = x.id`,
+    [by, area, target, before == null ? null : JSON.stringify(before), after == null ? null : JSON.stringify(after), reason || null]);
+}
+
+const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
 /**
- * Staff: markets (brand, operator, TransPo's fee) and the platform fee report.
- *  GET  /v1/admin/markets                       every market's settings in force
- *  PUT  /v1/admin/markets/:code/fees            new fee amounts for a market (a new version; old trips keep theirs)
+ * Staff: business settings (Paramètres in the portal) and the platform fee report.
+ *  GET  /v1/admin/markets                       every market's settings in force, the defaults, places without a market
+ *  POST /v1/admin/markets                       start a market for a jurisdiction (TransPo brand, default fee)
+ *  PUT  /v1/admin/markets/:code                 fees, brand, receipt and GST/QST mode (a new version; old trips keep theirs)
+ *  PUT  /v1/admin/markets/:code/fees            fees only (kept for older portals)
+ *  PUT  /v1/admin/operators/:code               operator's legal name, tax numbers, NEQ, CTQ number
+ *  PUT  /v1/admin/tariffs/:id                   new version of a tariff (taxi meter / parcel price)
+ *  PUT  /v1/admin/drivers/:id/tax-remitter      one driver's GST/QST exception
+ *  GET  /v1/admin/settings/changes              the log of every change above
  *  GET  /v1/admin/reports/platform-fees?period=2026-12[&format=csv]
+ * Reading needs a staff sign-in; changing needs the 'admin' staff role (reviewers only read).
  */
-export function registerMarkets(app: FastifyInstance, deps: { db: pg.Pool; defaultFeeRate: number }) {
+export function registerMarkets(app: FastifyInstance, deps: {
+  db: pg.Pool; defaultFeeRate: number;
+  /** GST/QST mode when a market sets none: QC_TAX_REMITTER in Quebec, PAYMENTS_TAX_REMITTER elsewhere. */
+  taxDefaults?: { quebec: TaxRemitter; other: TaxRemitter };
+}) {
   const { db } = deps;
+  const taxDefaults = deps.taxDefaults ?? { quebec: 'driver', other: 'driver' };
+  const defaultFor = (code: string): TaxRemitter => (isQuebec(code) ? taxDefaults.quebec : taxDefaults.other);
   // Placeholder fees (seeded, never agreed) are fine for tests and a closed pilot, not for real money.
   if (process.env.NODE_ENV === 'production') {
     db.query(`SELECT DISTINCT ON (m.jurisdiction_id) j.code, (m.platform_fee->>'placeholder')::boolean AS placeholder
                 FROM market_settings m JOIN jurisdictions j ON j.id = m.jurisdiction_id ORDER BY m.jurisdiction_id, m.version DESC`)
       .then(({ rows }) => {
         const codes = rows.filter((r) => r.placeholder).map((r) => r.code);
-        if (codes.length) app.log.warn({ markets: codes }, 'platform fees are still placeholders: set them in the portal (Frais plateforme)');
+        if (codes.length) app.log.warn({ markets: codes }, 'platform fees are still placeholders: set them in the portal (Paramètres)');
       })
       .catch(() => undefined);
+  }
+
+  /** Staff who may change settings (the 'admin' staff role); reviewers get 403. */
+  function settingsAdmin(req: FastifyRequest, reply: FastifyReply) {
+    const me = requireRole(req, reply, 'admin');
+    if (!me) return null;
+    if (me.staffRole === 'reviewer') {
+      reply.status(403).send({ error: 'settings_admin_only', detail: 'Only admin staff can change settings.' });
+      return null;
+    }
+    return me;
   }
 
   app.get('/v1/admin/markets', async (req, reply) => {
     if (!requireRole(req, reply, 'admin')) return reply;
     const { rows } = await db.query(
-      `SELECT DISTINCT ON (m.jurisdiction_id) m.id, j.code AS market, j.name AS jurisdiction_name, m.version, m.effective_from,
-              m.brand, m.platform_fee, m.receipt, row_to_json(o) AS operator
+      `SELECT DISTINCT ON (m.jurisdiction_id) m.id, j.code AS market, j.name AS jurisdiction_name, m.version, m.effective_from, m.created_at,
+              m.brand, m.platform_fee, m.receipt, m.tax, row_to_json(o) AS operator,
+              (SELECT count(*)::int FROM drivers d WHERE d.tax_remitter IS NOT NULL AND d.deleted_at IS NULL
+                  AND d.home_jurisdiction_id IN (SELECT id FROM jurisdictions c WHERE c.id = j.id OR c.parent_id = j.id)) AS driver_tax_exceptions
          FROM market_settings m JOIN jurisdictions j ON j.id = m.jurisdiction_id
          LEFT JOIN operators o ON o.code = m.operator_code
         WHERE m.effective_from <= now()
         ORDER BY m.jurisdiction_id, m.version DESC`);
+    const free = (await db.query(
+      `SELECT j.code, j.name, j.level FROM jurisdictions j
+        WHERE j.is_active AND NOT EXISTS (SELECT 1 FROM market_settings m WHERE m.jurisdiction_id = j.id)
+        ORDER BY j.code`)).rows;
     return {
-      markets: rows.sort((a, b) => a.market.localeCompare(b.market)),
+      markets: rows.sort((a, b) => a.market.localeCompare(b.market)).map((m) => ({
+        ...m,
+        tax: { remitter: m.tax?.remitter ?? null, default_remitter: defaultFor(m.market), in_force: m.tax?.remitter ?? defaultFor(m.market) },
+      })),
       /** Everywhere else: TransPo, PLATFORM_FEE_RATE on the pre-tax fare. */
       default_fee_rate: deps.defaultFeeRate,
+      /** GST/QST mode where no market sets one (environment). */
+      tax_defaults: taxDefaults,
+      /** Jurisdictions without a market yet (staff can start one). */
+      available_jurisdictions: free,
     };
   });
 
-  app.put('/v1/admin/markets/:code/fees', async (req, reply) => {
-    const me = requireRole(req, reply, 'admin');
+  app.post('/v1/admin/markets', async (req, reply) => {
+    const me = settingsAdmin(req, reply);
+    if (!me) return reply;
+    const body = z.object({ jurisdiction_code: z.string().max(40), reason: Reason }).parse(req.body);
+    const d = defaultMarket(deps.defaultFeeRate);
+    const { rows } = await db.query(
+      `INSERT INTO market_settings (jurisdiction_id, version, brand, platform_fee, receipt, tax, created_by, effective_from)
+       SELECT id, 1, $2, $3, $4, '{}', $5, now() FROM jurisdictions WHERE code = $1 AND is_active
+       ON CONFLICT (jurisdiction_id, version) DO NOTHING
+       RETURNING id, version`,
+      [body.jurisdiction_code, d.brand, d.platform_fee, d.receipt, me.userId]);
+    if (!rows[0]) {
+      const exists = (await db.query(`SELECT 1 FROM jurisdictions WHERE code = $1`, [body.jurisdiction_code])).rowCount;
+      return reply.status(exists ? 409 : 404).send({ error: exists ? 'market_exists' : 'jurisdiction_not_found' });
+    }
+    await logChange(db, me.userId, 'market', body.jurisdiction_code, null, { brand: d.brand, platform_fee: d.platform_fee }, body.reason);
+    return reply.status(201).send(rows[0]);
+  });
+
+  /** Applies a patch as a new market version and logs each changed part. */
+  async function updateMarket(code: string, patch: z.infer<typeof MarketPatch>, by: string) {
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const cur = (await client.query(
+        `SELECT m.* FROM market_settings m JOIN jurisdictions j ON j.id = m.jurisdiction_id
+          WHERE j.code = $1 ORDER BY m.version DESC LIMIT 1 FOR UPDATE OF m`, [code])).rows[0];
+      if (!cur) { await client.query('ROLLBACK'); return null; }
+      const next = {
+        platform_fee: patch.platform_fee ? { taxi: patch.platform_fee.taxi, parcel: patch.platform_fee.parcel, placeholder: false } : cur.platform_fee,
+        brand: patch.brand ? { ...cur.brand, ...patch.brand } : cur.brand,
+        receipt: patch.receipt ? { ...cur.receipt, ...patch.receipt } : cur.receipt,
+        tax: patch.tax ? (patch.tax.remitter ? { ...cur.tax, remitter: patch.tax.remitter } : {}) : cur.tax,
+      };
+      const changed = (['platform_fee', 'brand', 'receipt', 'tax'] as const).filter((k) => !same(cur[k] ?? {}, next[k] ?? {}));
+      if (!changed.length) { await client.query('ROLLBACK'); return { id: cur.id, version: cur.version, platform_fee: cur.platform_fee, unchanged: true }; }
+      // A new version: trips already booked keep the rules they were priced with.
+      const row = (await client.query(
+        `INSERT INTO market_settings (jurisdiction_id, version, operator_code, brand, platform_fee, receipt, tax, created_by, effective_from)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, now())
+         RETURNING id, version, platform_fee, brand, receipt, tax`,
+        [cur.jurisdiction_id, cur.version + 1, cur.operator_code, next.brand, next.platform_fee, next.receipt, next.tax, by])).rows[0];
+      for (const k of changed) await logChange(client, by, k, code, cur[k], next[k], patch.reason);
+      await client.query('COMMIT');
+      return { ...row, changed };
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
+  }
+
+  app.put('/v1/admin/markets/:code', async (req, reply) => {
+    const me = settingsAdmin(req, reply);
     if (!me) return reply;
     const { code } = z.object({ code: z.string().max(40) }).parse(req.params);
-    const body = FeesBody.parse(req.body);
-    // A new version: trips already booked keep the rule they were priced with.
-    const { rows } = await db.query(
-      `INSERT INTO market_settings (jurisdiction_id, version, operator_code, brand, platform_fee, receipt)
-       SELECT m.jurisdiction_id, m.version + 1, m.operator_code, m.brand, $2::jsonb, m.receipt
-         FROM market_settings m JOIN jurisdictions j ON j.id = m.jurisdiction_id
-        WHERE j.code = $1 ORDER BY m.version DESC LIMIT 1
-       RETURNING id, version, platform_fee`,
-      [code, { taxi: body.taxi, parcel: body.parcel, placeholder: false }]);
-    if (!rows[0]) return reply.status(404).send({ error: 'market_not_found' });
+    const body = MarketPatch.parse(req.body);
+    const r = await updateMarket(code, body, me.userId);
+    if (!r) return reply.status(404).send({ error: 'market_not_found' });
+    req.log.info({ market: code, changed: (r as { changed?: string[] }).changed, by: me.userId }, 'market settings changed');
+    return r;
+  });
+
+  app.put('/v1/admin/markets/:code/fees', async (req, reply) => {
+    const me = settingsAdmin(req, reply);
+    if (!me) return reply;
+    const { code } = z.object({ code: z.string().max(40) }).parse(req.params);
+    const body = FeesBody.extend({ reason: Reason }).parse(req.body);
+    const r = await updateMarket(code, { platform_fee: { taxi: body.taxi, parcel: body.parcel }, reason: body.reason }, me.userId);
+    if (!r) return reply.status(404).send({ error: 'market_not_found' });
     req.log.info({ market: code, fees: body, by: me.userId }, 'platform fee changed');
-    return rows[0];
+    return r;
+  });
+
+  app.put('/v1/admin/operators/:code', async (req, reply) => {
+    const me = settingsAdmin(req, reply);
+    if (!me) return reply;
+    const { code } = z.object({ code: z.string().max(40) }).parse(req.params);
+    const { reason, ...body } = OperatorBody.parse(req.body);
+    const cols = ['legal_name', 'display_name', 'gst_hst_number', 'qst_number', 'neq', 'ctq_number'] as const;
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const cur = (await client.query(`SELECT * FROM operators WHERE code = $1 FOR UPDATE`, [code])).rows[0];
+      if (!cur) { await client.query('ROLLBACK'); return reply.status(404).send({ error: 'operator_not_found' }); }
+      const norm = (v: string | null) => (v ? v.replace(/\s+/g, '').toUpperCase() : null);
+      const next = { ...body, gst_hst_number: norm(body.gst_hst_number), qst_number: norm(body.qst_number) };
+      const before = Object.fromEntries(cols.map((c) => [c, cur[c]]));
+      const row = (await client.query(
+        `UPDATE operators SET legal_name = $2, display_name = $3, gst_hst_number = $4, qst_number = $5, neq = $6, ctq_number = $7
+          WHERE code = $1 RETURNING *`,
+        [code, next.legal_name, next.display_name, next.gst_hst_number, next.qst_number, next.neq, next.ctq_number])).rows[0];
+      if (!same(before, next)) await logChange(client, me.userId, 'operator', code, before, next, reason);
+      await client.query('COMMIT');
+      return row;
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
+  });
+
+  app.put('/v1/admin/tariffs/:id', async (req, reply) => {
+    const me = settingsAdmin(req, reply);
+    if (!me) return reply;
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const { reason, ...edit } = TariffBody.parse(req.body);
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const cur = (await client.query(
+        `SELECT t.*, j.code FROM tariff_profiles t JOIN jurisdictions j ON j.id = t.jurisdiction_id WHERE t.id = $1 FOR UPDATE OF t`, [id])).rows[0];
+      if (!cur) { await client.query('ROLLBACK'); return reply.status(404).send({ error: 'tariff_not_found' }); }
+      const errors = tariffEditErrors(cur.service_type, edit);
+      if (errors.length) { await client.query('ROLLBACK'); return reply.status(400).send({ error: 'invalid_tariff', errors }); }
+      const latest = (await client.query(
+        `SELECT max(version)::int AS v FROM tariff_profiles WHERE jurisdiction_id = $1 AND service_type = $2 AND period = $3`,
+        [cur.jurisdiction_id, cur.service_type, cur.period])).rows[0].v;
+      if (latest !== cur.version) { await client.query('ROLLBACK'); return reply.status(409).send({ error: 'tariff_changed', detail: 'A newer version exists: reload.' }); }
+      const fields = ['base_fare_cents', 'per_km_cents', 'per_min_wait_cents', 'min_fare_cents', 'multiplier', 'max_surge_multiplier'] as const;
+      const before = Object.fromEntries(fields.map((f) => [f, Number(cur[f])]));
+      if (same(before, Object.fromEntries(fields.map((f) => [f, edit[f]])))) { await client.query('ROLLBACK'); return { id: cur.id, version: cur.version, unchanged: true }; }
+      // A new version from now on. Quotes and meters already priced keep the version they used.
+      const row = (await client.query(
+        `INSERT INTO tariff_profiles (jurisdiction_id, service_type, pricing_mode, period, window_start, window_end, base_fare_cents, per_km_cents,
+                                      per_min_wait_cents, distance_increment_m, distance_increment_cents, wait_speed_kmh, min_fare_cents, multiplier,
+                                      max_surge_multiplier, surcharges, taxes_included, version, effective_from, created_by)
+         SELECT jurisdiction_id, service_type, pricing_mode, period, window_start, window_end, $2, $3, $4, distance_increment_m, distance_increment_cents,
+                wait_speed_kmh, $5, $6, $7, surcharges, taxes_included, version + 1, now(), $8
+           FROM tariff_profiles WHERE id = $1
+         RETURNING id, version`,
+        [id, edit.base_fare_cents, edit.per_km_cents, edit.per_min_wait_cents, edit.min_fare_cents, edit.multiplier, edit.max_surge_multiplier, me.userId])).rows[0];
+      await logChange(client, me.userId, 'tariff', `${cur.code}/${cur.service_type}/${cur.period}`, before, Object.fromEntries(fields.map((f) => [f, edit[f]])), reason);
+      await client.query('COMMIT');
+      return row;
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
+  });
+
+  app.put('/v1/admin/drivers/:id/tax-remitter', async (req, reply) => {
+    const me = settingsAdmin(req, reply);
+    if (!me) return reply;
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const body = z.object({ tax_remitter: Remitter.nullable(), reason: Reason }).parse(req.body);
+    const cur = (await db.query(`SELECT tax_remitter FROM drivers WHERE id = $1`, [id])).rows[0];
+    if (!cur) return reply.status(404).send({ error: 'driver_not_found' });
+    const row = (await db.query(`UPDATE drivers SET tax_remitter = $2 WHERE id = $1 RETURNING id, tax_remitter`, [id, body.tax_remitter])).rows[0];
+    if (cur.tax_remitter !== body.tax_remitter) {
+      await logChange(db, me.userId, 'driver_tax', id, { tax_remitter: cur.tax_remitter }, { tax_remitter: body.tax_remitter }, body.reason);
+    }
+    return row;
+  });
+
+  app.get('/v1/admin/settings/changes', async (req, reply) => {
+    if (!requireRole(req, reply, 'admin')) return reply;
+    const q = z.object({ target: z.string().max(80).optional(), area: z.string().max(20).optional(), limit: z.coerce.number().int().min(1).max(500).default(100) }).parse(req.query);
+    const { rows } = await db.query(
+      `SELECT id, changed_at, changed_by, changed_by_name, area, target, before, after, reason FROM settings_changes
+        WHERE ($1::text IS NULL OR target = $1 OR target LIKE $1 || '/%') AND ($2::text IS NULL OR area = $2)
+        ORDER BY changed_at DESC LIMIT $3`, [q.target ?? null, q.area ?? null, q.limit]);
+    return { changes: rows };
   });
 
   app.get('/v1/admin/reports/platform-fees', async (req, reply) => {

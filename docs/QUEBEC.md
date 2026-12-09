@@ -136,11 +136,11 @@ warnings for missing data (no licence file number, no car, no `CTQ_OPERATOR_ID`)
 | `QC_BILLING_PROVIDER` | `simulate` (default in development) or `off` (default in production). |
 | `QC_PILOT_WITHOUT_BILLING` | `1` opens Quebec rides in production without certified billing. **Closed pilot with test cards only.** |
 | `QC_SEV_DEVICE_ID` | Device id printed on invoices (our SEV server). |
-| `QC_TAX_REMITTER` | `driver` (default), `agent` or `platform`. |
+| `QC_TAX_REMITTER` | `driver` (default), `agent` or `platform`. Only the fallback now: the portal's **Paramètres** page sets it per market and per driver (§8). |
 | `CTQ_OPERATOR_ID` | Identifier the CTQ gives TransPo, on the trip report. |
 | `QC_QUICK_METHOD_GST`, `QC_QUICK_METHOD_QST` | Quick Method rates for drivers' statements. |
 | `EXPO_PUBLIC_MARKET` (rider app) | Market shown before a pickup is chosen. Default `CA-QC` (Pro Taxi). |
-| Portal **Frais plateforme** | TransPo's fee per market (database, not an environment variable). |
+| Portal **Paramètres** | TransPo's fee, GST/QST mode, tariffs, brand and operator details, per market (database, not environment variables), with a change log (§8). |
 
 ## 7. Platform and operator: TransPo and Pro Taxi
 
@@ -177,7 +177,58 @@ default `CA-QC`); after that the brand follows the pickup's market.
 |---|---|---|---|
 | Q10 | **Who is the licensed dispatcher (répartiteur) under the CTQ** for rides booked in the app: Pro Taxi's existing registration, or must TransPo register too? Does Pro Taxi's registration cover requests received through a third party's app? | CTQ, Pro Taxi | Whose number goes on the CTQ reports (`CTQ_OPERATOR_ID`) and on receipts (operator's CTQ number). No code change. |
 | Q11 | **Who is the merchant of record on Stripe**: TransPo (today: TransPo's Stripe account collects and pays drivers through Connect), or Pro Taxi's own account? | Accountant, Stripe | TransPo as merchant: as built. Pro Taxi as merchant: Pro Taxi gets the Stripe account and TransPo bills it the fee (Stripe "application fee" on Pro Taxi's account), a payments change of a few days. The card statement shows the merchant's name. |
-| Q12 | **How GST/QST are invoiced on the fare**: does each driver stay the supplier (`QC_TAX_REMITTER=driver`), does Pro Taxi become the supplier of all its rides, or does TransPo collect and remit under an agreement (`agent`, Q9)? | Accountant, Revenu Québec | `driver`/`agent`/`platform` are settings. Pro Taxi as supplier would mean paying Pro Taxi instead of each driver (Pro Taxi then pays its drivers): not built, small to add once decided. |
+| Q12 | **How GST/QST are invoiced on the fare**: does each driver stay the supplier (portal **Paramètres**, "Le chauffeur remet"), does Pro Taxi become the supplier of all its rides, or does TransPo collect and remit under an agreement (`agent`, Q9)? | Accountant, Revenu Québec | `driver`/`agent`/`platform` are settings. Pro Taxi as supplier would mean paying Pro Taxi instead of each driver (Pro Taxi then pays its drivers): not built, small to add once decided. |
 | Q13 | **How TransPo's fee is invoiced and taxed**: the fee is a service TransPo supplies to the driver (or to Pro Taxi), normally with GST/QST charged to them. Who is invoiced, monthly statement or per trip, and is it shown to drivers as a deduction or as a separate invoice? The rate is decided (25 % taxi, 25 % delivery). | Accountant, Pro Taxi | Today the fee is deducted before the transfer and shown in the transfer breakdown, with no tax on it. Adding GST/QST on the fee, or a monthly fee invoice to drivers or Pro Taxi, is a small follow-up. |
 | Q14 | **Must Pro Taxi appear on rider receipts**, and with which details (legal name, NEQ, CTQ number)? Can the app show "Pro Taxi" while the receipt names TransPo as payee? | Accountant, CTQ, lawyer | Receipts print "Exploitant : Pro Taxi" now (`receipt.show_operator`); turn it off or add numbers in the database. |
 | Q15 | **Agreement between TransPo and Pro Taxi**: the fee, who supports refunds and chargebacks, who owns the rider data and the brand on the stores (the store listing is "TransPo" or "Pro Taxi"?), and what happens if either leaves. | Lawyer | The store app name; data and brand settings. |
+
+## 8. Business settings in the portal (Paramètres)
+
+Mr. Kozah asked (2026-12-09) that business settings be changed in the admin portal rather than in code or
+environment variables. The portal's **Paramètres** page edits, per market:
+
+| Setting | Where it is stored | When a change applies |
+|---|---|---|
+| TransPo's fee (% and flat amount, taxi and delivery) | `market_settings.platform_fee` (new version) | Trips booked after the change |
+| GST/QST: who remits the tax on fares | `market_settings.tax.remitter` (new version); per-driver exception in `drivers.tax_remitter` (page **Chauffeurs**) | Trips completed after the change |
+| Brand (name, taglines, colour, logo, "Propulsé par TransPo") and printing the operator on receipts | `market_settings.brand`, `.receipt` (new version) | Next app load / trips booked after |
+| Operator details (legal name, GST/QST numbers, NEQ, CTQ number) | `operators` (in place) | Next receipt |
+| Taxi meter rates (estimates) and parcel prices (base, per km, minimum, demand cap) | `tariff_profiles` (new version from now) | Quotes from now; meters already running keep their version |
+
+Every save writes a line in `settings_changes`: who, when, the value before and after, and the reason typed.
+The page shows the latest 50; `GET /v1/admin/settings/changes` returns more. Only staff with the `admin`
+role can save; `reviewer` staff can read. Checks: fee 0 to 50 % and 0 to $100 flat; taxis keep no dynamic
+pricing (demand multiplier and period multiplier stay 1.0); tariff amounts within sane ranges (no $410 base
+fare by typo); brand colour `#RRGGBB`, logo `https://`; tax numbers in CRA / Revenu Québec format.
+
+### GST/QST mode
+
+The three modes, in the words used in the portal and in the driver contract drafts:
+
+| Portal | Value | Rider receipt names | Driver's transfer | Who files with Revenu Québec |
+|---|---|---|---|---|
+| Le chauffeur remet la TPS/TVQ (option B) | `driver` | the driver and their GST/QST numbers | fare share **plus** the GST/QST | the driver |
+| TransPo remet la TPS/TVQ pour le chauffeur (option A) | `agent` | the driver (still the supplier) | fare share without the tax | TransPo, for the driver (needs the agreement in Q9) |
+| TransPo est le fournisseur | `platform` | TransPo and its numbers (`PLATFORM_GST_HST_NUMBER`, `PLATFORM_QST_NUMBER`) | fare share without the tax | TransPo, as its own sale |
+
+Order of precedence for a trip: the driver's own exception, then the market's setting, then the environment
+(`QC_TAX_REMITTER` in Quebec, `PAYMENTS_TAX_REMITTER` elsewhere). With nothing set in the portal the code
+behaves exactly as before (`driver` unless the environment says otherwise). **No legal choice was made in
+code**: which mode is right is Q9/Q12 above, for the accountant and Revenu Québec.
+
+The mode is decided once per trip, when its receipt is issued, and stored in `trips.tax_remitter`. The
+receipt, the driver's transfer (its breakdown carries `tax_remitter`) and the driver's GST/QST statement
+all read that stored value, so changing the setting never makes an old receipt disagree with its payout.
+The **Relevés TPS/TVQ des chauffeurs** report now splits, per driver, the tax TransPo remitted for them
+(`montant_remis_a_revenu_quebec`) from the tax paid out to them that they must remit themselves
+(`tps_tvq_versees_au_chauffeur_a_remettre_par_lui`). Trips settled with TransPo as supplier are TransPo's
+sales and are left out of the drivers' statements (a warning gives their count). The driver app's payouts
+card tells each driver which mode applies to them.
+
+Open (new):
+
+| # | Question | Ask | What changes |
+|---|---|---|---|
+| Q16 | If TransPo remits for some drivers and not others (per-driver exceptions), is that acceptable under the agreement with Revenu Québec, or must one mode apply to all drivers of a market? | Accountant, Revenu Québec | Staff simply stop using per-driver exceptions; nothing to build. |
+| Q17 | Changing the mode mid-period: which trips go on which return? Today each trip follows the mode in force when it completed. | Accountant | Nothing if confirmed; otherwise change at a period boundary only. |
+

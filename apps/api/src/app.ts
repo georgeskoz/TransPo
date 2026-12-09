@@ -267,6 +267,10 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     afterRefund: async (id, refundId) => { await qcBilling.recordCreditNote(id, refundId); },
     receiptExtras: (id) => qcBilling.receiptExtras(id),
     marketFor: (id) => repo.marketById(id),
+    marketForDriver: async (driverId) => {
+      const j = (await opts.db.query(`SELECT j.code FROM drivers d JOIN jurisdictions j ON j.id = d.home_jurisdiction_id WHERE d.id = $1`, [driverId])).rows[0];
+      return j ? repo.marketForChain(await repo.chainForCode(j.code), new Date(), defaultFeeRate) : null;
+    },
   }, tripPricing) : null;
   // MEV-WEB unreachable: transactions wait and are retried (Revenu Québec allows 48 hours).
   ops.beats.expect('quebec_billing_retry', 5 * 60_000);
@@ -344,7 +348,11 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     },
   });
   registerQuebec(app, { db: opts.db, billing: qcBilling, reports: new QuebecReports(opts.db, quebecReportOptions(process.env)) });
-  registerMarkets(app, { db: opts.db, defaultFeeRate });
+  registerMarkets(app, {
+    db: opts.db, defaultFeeRate,
+    // What applies when a market has no GST/QST mode set (the environment, as before the setting existed).
+    taxDefaults: payCfg ? { quebec: payCfg.quebecTaxRemitter ?? 'driver', other: payCfg.taxRemitter } : { quebec: 'driver', other: 'driver' },
+  });
   registerPayments(app, { db: opts.db, payments, onAuthorized: (id) => live.dispatcher.start(id) });
   registerParcels(app, { db: opts.db, store, hub: live.hub, dispatcher: live.dispatcher });
 
@@ -441,7 +449,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     const { status } = z.object({ status: z.enum(['pending_review', 'approved', 'suspended']).optional() }).parse(req.query);
     const { rows } = await opts.db.query(
       `SELECT d.id, u.full_name, u.phone_e164 AS phone, d.driver_class, d.vehicle_type, d.status, d.taxi_approved,
-              d.active_mode, d.created_at,
+              d.active_mode, d.created_at, d.tax_remitter,
               count(p.*) FILTER (WHERE p.verified_status = 'verified')::int AS documents_verified,
               count(p.*) FILTER (WHERE p.verified_status = 'pending')::int  AS documents_pending,
               count(p.*) FILTER (WHERE p.verified_status = 'rejected')::int AS documents_rejected

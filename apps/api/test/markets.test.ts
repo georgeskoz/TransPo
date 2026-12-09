@@ -39,6 +39,7 @@ describe.skipIf(!url)('markets: brand and platform fee (PostGIS)', () => {
     staff = { authorization: `Bearer ${tok.access_token}` };
   });
   afterAll(async () => {
+    await db.query(`DELETE FROM settings_changes WHERE changed_by = $1`, [STAFF]);
     await db.query(`DELETE FROM market_settings WHERE version > 1 AND jurisdiction_id = (SELECT id FROM jurisdictions WHERE code = 'CA-QC')`);
     await app.close();
     await db.end();
