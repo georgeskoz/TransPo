@@ -70,6 +70,8 @@ export interface QuoteInput {
   tip_basis?: 'fare_pre_tax' | 'meter_display' | 'total_with_tax';
   /** Platform commission taken from the driver, fraction of pre-tax fare. Not charged to the rider. */
   platform_fee_rate?: number;
+  /** Flat platform fee per paid trip, in cents, on top of the rate. Also taken from the driver's share. */
+  platform_fee_flat_cents?: number;
 }
 
 export interface QuoteLine {
@@ -96,7 +98,11 @@ export interface Quote {
   /** Demand multiplier applied to the fare (always 1 for taxis). */
   surge_multiplier: number;
   driver_payout: {
+    /** TransPo's fee on this trip: rate x pre-tax fare + flat amount, never more than the fare and surcharges. */
     platform_fee_cents: number;
+    /** The fee rule the trip was priced with, so the final (meter) price applies the same one. */
+    platform_fee_rate?: number;
+    platform_fee_flat_cents?: number;
     /** Fare + taxable surcharges + tip - platform fee. Taxes and fees are remitted separately. */
     net_to_driver_cents: number;
   };

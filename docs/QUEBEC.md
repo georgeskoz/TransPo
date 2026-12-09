@@ -3,8 +3,9 @@
 What TransPo does for rides that start in Quebec (Gatineau), what it still can't do, and the
 questions to put to Revenu Québec, the CTQ and an accountant. Written 2026-12-09.
 
-**Short version, Mr. Kozah:** you chose to run TransPo as a CTQ-registered **répartiteur**
-(dispatcher) for licensed taxis paid on the meter. The app now keeps what Quebec asks of a
+**Short version, Mr. Kozah:** TransPo dispatches licensed taxis paid on the meter, under a
+CTQ-registered **répartiteur** (dispatcher) registration (whose registration, TransPo's or Pro Taxi's,
+is question Q10). The app now keeps what Quebec asks of a
 répartiteur, and of a répondant if you add that model later: the car and driver authorizations, the trip register, the quarterly CTQ trip report, French-first invoices with
 GST/QST and the redevance, a Revenu Québec transaction for every invoice and refund, and each
 driver's GST/QST statement. One piece can't be finished by code alone: **invoices must be sent to
@@ -12,9 +13,13 @@ Revenu Québec (MEV-WEB) by a sales-recording system that Revenu Québec certifi
 gets that certification, production keeps Gatineau rides closed (a closed pilot with test cards
 can open them with `QC_PILOT_WITHOUT_BILLING=1`). Ottawa rides and parcels on both sides aren't affected.
 
-**Operator (2026-12-09):** Pro Taxi, which holds the Quebec licences, runs TransPo, and Gatineau is the
-launch area (Ottawa taxis are switched off for now). Ask Pro Taxi which certified SEV its drivers use
-today: plugging TransPo into that system may answer Q1 faster than certifying TransPo itself.
+**Platform and operator (2026-12-09):** TransPo is the **platform**: it takes card payments in the app,
+runs and updates the apps, and earns a fee on each paid trip. **Pro Taxi** (about 20 taxis in Gatineau,
+holder of the Quebec licences) is the first **operator** on it. Quebec riders see "Pro Taxi" with
+"Propulsé par TransPo" underneath; elsewhere the app is TransPo. Gatineau is the launch area (Ottawa
+taxis are switched off for now). What this means legally is still open: see [section 7](#7-platform-and-operator-transpo-and-pro-taxi).
+Ask Pro Taxi which certified SEV its drivers use today: plugging TransPo into that system may answer
+Q1 faster than certifying TransPo itself.
 
 ---
 
@@ -134,3 +139,45 @@ warnings for missing data (no licence file number, no car, no `CTQ_OPERATOR_ID`)
 | `QC_TAX_REMITTER` | `driver` (default), `agent` or `platform`. |
 | `CTQ_OPERATOR_ID` | Identifier the CTQ gives TransPo, on the trip report. |
 | `QC_QUICK_METHOD_GST`, `QC_QUICK_METHOD_QST` | Quick Method rates for drivers' statements. |
+| `EXPO_PUBLIC_MARKET` (rider app) | Market shown before a pickup is chosen. Default `CA-QC` (Pro Taxi). |
+| Portal **Frais plateforme** | TransPo's fee per market (database, not an environment variable). |
+
+## 7. Platform and operator: TransPo and Pro Taxi
+
+### How it is set up
+
+| Role | Who | In the app |
+|---|---|---|
+| Platform | **TransPo** (Mr. Kozah's company) | Takes the card payment (Stripe), runs the apps, keeps a **platform fee** on each paid trip, remits the redevance. Named on receipts as "Paiement perçu par / Payment collected by" (`PLATFORM_LEGAL_NAME`). |
+| Operator | **Pro Taxi** (Gatineau, holds the Quebec licences) | The name Quebec riders see: top of the rider app, receipts, sign-in and parcel texts, push messages. Printed on receipts as "Exploitant / Operator" with its CTQ number once entered. |
+| Supplier of the ride | Each **driver** (today's rule for licensed taxis) | Name and GST/QST numbers on the receipt; gets the fare less TransPo's fee (and the tax, unless `QC_TAX_REMITTER=agent`). |
+
+Settings live in the database, per market (most specific jurisdiction wins), migration
+`0011_markets.sql` and seed `db/seeds/0002_markets.sql`:
+
+- **`operators`**: legal name, display name, GST/QST numbers, NEQ, CTQ number. Pro Taxi's row only
+  has its name for now: enter its legal name, NEQ and CTQ number before launch.
+- **`market_settings`** for `CA-QC`: brand (name "Pro Taxi", French and English tagline, "Powered by
+  TransPo" on, logo URL empty so the app draws "PT" on taxi yellow until you send a logo), the
+  operator, whether receipts print it, and the **platform fee** per service.
+- **Platform fee**: a percentage of the pre-tax fare and/or a flat amount per trip, separately for
+  taxis and deliveries. **The Quebec values are placeholders (10 % taxi, 20 % delivery, no flat
+  amount)** and the portal says so until you change them in **Frais plateforme**. The rider never
+  pays it: it comes out of the driver's share, and is recorded on each paid trip
+  (`trips.platform_fee_cents`, on the meter price actually charged) and in each driver transfer.
+  The portal reports it per market, operator and service, after refunds.
+- Ontario and anywhere without a market row: TransPo, with `PLATFORM_FEE_RATE`.
+
+The rider app's build picks the market shown before a pickup is chosen (`EXPO_PUBLIC_MARKET`,
+default `CA-QC`); after that the brand follows the pickup's market.
+
+### Open questions for Pro Taxi and the accountant (not decided in code)
+
+| # | Question | Ask | What changes with the answer |
+|---|---|---|---|
+| Q10 | **Who is the licensed dispatcher (répartiteur) under the CTQ** for rides booked in the app: Pro Taxi's existing registration, or must TransPo register too? Does Pro Taxi's registration cover requests received through a third party's app? | CTQ, Pro Taxi | Whose number goes on the CTQ reports (`CTQ_OPERATOR_ID`) and on receipts (operator's CTQ number). No code change. |
+| Q11 | **Who is the merchant of record on Stripe**: TransPo (today: TransPo's Stripe account collects and pays drivers through Connect), or Pro Taxi's own account? | Accountant, Stripe | TransPo as merchant: as built. Pro Taxi as merchant: Pro Taxi gets the Stripe account and TransPo bills it the fee (Stripe "application fee" on Pro Taxi's account), a payments change of a few days. The card statement shows the merchant's name. |
+| Q12 | **How GST/QST are invoiced on the fare**: does each driver stay the supplier (`QC_TAX_REMITTER=driver`), does Pro Taxi become the supplier of all its rides, or does TransPo collect and remit under an agreement (`agent`, Q9)? | Accountant, Revenu Québec | `driver`/`agent`/`platform` are settings. Pro Taxi as supplier would mean paying Pro Taxi instead of each driver (Pro Taxi then pays its drivers): not built, small to add once decided. |
+| Q13 | **How TransPo's fee is invoiced and taxed**: the fee is a service TransPo supplies to the driver (or to Pro Taxi), normally with GST/QST charged to them. Who is invoiced, monthly statement or per trip, and is it shown to drivers as a deduction or as a separate invoice? Also the real percentage and/or flat amount. | Accountant, Pro Taxi | Today the fee is deducted before the transfer and shown in the transfer breakdown, with no tax on it. Adding GST/QST on the fee, or a monthly fee invoice to drivers or Pro Taxi, is a small follow-up. |
+| Q14 | **Must Pro Taxi appear on rider receipts**, and with which details (legal name, NEQ, CTQ number)? Can the app show "Pro Taxi" while the receipt names TransPo as payee? | Accountant, CTQ, lawyer | Receipts print "Exploitant : Pro Taxi" now (`receipt.show_operator`); turn it off or add numbers in the database. |
+| Q15 | **Agreement between TransPo and Pro Taxi**: the fee, who supports refunds and chargebacks, who owns the rider data and the brand on the stores (the store listing is "TransPo" or "Pro Taxi"?), and what happens if either leaves. | Lawyer | The store app name; data and brand settings. |

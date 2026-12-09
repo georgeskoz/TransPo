@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
-import type { Quote, TariffProfile } from '@transpo/pricing';
+import type { MarketSettings, Quote, TariffProfile } from '@transpo/pricing';
 import { allPermitsVerified, validateSubmission, type OnboardingSchema } from '@transpo/onboarding';
 import type { Repo, JurisdictionLevel } from './repo';
 import { bundledSchema } from './schemas';
@@ -14,7 +14,7 @@ import type { PaymentsService } from './payments/service';
 
 type Priced =
   | { error: { status: number; body: Record<string, unknown> } }
-  | { chain: JurisdictionLevel[]; tariff: TariffProfile; tax: { ids: string[] }; route: { distance_m: number; duration_s: number }; q: Quote };
+  | { chain: JurisdictionLevel[]; tariff: TariffProfile; tax: { ids: string[] }; route: { distance_m: number; duration_s: number }; q: Quote; market: MarketSettings };
 
 const point = z.object({ lat: z.number(), lng: z.number() });
 const TripBody = z.object({
@@ -71,9 +71,10 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
       const { rows } = await client.query(
         `INSERT INTO trips (service_type, customer_id, jurisdiction_id, tariff_id, tax_profile_id, pickup_point, dropoff_point,
                             pickup_address, dropoff_address, scheduled_for, quote, distance_m, fare_cents, fees_cents,
-                            tax_breakdown, tip_cents, total_cents, platform_fee_cents, operator_type, conditions)
+                            tax_breakdown, tip_cents, total_cents, platform_fee_cents, operator_type, conditions,
+                            market_setting_id, operator_code)
          VALUES ($1, $2, $3, $4, $5, ST_MakePoint($6, $7)::geography, ST_MakePoint($8, $9)::geography,
-                 $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)
+                 $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
          RETURNING id, service_type, status, total_cents, pickup_address, dropoff_address, requested_at`,
         [
           body.service_type, userId, p.chain[0]!.id, p.tariff.id, p.tax.ids[0],
@@ -82,6 +83,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
           p.q.fare_cents, p.q.fees.reduce((a, f) => a + f.amount_cents, 0),
           Object.fromEntries(p.q.taxes.map((t) => [t.code, t.amount_cents])), p.q.tip_cents, p.q.total_cents,
           p.q.driver_payout.platform_fee_cents, body.service_type === 'taxi' ? 'taxi' : body.operator_type, body.conditions,
+          p.market.id, p.market.operator?.code ?? null,
         ],
       );
       trip = rows[0];
@@ -105,7 +107,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
         if (parcel.notify_recipient && deps.texts) {
           const sender = (await client.query(`SELECT full_name FROM users WHERE id = $1`, [userId])).rows[0]?.full_name ?? null;
           const texts = deps.texts;
-          notify = () => texts.send({ to: toE164(parcel.recipient_phone), body: recipientText({ sender, url: trip.tracking_url, pin: pin ?? undefined }) });
+          notify = () => texts.send({ to: toE164(parcel.recipient_phone), body: recipientText({ sender, url: trip.tracking_url, pin: pin ?? undefined, brand: p.market.brand.name }) });
         }
       }
       trip.estimate = p.q;

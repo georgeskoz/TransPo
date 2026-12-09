@@ -241,6 +241,15 @@ describe.skipIf(!url)('Quebec compliance (PostGIS + fake Stripe + fake MEV-WEB)'
     // The driver is the supplier; the platform remits their GST/QST as agent.
     expect(r.supplier).toEqual({ name: 'Camille Chauffeure', gst_hst_number: '123456789RT0001', qst_number: '1234567890TQ0001' });
     expect(r.tax_remitter).toBe('agent');
+    // Quebec riders book with Pro Taxi, powered by TransPo, which takes the payment.
+    expect(r.brand).toMatchObject({ name: 'Pro Taxi', powered_by_fr: 'Propulsé par TransPo', powered_by_en: 'Powered by TransPo' });
+    expect(r.operator).toMatchObject({ name: 'Pro Taxi' });
+    expect(r.platform.name).toBe('TransPo Inc.');
+    // TransPo's fee is recorded on the trip, on the meter price actually charged.
+    const fee = (await db.query(`SELECT platform_fee_cents, operator_code, final_quote FROM trips WHERE id = $1`, [trip.id])).rows[0];
+    expect(fee.operator_code).toBe('PRO_TAXI');
+    expect(fee.platform_fee_cents).toBe(Math.round(fee.final_quote.fare_cents * 0.2));
+    expect(fee.platform_fee_cents).toBe(fee.final_quote.driver_payout.platform_fee_cents);
     expect(r.qc_invoice).toMatchObject({ pricing_type: 'taximeter', pricing_type_short: 'Tarif taxi.', tax_mention: 'FP' });
     expect(r.qc_transaction).toMatchObject({ status: 'transmitted', simulated: false, device_id: 'TEST-SRV', notice: null, online_link_label: 'Consulter la facture en ligne' });
     expect(r.qc_transaction.rq_transaction_id).toBe(`RQ-${r.qc_transaction.sev_number}`);
@@ -350,6 +359,21 @@ describe.skipIf(!url)('Quebec compliance (PostGIS + fake Stripe + fake MEV-WEB)'
 
     const dues = (await get(`/v1/admin/quebec/reports/redevance?period=${quarter}`, h.staff)).json();
     expect(dues.rows[0][0]).toBeGreaterThanOrEqual(2);
+
+    // TransPo's platform fee on these rides, for admin reporting.
+    const mineIds = (await db.query(`SELECT id, platform_fee_cents FROM trips WHERE customer_id = $1 AND charged_cents IS NOT NULL`, [RIDER])).rows;
+    const fees = (await get(`/v1/admin/reports/platform-fees?period=${quarter}`, h.staff)).json();
+    const rows = fees.detail.rows.filter((r: any[]) => mineIds.some((t) => t.id === r[0]));
+    expect(rows.length).toBe(mineIds.length);
+    expect(rows.every((r: any[]) => r[2] === 'CA-QC' && r[3] === 'PRO_TAXI' && r[4] === 'taxi')).toBe(true);
+    const feeSum = rows.reduce((s: number, r: any[]) => s + Math.round(Number(r[7]) * 100), 0);
+    expect(feeSum).toBe(mineIds.reduce((s, t) => s + t.platform_fee_cents, 0));
+    // The refunded ride gives back the same share of its fee.
+    expect(rows.some((r: any[]) => Number(r[6]) > 0 && Number(r[8]) < Number(r[7]))).toBe(true);
+    const qc = fees.summary.find((g: any) => g.market === 'CA-QC' && g.operator_code === 'PRO_TAXI' && g.service_type === 'taxi');
+    expect(qc.fee_cents).toBeGreaterThanOrEqual(feeSum);
+    expect((await get(`/v1/admin/reports/platform-fees?period=${quarter}`, h.rider)).statusCode).toBe(403);
+    expect((await get(`/v1/admin/reports/platform-fees?period=${quarter}&format=csv`, h.staff)).body.split('\r\n')[0]).toContain('platform_fee');
   });
 
   it('closes the shift when the driver goes offline', async () => {

@@ -1,0 +1,118 @@
+import { roundCents } from './quote';
+import type { ServiceType } from './types';
+
+/**
+ * Markets: what riders see and what TransPo earns, per jurisdiction (most specific wins).
+ *
+ * TransPo is the platform: it takes the card payments in the app, runs the apps and earns a fee on
+ * each paid trip. A market can show riders the name of the licensed taxi company that operates
+ * there (Pro Taxi in Gatineau), with "Powered by TransPo" underneath. Elsewhere riders see TransPo.
+ *
+ * The legal questions (who is the licensed dispatcher, who is the merchant of record, who is the
+ * supplier on the receipt, how the fee is invoiced) are not decided in code: they stay settings,
+ * see docs/QUEBEC.md "Platform and operator".
+ */
+
+/** What riders see: the app's name, a tagline and the "Powered by TransPo" line. French and English. */
+export interface MarketBrand {
+  /** Name shown at the top of the rider app, on receipts and in texts, e.g. "Pro Taxi". */
+  name: string;
+  tagline_fr: string | null;
+  tagline_en: string | null;
+  /** Show "Propulsé par TransPo / Powered by TransPo" under the name. */
+  powered_by: boolean;
+  /** Logo image URL. null = the app draws a placeholder with the name's initials. */
+  logo_url: string | null;
+  /** Accent colour, e.g. '#F2B705'. null = the app's own colour. */
+  color: string | null;
+}
+
+/** TransPo's fee on one paid trip: rate x pre-tax fare + flat amount. Taken from the driver's (or operator's) share. */
+export interface FeeRule {
+  rate: number;
+  flat_cents: number;
+}
+
+export interface PlatformFee {
+  taxi: FeeRule;
+  parcel: FeeRule;
+  /** True while the amounts are placeholders that nobody agreed to yet: the portal shows a warning. */
+  placeholder: boolean;
+}
+
+/** The licensed company that operates in a market (holds the licences, owns or affiliates the taxis). */
+export interface Operator {
+  code: string;
+  legal_name: string;
+  display_name: string;
+  gst_hst_number: string | null;
+  qst_number: string | null;
+  /** Quebec enterprise number. */
+  neq: string | null;
+  /** CTQ registration (répartiteur) or licence number, printed on receipts when set. */
+  ctq_number: string | null;
+}
+
+/**
+ * Receipt settings. The supplier of the ride (whose GST/QST numbers are printed) is not set here:
+ * it follows who remits the tax (PAYMENTS_TAX_REMITTER / QC_TAX_REMITTER): the driver by default,
+ * TransPo with 'platform'. Making the operator (Pro Taxi) the supplier would also mean paying the
+ * operator instead of each driver: an open question, see docs/QUEBEC.md "Platform and operator".
+ */
+export interface MarketReceipt {
+  /** Print the operator ("Exploitant / Operator: Pro Taxi", with its CTQ number) on rider receipts. */
+  show_operator: boolean;
+}
+
+export interface MarketSettings {
+  /** market_settings row id (null for the built-in default). */
+  id: string | null;
+  /** Jurisdiction code the settings belong to, e.g. 'CA-QC'. */
+  market: string;
+  brand: MarketBrand;
+  operator: Operator | null;
+  platform_fee: PlatformFee;
+  receipt: MarketReceipt;
+}
+
+export const TRANSPO_BRAND: MarketBrand = {
+  name: 'TransPo',
+  tagline_fr: 'Taxi et livraison sur demande',
+  tagline_en: 'Taxis and deliveries on demand',
+  powered_by: false,
+  logo_url: null,
+  color: null,
+};
+
+/** Settings for places without a market row: TransPo, with the PLATFORM_FEE_RATE commission. */
+export function defaultMarket(feeRate = 0): MarketSettings {
+  return {
+    id: null,
+    market: 'default',
+    brand: TRANSPO_BRAND,
+    operator: null,
+    platform_fee: { taxi: { rate: feeRate, flat_cents: 0 }, parcel: { rate: feeRate, flat_cents: 0 }, placeholder: false },
+    receipt: { show_operator: false },
+  };
+}
+
+export function feeRuleFor(m: MarketSettings, serviceType: ServiceType): FeeRule {
+  return m.platform_fee[serviceType];
+}
+
+/** The fee on a pre-tax fare, as quote() computes it (rate + flat, at most the fare + surcharges). */
+export function platformFeeCents(rule: FeeRule, farePreTaxCents: number, surchargesCents = 0): number {
+  return Math.max(0, Math.min(roundCents(farePreTaxCents * rule.rate) + rule.flat_cents, farePreTaxCents + surchargesCents));
+}
+
+/** "Propulsé par TransPo" / "Powered by TransPo", or null when the brand is TransPo itself. */
+export function poweredByLine(b: MarketBrand, lang: 'fr' | 'en'): string | null {
+  if (!b.powered_by || b.name === TRANSPO_BRAND.name) return null;
+  return lang === 'fr' ? 'Propulsé par TransPo' : 'Powered by TransPo';
+}
+
+/** Checks a fee rule read from the database or an admin form. */
+export function validFeeRule(r: unknown): r is FeeRule {
+  const x = r as FeeRule;
+  return !!x && Number.isFinite(x.rate) && x.rate >= 0 && x.rate < 1 && Number.isInteger(x.flat_cents) && x.flat_cents >= 0 && x.flat_cents <= 10_000;
+}

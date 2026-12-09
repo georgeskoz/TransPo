@@ -48,7 +48,7 @@ in the admin portal, the driver's share above the hold waits, and nothing is ret
 ### The driver's share
 
 ```
-driver share = fare + surcharges − platform commission      (PLATFORM_FEE_RATE × pre-tax fare)
+driver share = fare + surcharges − TransPo platform fee      (market's rate × pre-tax fare + flat amount)
              + sales tax on the fare                         (only when the remitter is `driver`)
              + tip
 ```
@@ -93,7 +93,11 @@ us the account can receive transfers (the `account.updated` webhook), or when th
    Put the signing secret (`whsec_…`) in `STRIPE_WEBHOOK_SECRET`.
    For local testing: `stripe listen --forward-to localhost:3000/v1/payments/webhook` prints a secret to use.
 5. **Your own tax numbers** for receipts: `PLATFORM_LEGAL_NAME`, `PLATFORM_GST_HST_NUMBER`, `PLATFORM_QST_NUMBER`.
-6. **Commission**: `PLATFORM_FEE_RATE` (for example `0.20` for 20% of the pre-tax fare). The default is 0.
+6. **Platform fee**: set per market in the admin portal (**Frais plateforme**): a percentage of the pre-tax
+   fare and/or a flat amount, separately for taxis and deliveries. Quebec starts with *placeholder*
+   values (10 % taxi, 20 % delivery) until you agree them with Pro Taxi. `PLATFORM_FEE_RATE` (for example
+   `0.20`) applies where no market is set up (default 0). Each trip keeps the fee it was booked under;
+   `trips.platform_fee_cents` holds the fee on the price actually charged.
 7. **For Apple Pay / Google Pay later (optional)**: an Apple merchant id (`merchant.ca.transpo` is
    set in `apps/rider-app/app.json`) and Google Pay enabled in the Stripe Dashboard. Both need a
    development or store build. Expo Go can save and charge cards, but not wallets.
@@ -116,7 +120,7 @@ stand-in. The rider app then shows "Ajouter une carte de test" instead of Stripe
 | `STRIPE_ALLOW_LIVE` | `1` to accept `sk_live_` keys. |
 | `PAYMENTS_TAX_REMITTER` | `driver` (default), `platform` or `agent`, see above. Ontario and the rest of Canada. |
 | `QC_TAX_REMITTER` | Same, for rides that start in Quebec. Default `driver` (see [QUEBEC.md](QUEBEC.md)). |
-| `PLATFORM_FEE_RATE` | Commission as a fraction of the pre-tax fare. |
+| `PLATFORM_FEE_RATE` | Platform fee as a fraction of the pre-tax fare, for places without market settings (portal **Frais plateforme**). |
 | `PLATFORM_LEGAL_NAME`, `PLATFORM_GST_HST_NUMBER`, `PLATFORM_QST_NUMBER` | Printed on receipts. |
 | `DRIVER_PAYOUT_RETURN_URL`, `DRIVER_PAYOUT_REFRESH_URL` | Where Stripe sends drivers after onboarding. Default `transpodriver://payouts`. Use an `https://` page if Stripe refuses the app scheme. |
 

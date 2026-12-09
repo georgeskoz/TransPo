@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import type { TariffProfile, TaxRules } from '@transpo/pricing';
+import { defaultMarket, validFeeRule, type MarketSettings, type TariffProfile, type TaxRules } from '@transpo/pricing';
 import type { OnboardingSchema } from '@transpo/onboarding';
 
 export interface JurisdictionLevel { id: string; code: string; level: string; timezone: string; depth: number }
@@ -37,6 +37,46 @@ export class Repo {
       rules: chain.map((c) => rows.find((r) => r.jurisdiction_id === c.id)?.rules ?? null),
       ids: rows.map((r) => r.id),
     };
+  }
+
+  /**
+   * Brand, operator and platform fee for a place: the most specific jurisdiction with market settings
+   * in force at `at` (latest version), else TransPo with `defaultFeeRate`.
+   */
+  async marketForChain(chain: JurisdictionLevel[], at: Date, defaultFeeRate = 0): Promise<MarketSettings> {
+    if (!chain.length) return defaultMarket(defaultFeeRate);
+    const { rows } = await this.db.query(
+      `SELECT DISTINCT ON (m.jurisdiction_id) m.id, m.jurisdiction_id, j.code AS market, m.brand, m.platform_fee, m.receipt, row_to_json(o) AS operator
+         FROM market_settings m JOIN jurisdictions j ON j.id = m.jurisdiction_id
+         LEFT JOIN operators o ON o.code = m.operator_code
+        WHERE m.jurisdiction_id = ANY($1) AND m.effective_from <= $2
+        ORDER BY m.jurisdiction_id, m.version DESC`,
+      [chain.map((c) => c.id), at],
+    );
+    for (const c of chain) {
+      const r = rows.find((x) => x.jurisdiction_id === c.id);
+      if (r) return toMarket(r, defaultFeeRate);
+    }
+    return defaultMarket(defaultFeeRate);
+  }
+
+  /** The chain for a jurisdiction code (itself, then its parents), e.g. CA-QC-GATINEAU > CA-QC > CA. */
+  async chainForCode(code: string): Promise<JurisdictionLevel[]> {
+    const { rows } = await this.db.query(
+      `WITH RECURSIVE up AS (
+         SELECT id, parent_id, code, level, timezone, 0 AS depth FROM jurisdictions WHERE code = $1
+         UNION ALL SELECT j.id, j.parent_id, j.code, j.level, j.timezone, up.depth + 1 FROM jurisdictions j JOIN up ON j.id = up.parent_id)
+       SELECT id, code, level, timezone, depth FROM up ORDER BY depth`, [code]);
+    return rows;
+  }
+
+  /** The market settings a trip was booked under (by id), or null. */
+  async marketById(id: string): Promise<MarketSettings | null> {
+    const { rows } = await this.db.query(
+      `SELECT m.id, m.jurisdiction_id, j.code AS market, m.brand, m.platform_fee, m.receipt, row_to_json(o) AS operator
+         FROM market_settings m JOIN jurisdictions j ON j.id = m.jurisdiction_id
+         LEFT JOIN operators o ON o.code = m.operator_code WHERE m.id = $1`, [id]);
+    return rows[0] ? toMarket(rows[0], 0) : null;
   }
 
   async publishedOnboardingSchema(chain: JurisdictionLevel[], driverClass: string): Promise<OnboardingSchema | null> {
@@ -86,5 +126,27 @@ function toTariff(r: Record<string, any>): TariffProfile {
     max_surge_multiplier: Number(r.max_surge_multiplier),
     surcharges: r.surcharges,
     taxes_included: r.taxes_included,
+  };
+}
+
+/** A market_settings row as MarketSettings. A malformed fee rule falls back to the default rate (and is logged by ops checks). */
+function toMarket(r: Record<string, any>, defaultFeeRate: number): MarketSettings {
+  const d = defaultMarket(defaultFeeRate);
+  const fee = r.platform_fee ?? {};
+  const o = r.operator;
+  return {
+    id: r.id,
+    market: r.market,
+    brand: { ...d.brand, powered_by: true, ...r.brand },
+    operator: o ? {
+      code: o.code, legal_name: o.legal_name, display_name: o.display_name, gst_hst_number: o.gst_hst_number ?? null,
+      qst_number: o.qst_number ?? null, neq: o.neq ?? null, ctq_number: o.ctq_number ?? null,
+    } : null,
+    platform_fee: {
+      taxi: validFeeRule(fee.taxi) ? fee.taxi : d.platform_fee.taxi,
+      parcel: validFeeRule(fee.parcel) ? fee.parcel : d.platform_fee.parcel,
+      placeholder: !!fee.placeholder,
+    },
+    receipt: { ...d.receipt, ...r.receipt },
   };
 }

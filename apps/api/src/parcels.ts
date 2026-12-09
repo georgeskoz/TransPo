@@ -78,12 +78,16 @@ export function textSenderFromEnv(env = process.env, log: (msg: string) => void 
   return twilioTextSender(env) ?? { async send(m) { log(`[sms] ${m.to}: ${m.body}`); } };
 }
 
-/** Bilingual, since we don't know the recipient's language. */
-export function recipientText(p: { sender: string | null; url: string; pin?: string }) {
-  const who = firstName(p.sender) || 'TransPo'; // first name only: the text may be forwarded
+/**
+ * Bilingual, since we don't know the recipient's language. Starts with the market's brand
+ * (e.g. "Pro Taxi : ..." in Quebec, "TransPo: ..." elsewhere).
+ */
+export function recipientText(p: { sender: string | null; url: string; pin?: string; brand?: string }) {
+  const brand = p.brand || 'TransPo';
+  const who = firstName(p.sender) || brand; // first name only: the text may be forwarded
   const pinFr = p.pin ? ` Code de remise : ${p.pin}.` : '';
   const pinEn = p.pin ? ` Delivery code: ${p.pin}.` : '';
-  return `${who} vous envoie un colis.${pinFr} Suivi : ${p.url}\n${who} is sending you a parcel.${pinEn} Track: ${p.url}`;
+  return `${brand} : ${who} vous envoie un colis.${pinFr} Suivi : ${p.url}\n${brand}: ${who} is sending you a parcel.${pinEn} Track: ${p.url}`;
 }
 
 /** E.164 for North American numbers typed loosely ("819 555-0100"). Others are passed as typed. */

@@ -112,8 +112,11 @@ export function quote(tariff: TariffProfile, taxRules: TaxRules, input: QuoteInp
   const tipBase = tipBasis === 'fare_pre_tax' ? farePreTax : tipBasis === 'meter_display' ? meterCents : totalBeforeTip;
   const tip = roundCents(tipBase * tipRate);
 
-  // 6. Driver side: platform commission comes out of the fare, never added to the rider total
-  const platformFee = roundCents(farePreTax * (input.platform_fee_rate ?? 0));
+  // 6. Driver side: the platform fee (rate + flat) comes out of the fare, never added to the rider total.
+  // It can't exceed what the driver earns before tip (fare + surcharges).
+  const feeRate = input.platform_fee_rate ?? 0;
+  const feeFlat = input.platform_fee_flat_cents ?? 0;
+  const platformFee = Math.max(0, Math.min(roundCents(farePreTax * feeRate) + feeFlat, farePreTax + surchargeTotal));
 
   return {
     currency: 'CAD',
@@ -131,6 +134,8 @@ export function quote(tariff: TariffProfile, taxRules: TaxRules, input: QuoteInp
     surge_multiplier: surge,
     driver_payout: {
       platform_fee_cents: platformFee,
+      platform_fee_rate: feeRate,
+      platform_fee_flat_cents: feeFlat,
       net_to_driver_cents: farePreTax + surchargeTotal + tip - platformFee,
     },
   };

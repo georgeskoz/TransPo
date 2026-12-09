@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import pg from 'pg';
 import { z } from 'zod';
-import { blendTariff, mergeTaxRules, meterByPeriod, meterEstimateRange, meterHoldCents, partsByTime, periodKeyAt, quote, selectTariff, tariffAt, type TariffProfile } from '@transpo/pricing';
+import { blendTariff, feeRuleFor, mergeTaxRules, poweredByLine, type MarketSettings, meterByPeriod, meterEstimateRange, meterHoldCents, partsByTime, periodKeyAt, quote, selectTariff, tariffAt, type TariffProfile } from '@transpo/pricing';
 import { availableCouriers, type LatLng } from '@transpo/dispatch';
 import { demandSurge, parcelTier, MAX_PARCEL_KG, type DemandSnapshot } from '@transpo/pricing';
 import { registerParcels, textSenderFromEnv, type TextSender } from './parcels';
@@ -28,6 +28,7 @@ import type { EtaProvider } from '@transpo/dispatch';
 import { QcBilling, qcBillingConfigFromEnv, type QcBillingConfig } from './quebec/billing';
 import { QuebecReports } from './quebec/reports';
 import { registerQuebec } from './quebec/routes';
+import { registerMarkets } from './markets';
 
 export { roughRoute, type RouteProvider } from './routing';
 
@@ -74,7 +75,10 @@ export interface BuildOptions {
   store?: ObjectStore; logger?: boolean; auth?: AuthOptions; live?: LiveOptions; push?: PushSender | null;
   /** null = payments off. Default: from the environment (PAYMENTS_PROVIDER, STRIPE_*). */
   payments?: Omit<PaymentsConfig, 'log'> | null;
-  /** Platform commission as a fraction of the pre-tax fare. Default: PLATFORM_FEE_RATE. */
+  /**
+   * Forces one platform fee rate (fraction of the pre-tax fare, no flat amount) in every market (tests).
+   * Default: each market's own fee (market_settings), and PLATFORM_FEE_RATE where a place has none.
+   */
   platformFeeRate?: number;
   /** Revenu Québec mandatory billing. Default: from the environment (QC_BILLING_PROVIDER...). */
   quebec?: QcBillingConfig;
@@ -100,7 +104,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   const routes = opts.routes ?? routing!.routes;
   const eta = opts.eta ?? routing?.eta;
   const store = opts.store ?? storeFromEnv();
-  const feeRate = opts.platformFeeRate ?? platformFeeRate();
+  const defaultFeeRate = opts.platformFeeRate ?? platformFeeRate();
 
   // CORS for the web builds of the apps and the admin portal. CORS_ORIGIN: comma-separated
   // origins (e.g. https://admin.transpo.ca). Required in production; '*' only in development.
@@ -176,6 +180,9 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
       return { error: { status: 422, body: { error: 'service_not_available', detail: (e as Error).message } } } as const;
     }
     const tier = body.service_type === 'parcel' && body.parcel ? parcelTier(body.parcel) : null;
+    // Brand, operator and TransPo's fee for this place (Pro Taxi in Quebec, TransPo elsewhere).
+    const market = await repo.marketForChain(chain, at, defaultFeeRate);
+    const fee = opts.platformFeeRate !== undefined ? { rate: opts.platformFeeRate, flat_cents: 0 } : feeRuleFor(market, body.service_type);
     // Deliveries are priced on demand near the pickup; taxis never are.
     const [r, surge] = await Promise.all([
       routes.route(body.pickup, body.dropoff),
@@ -190,9 +197,10 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
       conditions: [...body.conditions.filter((c) => !c.startsWith('parcel_')), ...(tier?.conditions ?? [])],
       tip_rate: body.tip_rate,
       surge_multiplier: surge,
-      platform_fee_rate: feeRate,
+      platform_fee_rate: fee.rate,
+      platform_fee_flat_cents: fee.flat_cents,
     });
-    return { chain, tariff, tax, route: r, q, tier } as const;
+    return { chain, tariff, tax, route: r, q, tier, market } as const;
   }
 
   // ---------------------------------------------------------------- payments
@@ -242,7 +250,11 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
       : (await repo.tariffById(t.tariff_id))!;
     const metered = quote(tariff, tax, {
       service_type: trip.service_type, operator_type: t.operator_type, distance_m: meter.distance_m, wait_seconds: meter.wait_seconds,
-      conditions: t.conditions, platform_fee_rate: trip.quote.fare_cents ? trip.quote.driver_payout.platform_fee_cents / trip.quote.fare_cents : 0,
+      conditions: t.conditions,
+      // The fee rule the trip was booked with (older trips only stored the amount: derive the rate).
+      platform_fee_rate: trip.quote.driver_payout.platform_fee_rate
+        ?? (trip.quote.fare_cents ? trip.quote.driver_payout.platform_fee_cents / trip.quote.fare_cents : 0),
+      platform_fee_flat_cents: trip.quote.driver_payout.platform_fee_flat_cents ?? 0,
     });
     return { rules: tax, metered };
   }
@@ -254,6 +266,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     afterReceipt: async (id) => { await qcBilling.recordInvoice(id); },
     afterRefund: async (id, refundId) => { await qcBilling.recordCreditNote(id, refundId); },
     receiptExtras: (id) => qcBilling.receiptExtras(id),
+    marketFor: (id) => repo.marketById(id),
   }, tripPricing) : null;
   // MEV-WEB unreachable: transactions wait and are retried (Revenu Québec allows 48 hours).
   ops.beats.expect('quebec_billing_retry', 5 * 60_000);
@@ -266,12 +279,24 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   qcTimer.unref();
   app.addHook('onClose', async () => clearInterval(qcTimer));
 
+  /**
+   * What the rider app shows at the top: the market's brand (Pro Taxi in Quebec, with "Powered by
+   * TransPo") or TransPo. Public: the app needs it before sign-in. ?lat=&lng= or ?market=CA-QC.
+   */
+  app.get('/v1/brand', async (req) => {
+    const q = z.object({ lat: z.coerce.number().min(-90).max(90).optional(), lng: z.coerce.number().min(-180).max(180).optional(), market: z.string().max(40).optional() }).parse(req.query);
+    const chain = q.lat !== undefined && q.lng !== undefined ? await repo.jurisdictionChain(q.lat, q.lng)
+      : q.market ? await repo.chainForCode(q.market) : [];
+    return publicBrand(await repo.marketForChain(chain, new Date(), defaultFeeRate));
+  });
+
   app.post('/v1/quotes', async (req, reply) => {
     const body = QuoteBody.parse(req.body);
     const p = await price(body);
     if ('error' in p && p.error) return reply.status(p.error.status).send(p.error.body);
     return {
       jurisdiction: p.chain.map((c) => c.code), route: p.route, estimate: p.q, tax_profile_ids: p.tax.ids,
+      brand: publicBrand(p.market),
       // Taxis pay the meter: the estimate is shown as a range, and the card hold leaves room above it.
       pricing: body.service_type === 'taxi'
         ? { basis: 'meter', range: meterEstimateRange(p.q), hold_cents: meterHoldCents(p.q) }
@@ -319,6 +344,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     },
   });
   registerQuebec(app, { db: opts.db, billing: qcBilling, reports: new QuebecReports(opts.db, quebecReportOptions(process.env)) });
+  registerMarkets(app, { db: opts.db, defaultFeeRate });
   registerPayments(app, { db: opts.db, payments, onAuthorized: (id) => live.dispatcher.start(id) });
   registerParcels(app, { db: opts.db, store, hub: live.hub, dispatcher: live.dispatcher });
 
@@ -494,4 +520,15 @@ export function createPool(url = process.env.DATABASE_URL) {
 /** TAXI_CLOSED_AREAS=CA-ON-OTTAWA,... : jurisdictions where taxi pickups are switched off. */
 export function taxiClosedAreasFromEnv(env: NodeJS.ProcessEnv = process.env): string[] {
   return (env.TAXI_CLOSED_AREAS ?? '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+}
+
+/** The brand fields riders may see (no fee, no tax numbers). */
+export function publicBrand(m: MarketSettings) {
+  return {
+    market: m.market,
+    ...m.brand,
+    powered_by_fr: poweredByLine(m.brand, 'fr'),
+    powered_by_en: poweredByLine(m.brand, 'en'),
+    operator_name: m.operator?.display_name ?? null,
+  };
 }

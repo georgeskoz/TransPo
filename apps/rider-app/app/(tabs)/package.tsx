@@ -12,7 +12,7 @@ const PHONE = /^\+?1?[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{4}$/;
 const MAX_KG = 50;
 
 export default function PackageScreen() {
-  const { s, api, addTrip, locale, live } = useApp();
+  const { s, api, addTrip, locale, live , brandAt } = useApp();
   const [from, setFrom] = useState<Place>();
   const [to, setTo] = useState<Place>();
   const [size, setSize] = useState<ParcelSize>('small');
@@ -31,6 +31,8 @@ export default function PackageScreen() {
 
   const weightKg = Number(weight.replace(',', '.'));
   // Price depends on route, size, weight and express; a change needs a new quote.
+  // The brand follows the pickup's market (Pro Taxi in Gatineau, TransPo in Ottawa).
+  useEffect(() => { if (from) brandAt(from); }, [from, brandAt]);
   useEffect(() => { setQuote(undefined); setBooked(undefined); }, [from, to, size, weightKg, express]);
 
   const weightOk = weightKg > 0 && weightKg <= MAX_KG;

@@ -1,8 +1,9 @@
 import { useState } from 'react';
-import { Image, Linking, Text } from 'react-native';
+import { Image, Linking, Text, View } from 'react-native';
 import { Banner, Button, Divider, Row, colors } from '@transpo/ui';
 import { km, money, type Receipt } from '@transpo/client';
 import { useApp } from './app-context';
+import { BrandLogo } from './brand';
 
 const TIPS = [200, 500, 1000];
 
@@ -39,6 +40,17 @@ export function TripReceipt({ tripId }: { tripId: string }) {
   return (
     <>
       <Divider />
+      {r.brand ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+          <BrandLogo brand={r.brand} size={28} />
+          <View>
+            <Text style={{ fontWeight: '800', fontSize: 16 }}>{r.brand.name}</Text>
+            {(fr || locale !== 'en' ? r.brand.powered_by_fr : r.brand.powered_by_en) ? (
+              <Text style={{ color: colors.muted, fontSize: 12 }}>{fr || locale !== 'en' ? r.brand.powered_by_fr : r.brand.powered_by_en}</Text>
+            ) : null}
+          </View>
+        </View>
+      ) : null}
       <Text style={{ fontWeight: '700' }}>{s.receiptNumber} {r.receipt_number}</Text>
       {qi ? <Text style={{ color: colors.muted, fontSize: 13 }}>{qi.pricing_type_label} · {qi.tax_mention}</Text> : null}
       {r.lines.map((l) => <Row key={l.code} label={label(l)} value={money(l.amount_cents, locale)} />)}
@@ -51,6 +63,8 @@ export function TripReceipt({ tripId }: { tripId: string }) {
       {r.refunds.map((x, i) => <Row key={i} label={`${s.refunded} · ${x.reason}`} value={`−${money(x.amount_cents, locale)}`} />)}
       {r.refunds.length || r.tip_after_trip_cents ? <Row label={s.netPaid} value={money(r.net_paid_cents, locale)} strong /> : null}
       {r.supplier.gst_hst_number ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.supplier}: {r.supplier.name ?? '—'} · {s.taxNumbers} {r.supplier.gst_hst_number}{r.supplier.qst_number ? ` · TVQ/QST ${r.supplier.qst_number}` : ''}</Text> : null}
+      {r.operator ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.operator}: {r.operator.name}{r.operator.ctq_number ? ` · ${s.ctqNumber} ${r.operator.ctq_number}` : ''}</Text> : null}
+      <Text style={{ color: colors.muted, fontSize: 13 }}>{s.paymentCollectedBy}: {r.platform.name}</Text>
       {qi && qt ? (
         <>
           <Text style={{ color: colors.muted, fontSize: 13 }}>{qi.payment_mention} · {qi.document_label}</Text>

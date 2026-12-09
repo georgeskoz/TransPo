@@ -9,7 +9,7 @@ import { TripPlanner } from '@/src/trip-planner';
 import { QuoteSummary, TipPicker } from '@/src/components';
 
 export default function RideScreen() {
-  const { s, api, addTrip, locale } = useApp();
+  const { s, api, addTrip, locale , brandAt } = useApp();
   const [from, setFrom] = useState<Place>();
   const [to, setTo] = useState<Place>();
   const [tip, setTip] = useState(0.15);
@@ -20,6 +20,8 @@ export default function RideScreen() {
   const [tripId, setTripId] = useState<string>();
   const [error, setError] = useState<string>();
 
+  // The brand follows the pickup's market (Pro Taxi in Gatineau, TransPo in Ottawa).
+  useEffect(() => { if (from) brandAt(from); }, [from, brandAt]);
   useEffect(() => setAirport(!!from?.label.includes('YOW')), [from]);
   useEffect(() => { setQuote(undefined); setDone(undefined); }, [from, to, tip, airport]);
 

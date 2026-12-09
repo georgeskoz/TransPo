@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { driverShare, fareTaxes, finalCharge, isQuebec, meterHoldCents, reversalFor, type Quote, type TaxRemitter, type TaxRules } from '@transpo/pricing';
+import { driverShare, fareTaxes, finalCharge, isQuebec, meterHoldCents, reversalFor, type MarketSettings, type Quote, type TaxRemitter, type TaxRules } from '@transpo/pricing';
 import { GatewayError, type GatewayEvent, type IntentResult, type PaymentGateway, type PayoutAccountStatus } from './gateway';
 import { buildReceipt } from './receipts';
 
@@ -40,6 +40,8 @@ export interface PaymentsConfig {
   /** Called once a receipt exists / a refund went through (Quebec mandatory billing hooks in). */
   afterReceipt?: (tripId: string) => Promise<void>;
   afterRefund?: (tripId: string, refundId: string) => Promise<void>;
+  /** Market settings a trip was booked under (brand and operator on the receipt). */
+  marketFor?: (marketSettingId: string) => Promise<MarketSettings | null>;
   /** Extra fields shown with a receipt when it is read (Revenu Québec transaction details). */
   receiptExtras?: (tripId: string) => Promise<Record<string, unknown> | null>;
 }
@@ -172,7 +174,9 @@ export class PaymentsService {
       rules = p.rules;
       const f = finalCharge(trip.service_type, trip.quote, p.metered);
       // charged_cents = what the rider owes; the hold covers it, or the rest is a second charge.
-      await this.db.query(`UPDATE trips SET final_quote = $2, charged_cents = $3 WHERE id = $1`, [tripId, { ...f.quote, fare_basis: f.basis }, f.amount_cents]);
+      // platform_fee_cents = TransPo's fee on the price actually charged (the meter for taxis).
+      await this.db.query(`UPDATE trips SET final_quote = $2, charged_cents = $3, platform_fee_cents = $4 WHERE id = $1`,
+        [tripId, { ...f.quote, fare_basis: f.basis }, f.amount_cents, f.quote.driver_payout.platform_fee_cents]);
       const amount = Math.min(f.amount_cents, pay.authorized_cents);
       try {
         const intent = await this.gateway.capture(pay.stripe_payment_intent_id, amount, `capture:${pay.id}`);
@@ -406,12 +410,13 @@ export class PaymentsService {
     if (existing) return;
     const t = (await this.db.query(
       `SELECT t.id, t.service_type, t.operator_type, t.pickup_address, t.dropoff_address, t.requested_at, t.completed_at, t.distance_m,
-              t.quote, t.final_quote, t.charged_cents, t.meter, j.code AS jurisdiction_code,
+              t.quote, t.final_quote, t.charged_cents, t.meter, t.market_setting_id, j.code AS jurisdiction_code,
               du.full_name AS driver_name, d.gst_hst_number AS driver_gst_hst_number, d.qst_number AS driver_qst_number
          FROM trips t JOIN jurisdictions j ON j.id = t.jurisdiction_id
          LEFT JOIN drivers d ON d.id = t.driver_id LEFT JOIN users du ON du.id = d.user_id
         WHERE t.id = $1`, [tripId])).rows[0];
-    const payload = buildReceipt(t, { remitter: this.remitterForCode(t.jurisdiction_code), platform: this.cfg.platform });
+    const market = t.market_setting_id && this.cfg.marketFor ? await this.cfg.marketFor(t.market_setting_id) : null;
+    const payload = buildReceipt(t, { remitter: this.remitterForCode(t.jurisdiction_code), platform: this.cfg.platform, market });
     await this.db.query(`INSERT INTO receipts (trip_id, payload) VALUES ($1, $2) ON CONFLICT (trip_id) DO NOTHING`, [tripId, payload]);
     await this.hook('afterReceipt', () => this.cfg.afterReceipt?.(tripId));
   }
