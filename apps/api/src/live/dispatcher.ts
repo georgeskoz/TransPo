@@ -7,6 +7,9 @@ import { allPermitsVerified } from '@transpo/onboarding';
 import type { Repo } from '../repo';
 import { bundledSchema } from '../schemas';
 import { SIZE_UNITS, VEHICLE_CAPACITY, type DriverProfileState, type LiveHub } from './hub';
+
+/** Longest a dispatch can run (rounds x offers); the shared lease expires after it if an instance dies. */
+const DISPATCH_LEASE_MS = 15 * 60_000;
 import type { LiveTrip } from './protocol';
 
 export interface DispatcherOptions {
@@ -38,7 +41,7 @@ const TRIP_SQL = `
          p.pickup_instructions, p.proof_required, p.is_heavy, p.pod_method, p.delivered_at
     FROM trips t LEFT JOIN parcels p ON p.trip_id = t.id`;
 
-export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', hub?: LiveHub): LiveTrip {
+export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocation?: { lat: number; lng: number } | null): LiveTrip {
   const t: LiveTrip = {
     id: r.id, service_type: r.service_type, status: r.status, driver_id: r.driver_id,
     pickup: { lat: r.pickup_lat, lng: r.pickup_lng }, dropoff: { lat: r.dropoff_lat, lng: r.dropoff_lng },
@@ -55,7 +58,7 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', hub?: LiveH
     }
   }
   if (audience === 'driver') t.payout_cents = r.payout_cents ?? undefined;
-  if (audience === 'rider' && r.driver_id && hub) t.driver_location = hub.location(r.driver_id);
+  if (audience === 'rider' && r.driver_id && driverLocation !== undefined) t.driver_location = driverLocation;
   return t;
 }
 
@@ -67,6 +70,12 @@ export class Dispatcher {
 
   constructor(private db: pg.Pool, private repo: Repo, private hub: LiveHub, private opts: DispatcherOptions = {}) {
     this.cfg = { ...DEFAULT_CONFIG, ...opts.config };
+    hub.isDispatching = (id) => this.running.has(id);
+  }
+
+  /** A trip as its rider sees it, with the driver's live position. */
+  async riderTrip(r: TripRow): Promise<LiveTrip> {
+    return toLiveTrip(r, 'rider', r.driver_id ? await this.hub.location(r.driver_id) : undefined);
   }
 
   async trip(id: string): Promise<TripRow | null> {
@@ -125,17 +134,29 @@ export class Dispatcher {
   /** Re-read a driver after a mode change or a permit decision. */
   async refreshDriver(driverId: string) {
     const p = await this.loadProfile(driverId);
-    if (p) this.hub.setProfile(p);
+    if (p) await this.hub.setProfile(p);
     return p;
   }
 
-  /** Start dispatch in the background. Safe to call twice for one trip. */
+  /**
+   * Start dispatch in the background. Safe to call twice for one trip, on any instance: a shared
+   * key makes sure only one instance runs it.
+   */
   start(tripId: string) {
     if (this.running.has(tripId)) return;
     this.running.add(tripId);
-    const run = this.run(tripId)
+    const key = `${this.hub.prefix}dispatching:${tripId}`;
+    const run = (async () => {
+      if (!(await this.hub.kv.set(key, this.hub.instanceId, { nx: true, px: DISPATCH_LEASE_MS }))) return null;
+      try { return await this.run(tripId); } finally {
+        this.running.delete(tripId);
+        this.hub.broker.forget(tripId);
+        await this.hub.offerDone(tripId).catch(() => undefined);
+        await this.hub.kv.delIfEquals(key, this.hub.instanceId);
+      }
+    })()
       .catch((e) => console.error('dispatch failed', tripId, e))
-      .finally(() => { this.running.delete(tripId); this.hub.broker.forget(tripId); this.hub.offerDone(tripId); });
+      .finally(() => { this.running.delete(tripId); });
     this.idle.push(run);
   }
 
@@ -160,10 +181,10 @@ export class Dispatcher {
     }
     // Parcels: couriers cross the border freely, so no permit filter beyond can_deliver_parcel.
 
-    this.hub.offerTrips.set(tripId, toLiveTrip(row, 'driver'));
+    await this.hub.setOfferTrip(toLiveTrip(row, 'driver'));
     const tried = new Set<string>();
     const store = scopedStore(this.hub.store, tried);
-    const deps = { store, eta: this.hub.eta, channel: this.hub.broker };
+    const deps = { store, eta: this.hub.eta, channel: this.hub.channel };
     const rounds = this.opts.rounds ?? 3;
 
     for (let round = 0; round < rounds; round++) {
@@ -185,16 +206,16 @@ export class Dispatcher {
           `UPDATE trips SET driver_id = $2, status = 'matched' WHERE id = $1 AND status = 'requested' RETURNING id`, [tripId, outcome.driver_id]);
         if (!rows.length) {
           // Rider cancelled while the driver was accepting: free the driver.
-          await this.hub.store.setActiveTrip(outcome.driver_id, this.hub.activeTrips(outcome.driver_id).length ? 'parcel' : 'none');
-          this.hub.toDriver(outcome.driver_id, { type: 'offer_withdrawn', trip_id: tripId, reason: 'trip_cancelled' });
+          await this.hub.store.setActiveTrip(outcome.driver_id, (await this.hub.activeTrips(outcome.driver_id)).length ? 'parcel' : 'none');
+          await this.hub.toDriver(outcome.driver_id, { type: 'offer_withdrawn', trip_id: tripId, reason: 'trip_cancelled' });
           return null;
         }
         const matched = (await this.trip(tripId))!;
-        this.hub.attachTrip(outcome.driver_id, {
+        await this.hub.attachTrip(outcome.driver_id, {
           id: tripId, customer_id: row.customer_id, service_type: row.service_type, status: 'matched', pickup,
           dropoff: { lat: row.dropoff_lat, lng: row.dropoff_lng }, parcel_size: row.parcel_size,
         });
-        this.publish(matched);
+        await this.publish(matched);
         return outcome;
       }
       if (outcome.status === 'unfulfilled_retry') outcome.offered.forEach((id) => tried.add(id));
@@ -205,19 +226,20 @@ export class Dispatcher {
   private async finishUnfulfilled(row: TripRow) {
     const { rows } = await this.db.query(`UPDATE trips SET status = 'unfulfilled' WHERE id = $1 AND status = 'requested' RETURNING id`, [row.id]);
     if (rows.length) {
-      this.publish({ ...row, status: 'unfulfilled' });
+      await this.publish({ ...row, status: 'unfulfilled' });
       this.opts.onUnfulfilled?.(row.id);
     }
     return { status: 'no_drivers_nearby' } as const;
   }
 
   /** Push the current trip to its rider and driver. */
-  publish(row: TripRow) {
-    this.hub.toRider(row.customer_id, { type: 'trip', trip: toLiveTrip(row, 'rider', this.hub) });
-    if (row.driver_id) this.hub.toDriver(row.driver_id, { type: 'trip', trip: toLiveTrip(row, 'driver') });
+  async publish(row: TripRow) {
     // Push for the moments that matter when the app is closed (matched, arrived, delivered...).
-    const etaSec = row.status === 'matched' && row.driver_id ? this.hub.etaTo(row.driver_id, { lat: row.pickup_lat, lng: row.pickup_lng }) : null;
+    // Queued before the socket messages, so it is on its way by the time the apps hear about it.
+    const etaSec = row.status === 'matched' && row.driver_id ? await this.hub.etaTo(row.driver_id, { lat: row.pickup_lat, lng: row.pickup_lng }) : null;
     this.hub.notifier?.tripStatus(row, { etaSec });
+    await this.hub.toRider(row.customer_id, { type: 'trip', trip: await this.riderTrip(row) });
+    if (row.driver_id) await this.hub.toDriver(row.driver_id, { type: 'trip', trip: toLiveTrip(row, 'driver') });
   }
 }
 

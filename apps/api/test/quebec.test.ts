@@ -186,7 +186,7 @@ describe.skipIf(!url)('Quebec compliance (PostGIS + fake Stripe + fake MEV-WEB)'
     open.splice(0).forEach((ws) => ws.close());
     await new Promise((r) => setTimeout(r, 50));
     await app.live.dispatcher.settle();
-    app.live.hub.store.remove(DRIVER);
+    await app.live.hub.store.remove(DRIVER);
     mev.down = false;
   });
 

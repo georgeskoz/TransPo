@@ -221,7 +221,7 @@ export function registerParcels(app: FastifyInstance, deps: { db: pg.Pool; store
 
     const dropoff = { lat: r.dropoff_lat, lng: r.dropoff_lng };
     const enRoute = r.status === 'picked_up' && r.driver_id;
-    const courier = enRoute ? hub.location(r.driver_id) : null;
+    const courier = enRoute ? await hub.location(r.driver_id) : null;
     return {
       status: trackingStatus(r.status),
       trip_status: r.status,
@@ -231,7 +231,7 @@ export function registerParcels(app: FastifyInstance, deps: { db: pg.Pool; store
       dropoff_address: r.dropoff_address,
       dropoff,
       courier_location: courier,
-      eta_sec: enRoute ? hub.etaTo(r.driver_id, dropoff) : null,
+      eta_sec: enRoute ? await hub.etaTo(r.driver_id, dropoff) : null,
       proof_method: r.delivered_at ? r.pod_method : null,
       needs_pin: r.proof_required !== 'photo' && !r.delivered_at && !ended,
       timeline: {

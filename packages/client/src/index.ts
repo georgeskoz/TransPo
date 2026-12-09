@@ -251,6 +251,55 @@ export interface AdminTripPayments {
   refunds: { id: string; amount_cents: number; reversal_cents: number; reason: string; status: string; created_at: string }[];
 }
 
+/** One row of the staff trip search. */
+export interface AdminTripRow {
+  id: string;
+  service_type: 'taxi' | 'parcel';
+  operator_type: 'taxi' | 'ptc';
+  status: TripStatusName;
+  requested_at: string; started_at: string | null; completed_at: string | null; cancelled_at: string | null; scheduled_for: string | null;
+  pickup_address: string | null; dropoff_address: string | null;
+  estimate_cents: number; charged_cents: number | null;
+  rider_id: string; rider_name: string | null; rider_phone: string | null;
+  driver_id: string | null; driver_name: string | null; driver_phone: string | null;
+  /** A card dispute (chargeback) is open on one of the trip's payments. */
+  disputed: boolean;
+  refunded_cents: number;
+  payment_status: string | null;
+}
+export type TripStatusName = 'requested' | 'matched' | 'arrived' | 'in_progress' | 'picked_up' | 'completed' | 'cancelled' | 'unfulfilled';
+
+export interface AdminTripDetail extends AdminTripRow {
+  pickup: { lat: number; lng: number }; dropoff: { lat: number; lng: number };
+  vehicle: { plate: string; make: string; model: string } | null;
+  parcel: { tier: string; recipient_name: string | null; pod_method: string | null; picked_up_at: string | null; delivered_at: string | null } | null;
+  meter: { distance_m: number; wait_seconds: number; source: string; device: { distance_m: number; wait_seconds: number } | null; trail: { distance_m: number; wait_seconds: number } | null } | null;
+  distance_m: number; wait_seconds: number;
+  receipt_number: number | null;
+  trail: { points: number; first_at: string | null; last_at: string | null };
+}
+
+export interface AdminTripSearch {
+  /** Trip id or its first 8 characters, phone, email, or a name or address. */
+  q?: string;
+  status?: TripStatusName | 'active';
+  service_type?: 'taxi' | 'parcel';
+  disputed?: boolean; refunded?: boolean;
+  rider_id?: string; driver_id?: string;
+  /** Local dates, YYYY-MM-DD. */
+  from?: string; to?: string;
+  before?: string; limit?: number;
+}
+
+/** A person found by the staff lookup (rider, and possibly also a driver or staff member). */
+export interface AdminPerson {
+  id: string; full_name: string | null; phone: string | null; email: string | null; locale: string;
+  created_at: string; disabled_at: string | null; deleted_at: string | null;
+  driver_id: string | null; staff_role: 'admin' | 'reviewer' | null;
+  /** As a rider. */
+  trips: number; last_trip_at: string | null; charged_cents: number; cancelled: number;
+}
+
 export interface PayoutStatus {
   account: { details_submitted: boolean; payouts_enabled: boolean; transfers_active: boolean; requirements_due: string[] } | null;
   /** Earnings are being sent to the driver's bank. */
@@ -812,6 +861,18 @@ export function createClient(opts: ClientOptions = {}) {
       /** Short-lived link to view a permit's document. */
       permitDocument: (id: string) =>
         call<{ url: string; expires_at: string; content_type: string | null }>(`/v1/admin/permits/${id}/document`),
+      /** Support: find trips (newest first). Pass next_before back as `before` for the next page. */
+      trips: (f: AdminTripSearch = {}) => {
+        const qs = Object.entries(f).filter(([, v]) => v !== undefined && v !== '' && v !== false)
+          .map(([k, v]) => `${k}=${encodeURIComponent(v === true ? '1' : String(v))}`).join('&');
+        return call<{ trips: AdminTripRow[]; next_before: string | null }>(`/v1/admin/trips${qs ? `?${qs}` : ''}`);
+      },
+      /** Support: one trip with rider, driver, car, meter check and trail summary. */
+      trip: (id: string) => call<AdminTripDetail>(`/v1/admin/trips/${id}`),
+      /** Support: people by phone (as typed), email, name or id. */
+      people: (q: string) => call<AdminPerson[]>(`/v1/admin/riders?q=${encodeURIComponent(q)}`),
+      /** Trips with an open card dispute (chargeback). */
+      disputes: () => call<AdminTripRow[]>('/v1/admin/disputes'),
       /** Payments, driver transfers and refunds of one trip. */
       tripPayments: (tripId: string) => call<AdminTripPayments>(`/v1/admin/trips/${tripId}/payments`),
       /** Refund to the rider's card. Omit amount for everything left; reverse_driver takes the same share back from the driver. */

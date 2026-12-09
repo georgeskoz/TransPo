@@ -21,14 +21,14 @@ Written 2026-12-09. Prices, forms and lead times change: check each provider's p
 ```
  Rider app ─┐                        ┌─ Managed PostgreSQL 16 + PostGIS (Toronto, daily backups)
  Driver app ┼─ https://api.<domain> ─┤
-            │      (Caddy → API)     ├─ S3 bucket, private (AWS ca-central-1, Montréal): driver documents
+            │  (Caddy → API + Redis) ├─ S3 bucket, private (AWS ca-central-1, Montréal): driver documents
  Staff ─────┴─ https://admin.<domain>│
                  (Caddy → portal)    └─ Twilio (SMS) · SendGrid (email) · Stripe · Google Routes · Expo push
 ```
 
-- **One Linux server** (for example a DigitalOcean droplet in Toronto, 2 vCPU / 4 GB) runs three
-  containers from `deploy/docker-compose.prod.yml`: the API, the admin portal, and Caddy, which
-  gets HTTPS certificates by itself.
+- **One Linux server** (for example a DigitalOcean droplet in Toronto, 2 vCPU / 4 GB) runs four
+  containers from `deploy/docker-compose.prod.yml`: the API, Redis (live dispatch state), the admin
+  portal, and Caddy, which gets HTTPS certificates by itself.
 - **The database is managed**, not a container, so backups, point-in-time restore and upgrades are
   handled for you. DigitalOcean Managed PostgreSQL runs in Toronto (TOR1) and supports PostGIS.
   Any PostgreSQL 16 with PostGIS works (AWS RDS in ca-central-1 is the Montréal alternative).
@@ -36,9 +36,10 @@ Written 2026-12-09. Prices, forms and lead times change: check each provider's p
 - Everything stays in Canada. Quebec's Law 25 still asks for a privacy assessment before personal
   information leaves Quebec (Toronto counts), see [section 3](#privacy-and-consumer-law).
 
-Why one server: live dispatch keeps driver positions and offers in the API's memory, so there must be
-exactly **one** API process (see [section 7](#7-pilot-limits-and-open-gaps)). That is fine for a pilot
-of a few hundred drivers.
+Why one server: it is enough for a pilot of a few hundred drivers. Live dispatch state (driver
+positions, offers, which API holds which socket) is in the Redis container, so when you need more,
+run more API containers on the same server (`$C up -d --scale api=2`) or move to several servers
+sharing one managed Redis and the database. Caddy spreads requests and websockets across them.
 
 ---
 

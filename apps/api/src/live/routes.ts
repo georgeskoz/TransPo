@@ -6,6 +6,7 @@ import { canTransition, type EtaProvider, type TripStatus } from '@transpo/dispa
 import { checkMeter, type CheckedMeter, type MeterReading } from '@transpo/pricing';
 import type { Repo } from '../repo';
 import { LiveHub } from './hub';
+import type { LiveKV } from './kv';
 import { Dispatcher, toLiveTrip, type DispatcherOptions } from './dispatcher';
 import { ClientMessage, type ServerMessage } from './protocol';
 import { requireAuth, requireDriver, requireRole } from '../auth';
@@ -15,7 +16,7 @@ import type { PaymentsService } from '../payments/service';
 import { ProofError, recordDelivery } from '../parcels';
 import type { ObjectStore } from '../storage';
 
-export interface LiveOptions extends DispatcherOptions { staleAfterMs?: number; eta?: EtaProvider }
+export interface LiveOptions extends DispatcherOptions { staleAfterMs?: number; eta?: EtaProvider; kv?: LiveKV; prefix?: string }
 
 /** One GPS fix. `at` is epoch ms on the device (background batches arrive late). */
 export interface Fix { lat: number; lng: number; heading?: number | null; speed_kmh?: number | null; accuracy_m?: number | null; at?: number }
@@ -64,33 +65,33 @@ const PushTokenBody = z.object({ token: z.string().max(200).refine(isExpoPushTok
 
 /** Live dispatch: websocket feed, driver location, offers, and trip status changes. */
 export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; store: ObjectStore; options?: LiveOptions; notifier?: Notifier | null; payments?: PaymentsService | null }) {
-  const hub = new LiveHub({ staleAfterMs: deps.options?.staleAfterMs, eta: deps.options?.eta });
+  const hub = new LiveHub({ kv: deps.options?.kv, prefix: deps.options?.prefix, staleAfterMs: deps.options?.staleAfterMs, eta: deps.options?.eta, log: (m, e) => app.log.error(e, m) });
   const dispatcher = new Dispatcher(deps.db, deps.repo, hub, deps.options);
   const { db } = deps;
   const notifier = deps.notifier ?? undefined;
   hub.notifier = notifier;
 
-  const lastCrumb = new Map<string, Fix & { at: number }>(); // driver -> last recorded trail point
-  const nearbySent = new Set<string>(); // trips whose rider already got "almost there"
+  // Driver -> last recorded trail point. Per instance: a driver whose fixes reach two instances
+  // gets a few extra trail points, which the meter check tolerates.
+  const lastCrumb = new Map<string, Fix & { at: number }>();
   const crumbWrites = new Set<Promise<unknown>>();
 
   /**
    * Driver location from any channel: moves them in the matching index, streams the position
    * to their riders, records the trip trail, and sends "almost there" once.
    */
-  function onLocation(driverId: string, fixes: Fix[]) {
+  async function onLocation(driverId: string, fixes: Fix[]) {
     const now = Date.now();
     const fresh = fixes.filter((f) => f.at == null || now - f.at <= MAX_FIX_AGE_MS);
     const latest = fresh.reduce<Fix | undefined>((a, f) => (!a || (f.at ?? now) >= (a.at ?? now) ? f : a), undefined);
-    const active = latest ? hub.updateLocation(driverId, latest.lat, latest.lng) : hub.activeTrips(driverId);
+    const active = latest ? await hub.updateLocation(driverId, latest.lat, latest.lng) : await hub.activeTrips(driverId);
     if (!active.length) return;
     if (latest) {
       for (const t of active) {
         const target = t.picked_up ? t.dropoff : t.pickup;
-        const eta = hub.etaTo(driverId, target);
-        hub.toRider(t.customer_id, { type: 'driver_location', trip_id: t.trip_id, lat: latest.lat, lng: latest.lng, heading: latest.heading ?? null, eta_sec: eta });
-        if (!t.picked_up && eta != null && eta <= NEARBY_SEC && !nearbySent.has(t.trip_id)) {
-          nearbySent.add(t.trip_id);
+        const eta = await hub.etaTo(driverId, target);
+        await hub.toRider(t.customer_id, { type: 'driver_location', trip_id: t.trip_id, lat: latest.lat, lng: latest.lng, heading: latest.heading ?? null, eta_sec: eta });
+        if (!t.picked_up && eta != null && eta <= NEARBY_SEC && (await hub.markNearby(t.trip_id))) {
           notifier?.driverNearby({ id: t.trip_id, service_type: t.service_type, customer_id: t.customer_id, driver_id: driverId });
         }
       }
@@ -160,17 +161,25 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
       if (msg.type === 'ping') { socket.send(JSON.stringify({ type: 'pong' } satisfies ServerMessage)); return; }
       if (who.role !== 'driver') return; // riders only listen
       const driverId = who.id;
-      if (msg.type === 'location') onLocation(driverId, [{ ...msg, at: Date.now() }]);
-      else if (msg.type === 'app_state') hub.setAppState(driverId, msg.state);
-      else if (msg.type === 'offer_response' && !hub.broker.respond(driverId, msg.trip_id, msg.accept)) {
-        socket.send(JSON.stringify({ type: 'offer_withdrawn', trip_id: msg.trip_id, reason: 'timeout' } satisfies ServerMessage));
-      }
+      const at = Date.now();
+      const work = () => msg.type === 'location' ? onLocation(driverId, [{ ...msg, at }])
+        : msg.type === 'app_state' ? hub.setAppState(driverId, msg.state)
+          : hub.respond(driverId, msg.trip_id, msg.accept).then((ok) => {
+            if (!ok) socket.send(JSON.stringify({ type: 'offer_withdrawn', trip_id: msg.trip_id, reason: 'timeout' } satisfies ServerMessage));
+          });
+      // One socket's frames are handled in order (a fix, then an answer, then the next fix).
+      chain = chain.then(work).catch((e) => app.log.error(e, 'live message failed'));
     };
+    let chain: Promise<unknown> = Promise.resolve();
     socket.on('message', (data: { toString(): string }) => {
       const raw = data.toString();
       if (ready) handle(raw); else queue.push(raw);
     });
-    socket.on('close', () => { gone = true; if (who) hub.removeSocket(who.role, who.id, socket); });
+    let added: Promise<unknown> = Promise.resolve();
+    socket.on('close', () => {
+      gone = true;
+      if (who) { const w = who; void added.then(() => hub.removeSocket(w.role, w.id, socket)).catch((e) => app.log.error(e, 'live socket close failed')); }
+    });
 
     who = await liveIdentity(req, db);
     if (!who) {
@@ -188,25 +197,27 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
       }
       // Restore trips after an API restart.
       const active = await dispatcher.activeTripsFor('driver', who.id);
-      hub.resetTrips(who.id);
+      await hub.resetTrips(who.id);
       for (const r of active) {
-        hub.attachTrip(who.id, {
+        await hub.attachTrip(who.id, {
           id: r.id, customer_id: r.customer_id, service_type: r.service_type, status: r.status,
           pickup: { lat: r.pickup_lat, lng: r.pickup_lng }, dropoff: { lat: r.dropoff_lat, lng: r.dropoff_lng }, parcel_size: r.parcel_size,
         });
       }
       if (gone) return;
-      hub.addSocket('driver', who.id, socket);
+      added = hub.addSocket('driver', who.id, socket);
+      await added;
       socket.send(JSON.stringify({ type: 'hello', role: 'driver', trips: active.map((r) => toLiveTrip(r, 'driver')) } satisfies ServerMessage));
-      hub.setAppState(who.id, 'active');
+      await hub.setAppState(who.id, 'active');
       // An offer still open (the driver tapped its notification): show it again.
-      for (const m of hub.liveOfferMessages(who.id)) socket.send(JSON.stringify(m));
+      for (const m of await hub.liveOfferMessages(who.id)) socket.send(JSON.stringify(m));
       if (notifier) void notifier.refreshReachable(who.id).catch(() => undefined);
     } else {
       if (gone) return;
-      hub.addSocket('rider', who.id, socket);
+      added = hub.addSocket('rider', who.id, socket);
+      await added;
       const active = await dispatcher.activeTripsFor('rider', who.id);
-      socket.send(JSON.stringify({ type: 'hello', role: 'rider', trips: active.map((r) => toLiveTrip(r, 'rider', hub)) } satisfies ServerMessage));
+      socket.send(JSON.stringify({ type: 'hello', role: 'rider', trips: await Promise.all(active.map((r) => dispatcher.riderTrip(r))) } satisfies ServerMessage));
     }
     ready = true;
     queue.splice(0).forEach(handle);
@@ -220,10 +231,10 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     const id = me.driverId;
     const body = LocationBody.parse(req.body);
     const fixes = ('locations' in body ? body.locations : [body]).map((f) => ({ ...f, at: f.timestamp }));
-    if (!hub.profile(id) && !(await dispatcher.refreshDriver(id))) return reply.status(403).send({ error: 'driver_not_approved' });
+    if (!(await hub.profile(id)) && !(await dispatcher.refreshDriver(id))) return reply.status(403).send({ error: 'driver_not_approved' });
     // A driver tracking in the background can still get offers, by push.
     if (notifier) await notifier.refreshReachable(id).catch(() => false);
-    onLocation(id, fixes);
+    await onLocation(id, fixes);
     return { ok: true };
   });
 
@@ -281,7 +292,7 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     const a = req.auth;
     if (!a) return reply.status(401).send({ error: 'unauthenticated' });
     const row = await dispatcher.trip(id);
-    if (row && a.role === 'rider' && row.customer_id === a.userId) return toLiveTrip(row, 'rider', hub);
+    if (row && a.role === 'rider' && row.customer_id === a.userId) return dispatcher.riderTrip(row);
     if (row && a.role === 'driver') {
       const d = (await db.query(`SELECT id FROM drivers WHERE user_id = $1`, [a.userId])).rows[0];
       if (d && row.driver_id === d.id) return toLiveTrip(row, 'driver');
@@ -332,9 +343,9 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
       client.release();
     }
 
-    if (body.status === 'arrived') nearbySent.add(id); // no "almost there" after "here"
-    if (body.status === 'picked_up' || body.status === 'in_progress') hub.markPickedUp(driverId, id);
-    if (body.status === 'completed') { hub.detachTrip(driverId, id); nearbySent.delete(id); }
+    if (body.status === 'arrived') await hub.markNearby(id); // no "almost there" after "here"
+    if (body.status === 'picked_up' || body.status === 'in_progress') await hub.markPickedUp(driverId, id);
+    if (body.status === 'completed') { await hub.detachTrip(driverId, id); await hub.clearNearby(id); }
     // Taxi: the fare is the meter. Check the phone's reading against the GPS trail recorded since "start trip".
     let meter: MeterReading | null = null;
     if (body.status === 'completed' && row.service_type === 'taxi') {
@@ -351,7 +362,7 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
       });
     }
     const next = (await dispatcher.trip(id))!;
-    dispatcher.publish(next);
+    await dispatcher.publish(next);
     return payment ? { ...toLiveTrip(next, 'driver'), payment } : toLiveTrip(next, 'driver');
   });
 
@@ -368,14 +379,14 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     const upd = await db.query(
       `UPDATE trips SET status = 'cancelled', cancelled_at = now() WHERE id = $1 AND status = $2 RETURNING id`, [id, row.status]);
     if (!upd.rowCount) return reply.status(409).send({ error: 'trip_changed' });
-    hub.broker.cancelTrip(id);
-    if (row.driver_id) hub.detachTrip(row.driver_id, id);
-    nearbySent.delete(id);
+    await hub.cancelTrip(id);
+    if (row.driver_id) await hub.detachTrip(row.driver_id, id);
+    await hub.clearNearby(id);
     // Cancellation fees are not charged yet: the whole hold is released.
     await deps.payments?.releaseTrip(id);
     const next = (await dispatcher.trip(id))!;
-    dispatcher.publish(next);
-    return toLiveTrip(next, 'rider', hub);
+    await dispatcher.publish(next);
+    return dispatcher.riderTrip(next);
   });
 
   return { hub, dispatcher, notifier, settleTrail };

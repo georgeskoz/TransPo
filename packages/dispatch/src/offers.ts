@@ -3,9 +3,9 @@ import type { OfferChannel, OfferPayload, OfferResult } from './types';
 /** What the broker pushes to a driver's device. `expires_at` is epoch milliseconds. */
 export interface OfferSink {
   /** Deliver an offer. Return false when the driver has no live connection (counts as a decline). */
-  sendOffer(driverId: string, offer: OfferPayload & { expires_at: number; timeout_sec: number }): boolean;
+  sendOffer(driverId: string, offer: OfferPayload & { expires_at: number; timeout_sec: number }): boolean | Promise<boolean>;
   /** Tell the driver an offer is gone (timed out, or the rider cancelled). */
-  withdrawOffer(driverId: string, tripId: string, reason: 'timeout' | 'trip_cancelled' | 'disconnected'): void;
+  withdrawOffer(driverId: string, tripId: string, reason: 'timeout' | 'trip_cancelled' | 'disconnected'): void | Promise<void>;
 }
 
 interface Pending { driverId: string; tripId: string; resolve: (r: OfferResult) => void; timer: ReturnType<typeof setTimeout>; offer: OfferPayload & { expires_at: number; timeout_sec: number } }
@@ -25,16 +25,22 @@ export class OfferBroker implements OfferChannel {
     if (this.cancelled.has(payload.trip_id)) return Promise.resolve('declined');
     this.settle(payload.trip_id, 'timeout'); // defensive: never two live offers for one trip
     const offer = { ...payload, timeout_sec: timeoutSec, expires_at: this.now() + timeoutSec * 1000 };
-    const delivered = this.sink.sendOffer(driverId, offer);
-    if (!delivered) return Promise.resolve('declined');
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         if (this.pending.get(payload.trip_id)?.timer !== timer) return;
         this.pending.delete(payload.trip_id);
-        this.sink.withdrawOffer(driverId, payload.trip_id, 'timeout');
+        void this.sink.withdrawOffer(driverId, payload.trip_id, 'timeout');
         resolve('timeout');
       }, timeoutSec * 1000);
+      // Pending before sending, so an answer that arrives while delivery is still in flight
+      // (another API instance, a fast driver) is not lost.
       this.pending.set(payload.trip_id, { driverId, tripId: payload.trip_id, resolve, timer, offer });
+      const undelivered = () => { if (this.pending.get(payload.trip_id)?.timer === timer) this.settle(payload.trip_id, 'declined'); };
+      try {
+        const sent = this.sink.sendOffer(driverId, offer);
+        if (sent === false) undelivered();
+        else if (sent !== true) sent.then((ok) => { if (!ok) undelivered(); }, undelivered);
+      } catch { undelivered(); }
     });
   }
 
@@ -51,7 +57,7 @@ export class OfferBroker implements OfferChannel {
     this.cancelled.add(tripId);
     const p = this.pending.get(tripId);
     if (p) {
-      this.sink.withdrawOffer(p.driverId, tripId, 'trip_cancelled');
+      void this.sink.withdrawOffer(p.driverId, tripId, 'trip_cancelled');
       this.settle(tripId, 'declined');
     }
   }

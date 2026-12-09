@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import pg from 'pg';
 import { z } from 'zod';
@@ -9,9 +10,12 @@ import { Repo } from './repo';
 import { bundledSchema } from './schemas';
 import { registerV2 } from './routes';
 import { registerLive, type LiveOptions } from './live/routes';
+import { kvFromEnv } from './live/kv';
+import { LIVE_PREFIX } from './live/hub';
 import { authOptionsFromEnv, registerAuth, requireDriver, requireRole, type AuthOptions } from './auth';
 import { registerDocuments } from './documents';
 import { geoOptionsFromEnv, registerGeo, type GeoOptions } from './geo';
+import { registerSupport } from './support';
 import { purgeExpiredAccounts, registerAccountDeletion, retryPendingExternal } from './account-deletion';
 import { storeFromEnv, type ObjectStore } from './storage';
 import { PaymentsService, type MeterReading, type PaymentsConfig, type TripRow as PaymentTripRow } from './payments/service';
@@ -113,16 +117,31 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     return reply.status(500).send({ error: 'internal_error' });
   });
 
+  // Live dispatch state: Redis when REDIS_URL is set (any number of API instances), else in memory (one instance).
+  const kv = opts.live?.kv ?? kvFromEnv(process.env, (e) => app.log.error(e, 'redis'));
+  if (process.env.NODE_ENV === 'production' && !kv.shared) app.log.warn('REDIS_URL not set: live dispatch is in memory, run exactly one API instance');
+  // Tests share one Redis and run in parallel: each app gets its own namespace.
+  const livePrefix = opts.live?.prefix ?? (process.env.NODE_ENV === 'test' ? `tp:test:${randomUUID()}:` : LIVE_PREFIX);
+  /** Run a background job on one instance only: the first to take the lease runs it. */
+  const once = async (job: string, everyMs: number, fn: () => Promise<unknown>) => {
+    if (await kv.set(`${livePrefix}job:${job}`, '1', { nx: true, px: Math.max(1000, everyMs - 5_000) })) await fn();
+  };
+
   /** Liveness: the process answers. */
   app.get('/health', async () => ({ ok: true }));
   /** Readiness: the database answers too. Point the load balancer / uptime monitor here. */
   app.get('/health/ready', async (_req, reply) => {
     try {
       await opts.db.query('SELECT 1');
-      return { ok: true, routing: routing?.name ?? 'custom' };
     } catch {
       return reply.status(503).send({ ok: false, error: 'database_unreachable' });
     }
+    try {
+      await kv.get(`${livePrefix}ping`);
+    } catch {
+      return reply.status(503).send({ ok: false, error: 'redis_unreachable' });
+    }
+    return { ok: true, routing: routing?.name ?? 'custom', live: kv.shared ? 'redis' : 'memory' };
   });
 
   const auth = registerAuth(app, opts.db, opts.auth ?? authOptionsFromEnv(process.env, (m) => app.log.info(m)));
@@ -190,7 +209,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     receiptExtras: (id) => qcBilling.receiptExtras(id),
   }, tripPricing) : null;
   // MEV-WEB unreachable: transactions wait and are retried (Revenu Québec allows 48 hours).
-  const qcTimer = setInterval(() => { qcBilling.retryPending().catch((e) => app.log.error(e, 'qc billing retry')); }, 5 * 60_000);
+  const qcTimer = setInterval(() => { once('qc-billing-retry', 5 * 60_000, () => qcBilling.retryPending()).catch((e) => app.log.error(e, 'qc billing retry')); }, 5 * 60_000);
   qcTimer.unref();
   app.addHook('onClose', async () => clearInterval(qcTimer));
 
@@ -231,7 +250,8 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     app.addHook('onClose', async () => clearInterval(timer));
   }
   const release = (id: string) => { payments?.releaseTrip(id).catch((e) => app.log.error(e)); };
-  const live = registerLive(app, { db: opts.db, repo, store, options: { eta, ...opts.live, onUnfulfilled: release }, notifier, payments });
+  const live = registerLive(app, { db: opts.db, repo, store, options: { eta, ...opts.live, kv, prefix: livePrefix, onUnfulfilled: release }, notifier, payments });
+  app.addHook('onClose', async () => { await live.hub.close(); if (!opts.live?.kv) await kv.close(); });
   const texts = opts.texts ?? textSenderFromEnv(process.env, (m) => app.log.info(m));
   registerV2(app, {
     db: opts.db, repo, store, texts, payments, onTripCreated: (id) => live.dispatcher.start(id),
@@ -274,6 +294,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   });
 
   registerDocuments(app, { db: opts.db, store });
+  registerSupport(app, { db: opts.db });
   const deletionDeps = {
     db: opts.db, auth, store, hub: live.hub, gateway: () => payments?.gateway ?? null,
     log: (m: string, e?: unknown) => app.log.warn(e ?? {}, m),
@@ -281,9 +302,9 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   registerAccountDeletion(app, deletionDeps);
   // Daily: retry failed Stripe/file clean-up of deleted accounts, and purge records past their retention date.
   if (process.env.NODE_ENV !== 'test' && process.env.ACCOUNT_PURGE !== 'off') {
-    const purge = () => retryPendingExternal(deletionDeps)
+    const purge = () => once('account-purge', 24 * 3_600_000, () => retryPendingExternal(deletionDeps)
       .then(() => purgeExpiredAccounts(opts.db))
-      .then((r) => { if (r.purged) app.log.info(r, 'purged expired deleted accounts'); })
+      .then((r) => { if (r.purged) app.log.info(r, 'purged expired deleted accounts'); }))
       .catch((e) => app.log.error(e, 'account purge'));
     const first = setTimeout(purge, 60_000); first.unref();
     const daily = setInterval(purge, 24 * 3_600_000); daily.unref();
