@@ -1,0 +1,127 @@
+import { latLngToCell } from 'h3-js';
+import type { DriverState, DriverStateStore } from '@transpo/dispatch';
+import type { LiveKV } from './kv';
+
+type Pos = { lat: number; lng: number; cell: string; seen: number };
+type Load = Pick<DriverState, 'active_trip_type' | 'load_units' | 'waypoints'>;
+type Profile = Omit<DriverState, 'lat' | 'lng' | keyof Load>;
+
+const LOAD_KEYS = ['active_trip_type', 'load_units', 'waypoints'] as const;
+const EMPTY_LOAD: Load = { active_trip_type: 'none', load_units: 0, waypoints: [] };
+/** Forgotten drivers (crashed instance, app killed without a trip) drop out of Redis after this. */
+const STATE_TTL_MS = 6 * 3600_000;
+
+/**
+ * Live driver positions for matching, in a LiveKV (Redis across instances):
+ *   {prefix}d:{id}      hash: pos, prof, load (JSON each, written separately so a GPS fix on one
+ *                       instance never overwrites a load change made by another)
+ *   {prefix}cell:{h3}   set of driver ids in that H3 cell
+ *   {prefix}lock:{id}   offer lock, SET NX PX, released by compare-and-delete
+ */
+export class KvDriverStore implements DriverStateStore {
+  constructor(private kv: LiveKV, private prefix: string, private resolution = 8, private staleAfterMs = 60_000, private now: () => number = Date.now) {}
+
+  private k(id: string) { return `${this.prefix}d:${id}`; }
+  private cellKey(c: string) { return `${this.prefix}cell:${c}`; }
+
+  private parse(h: Record<string, string>, id: string): (DriverState & { seen: number }) | undefined {
+    if (!h.pos || !h.prof) return undefined;
+    const pos = JSON.parse(h.pos) as Pos;
+    const prof = JSON.parse(h.prof) as Profile;
+    const load = h.load ? (JSON.parse(h.load) as Load) : EMPTY_LOAD;
+    return { ...prof, ...load, driver_id: id, lat: pos.lat, lng: pos.lng, seen: pos.seen };
+  }
+
+  async get(id: string): Promise<DriverState | undefined> {
+    const s = this.parse(await this.kv.hgetall(this.k(id)), id);
+    if (!s) return undefined;
+    const { seen: _seen, ...state } = s;
+    return state;
+  }
+
+  /** Put a driver on the map (or move them). */
+  async upsert(d: DriverState) {
+    const prev = await this.kv.hgetall(this.k(d.driver_id));
+    const { lat, lng, driver_id, active_trip_type, load_units, waypoints, ...prof } = d;
+    await this.writePos(driver_id, lat, lng, prev.pos);
+    await this.kv.hset(this.k(driver_id), {
+      prof: JSON.stringify({ ...prof, driver_id }),
+      load: JSON.stringify({ active_trip_type, load_units, waypoints }),
+    });
+    await this.kv.pexpire(this.k(driver_id), STATE_TTL_MS);
+  }
+
+  private async writePos(id: string, lat: number, lng: number, prevPos?: string) {
+    const cell = latLngToCell(lat, lng, this.resolution);
+    const old = prevPos ? (JSON.parse(prevPos) as Pos).cell : null;
+    if (old && old !== cell) await this.kv.srem(this.cellKey(old), id);
+    await this.kv.sadd(this.cellKey(cell), id);
+    await this.kv.hset(this.k(id), { pos: JSON.stringify({ lat, lng, cell, seen: this.now() } satisfies Pos) });
+  }
+
+  /** Merge fields into a driver already on the map. Returns the new state, or undefined if they are not on it. */
+  async patch(id: string, fields: Partial<Omit<DriverState, 'driver_id'>>): Promise<DriverState | undefined> {
+    const h = await this.kv.hgetall(this.k(id));
+    if (!h.pos || !h.prof) return undefined;
+    const { lat, lng, ...rest } = fields;
+    if (lat != null && lng != null) await this.writePos(id, lat, lng, h.pos);
+    const write: Record<string, string> = {};
+    const load: Partial<Load> = {};
+    const prof: Partial<Profile> = {};
+    for (const [key, v] of Object.entries(rest)) {
+      if ((LOAD_KEYS as readonly string[]).includes(key)) (load as Record<string, unknown>)[key] = v;
+      else (prof as Record<string, unknown>)[key] = v;
+    }
+    if (Object.keys(load).length) write.load = JSON.stringify({ ...(h.load ? JSON.parse(h.load) : EMPTY_LOAD), ...load });
+    if (Object.keys(prof).length) write.prof = JSON.stringify({ ...JSON.parse(h.prof), ...prof });
+    await this.kv.hset(this.k(id), write);
+    await this.kv.pexpire(this.k(id), STATE_TTL_MS);
+    return this.get(id);
+  }
+
+  /** Take a driver off the map (offline, or disconnected with no trip). */
+  async remove(id: string) {
+    const h = await this.kv.hgetall(this.k(id));
+    if (h.pos) await this.kv.srem(this.cellKey((JSON.parse(h.pos) as Pos).cell), id);
+    await this.kv.del(this.k(id));
+  }
+
+  async lockedBy(id: string) { return this.kv.get(`${this.prefix}lock:${id}`); }
+
+  // ---------------------------------------------------------------- DriverStateStore
+  async driversInCells(cells: string[]) {
+    const ids = await this.kv.sunion(cells.map((c) => this.cellKey(c)));
+    if (!ids.length) return [];
+    const hashes = await this.kv.hgetallMany(ids.map((id) => this.k(id)));
+    const now = this.now();
+    const out: string[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i]!;
+      const raw = hashes[i]!.pos;
+      const pos = raw ? (JSON.parse(raw) as Pos) : null;
+      // Expired hash, or moved to another cell after we read the set: tidy up the index.
+      if (!pos) { for (const c of cells) await this.kv.srem(this.cellKey(c), id); continue; }
+      if (!cells.includes(pos.cell)) continue;
+      if (this.staleAfterMs && now - pos.seen > this.staleAfterMs) continue;
+      out.push(id);
+    }
+    return out;
+  }
+
+  async getStates(ids: string[]) {
+    const hashes = await this.kv.hgetallMany(ids.map((id) => this.k(id)));
+    return hashes.flatMap((h, i) => {
+      const s = this.parse(h, ids[i]!);
+      if (!s) return [];
+      const { seen: _seen, ...state } = s;
+      return [state as DriverState];
+    });
+  }
+
+  async isLocked(id: string) { return (await this.kv.get(`${this.prefix}lock:${id}`)) != null; }
+  async tryLock(id: string, tripId: string, ttlSec: number) {
+    return this.kv.set(`${this.prefix}lock:${id}`, tripId, { nx: true, px: ttlSec * 1000 });
+  }
+  async unlock(id: string, tripId: string) { await this.kv.delIfEquals(`${this.prefix}lock:${id}`, tripId); }
+  async setActiveTrip(id: string, type: 'none' | 'taxi' | 'parcel') { await this.patch(id, { active_trip_type: type }); }
+}

@@ -1,5 +1,6 @@
 "use client";
-import { useState } from "react";
+import { Suspense, useEffect, useState } from "react";
+import { useSearchParams } from "next/navigation";
 import { money, type AdminTripPayments, type Receipt } from "@transpo/client";
 import { adminClient } from "../api";
 
@@ -11,7 +12,13 @@ const $ = (c: number) => money(c, "fr");
 const LINE: Record<string, string> = { FARE: "Course", TIP: "Pourboire", QC_REDEVANCE: "Redevance (QC)" };
 
 export default function PaymentsPage() {
-  const [tripId, setTripId] = useState("");
+  return <Suspense><Payments /></Suspense>;
+}
+
+function Payments() {
+  // Opened from a trip in "Courses": /payments?trip=<id>
+  const fromTrip = useSearchParams().get("trip") ?? "";
+  const [tripId, setTripId] = useState(fromTrip);
   const [data, setData] = useState<AdminTripPayments>();
   const [receipt, setReceipt] = useState<Receipt | null>();
   const [error, setError] = useState<string>();
@@ -42,6 +49,9 @@ export default function PaymentsPage() {
       await load();
     } catch (e) { setNotice(`Erreur : ${String((e as Error).message ?? e)}`); } finally { setBusy(false); }
   }
+
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (fromTrip) void load(fromTrip); }, [fromTrip]);
 
   const fare = data?.payments.find((p) => p.kind === "fare");
   const refundable = fare ? fare.captured_cents - fare.refunded_cents : 0;

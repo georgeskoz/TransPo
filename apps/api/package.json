@@ -17,6 +17,8 @@
     "@transpo/onboarding": "workspace:*",
     "@transpo/pricing": "workspace:*",
     "fastify": "^5.1.0",
+    "h3-js": "^4.5.0",
+    "ioredis": "^6.1.1",
     "jose": "^6.3.0",
     "pg": "^8.13.0",
     "qrcode": "^1.5.4",
