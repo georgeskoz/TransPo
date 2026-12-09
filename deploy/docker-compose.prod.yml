@@ -14,9 +14,19 @@ services:
     env_file: .env.production
     environment: { NODE_ENV: production, PORT: "3000", TRUST_PROXY: "1" }
     restart: unless-stopped
-    # Exactly ONE api container: live dispatch keeps driver positions and offers in memory
-    # (see docs/LAUNCH.md, "Pilot limits"). Do not scale this service.
+    # Live dispatch state is in Redis (REDIS_URL), so this service can be scaled:
+    #   ... up -d --scale api=2
+    # Caddy spreads requests and websockets over every api container.
+    depends_on: [redis]
     stop_grace_period: 20s
+
+  # Live dispatch state: driver positions, offers, which API holds which socket.
+  # Nothing here is precious (it rebuilds from the apps' next GPS fix and the database), so no
+  # persistence: a restart is like an API restart.
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    restart: unless-stopped
 
   # One-shot: migrations + reference data (cities, taxes, tariffs). Safe to re-run.
   migrate:
