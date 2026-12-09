@@ -60,6 +60,8 @@ export interface PaymentGateway {
   startCardSetup(customerId: string): Promise<{ setup_intent_client_secret: string; customer_session_client_secret: string | null }>;
   listCards(customerId: string): Promise<CardSummary[]>;
   removeCard(customerId: string, paymentMethodId: string): Promise<void>;
+  /** Account deletion: deletes the customer and its saved cards. Past charges stay at the provider. */
+  deleteCustomer(customerId: string): Promise<void>;
 
   /** Places a hold (manual capture) on a saved card. */
   authorize(input: {

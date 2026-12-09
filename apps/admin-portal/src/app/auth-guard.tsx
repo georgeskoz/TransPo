@@ -17,7 +17,8 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("transpo-session", check);
   }, []);
 
-  const onLogin = path === "/login";
+  // Public pages: staff sign-in, and account deletion for riders and drivers without the app.
+  const onLogin = path === "/login" || path === "/delete-account";
   useEffect(() => {
     if (account === null && !onLogin) router.replace(`/login?next=${encodeURIComponent(path)}`);
   }, [account, onLogin, path, router]);
@@ -42,4 +43,9 @@ export function AccountBox() {
       <button className="secondary" onClick={() => adminClient().auth.signOut()}>Déconnexion</button>
     </div>
   );
+}
+
+/** Staff-only header parts, hidden on the public account deletion page. */
+export function StaffNav({ children, fallback = null }: { children: React.ReactNode; fallback?: React.ReactNode }) {
+  return usePathname() === "/delete-account" ? <>{fallback}</> : <>{children}</>;
 }

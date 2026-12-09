@@ -82,6 +82,20 @@ export class LiveHub {
     }
   }
 
+  /** Account deleted: close its live sockets and forget its in-memory state. */
+  disconnect(role: 'driver' | 'rider', id: string, reason = 'account_deleted') {
+    const map = role === 'driver' ? this.drivers : this.riders;
+    for (const ws of map.get(id) ?? []) ws.close(4403, reason);
+    map.delete(id);
+    if (role === 'driver') {
+      this.broker.driverGone(id);
+      this.profiles.delete(id);
+      this.backgrounded.delete(id);
+      this.trips.delete(id);
+      this.store.remove(id);
+    }
+  }
+
   /** The driver app reports when it goes to the background or comes back. */
   setAppState(driverId: string, state: 'active' | 'background') {
     if (state === 'background') {

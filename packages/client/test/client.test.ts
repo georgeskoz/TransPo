@@ -150,3 +150,44 @@ describe('taxes follow the official city boundaries', () => {
     expect(toPlace(AYLMER)).toMatchObject({ city: 'Gatineau', side: 'QC' });
   });
 });
+
+describe('account deletion', () => {
+  const user = { id: 'u1', phone: '+18195550101', email: null, full_name: null, locale: 'fr-CA' as const, staff_role: null, driver_id: null };
+  const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status });
+
+  it('demo mode: confirms with the demo code, then signs out', async () => {
+    const c = createClient({ role: 'rider' });
+    await c.auth.verify(await c.auth.start({ phone: '819-555-0101' }), DEMO_CODE, { phone: '819-555-0101' });
+    expect((await c.auth.deletionStatus()).can_delete).toBe(true);
+    const ch = await c.auth.requestDeletionCode();
+    await expect(c.auth.deleteAccount(ch, '000000')).rejects.toMatchObject({ code: 'wrong_code' });
+    await c.auth.deleteAccount(ch, DEMO_CODE);
+    expect(await c.auth.restore()).toBeNull();
+  });
+
+  it('passes blockers through and ends the session once deleted', async () => {
+    let signedOut = false;
+    let blocked = true;
+    const store = memoryStore({ access_token: 'a1', refresh_token: 'r1', role: 'driver', user, expires_at: Date.now() + 600_000 } as Session);
+    const c = createClient({
+      baseUrl: 'http://api.test', store, onSignedOut: () => { signedOut = true; },
+      fetchImpl: (async (url: string, init: RequestInit) => {
+        if (url.endsWith('/v1/me/delete')) {
+          expect(JSON.parse(init.body as string)).toEqual({ challenge_id: 'c9', code: '654321', source: 'app' });
+          return blocked
+            ? json({ error: 'cannot_delete_yet', blockers: [{ code: 'unpaid_payouts', amount_cents: 1600, transfers: 1 }] }, 409)
+            : json({ user_id: 'u1', driver_id: 'd1', deleted_at: '2026-12-09T00:00:00Z', retain_until: '2033-01-01' });
+        }
+        return json({ error: 'not_found' }, 404);
+      }) as typeof fetch,
+    });
+    const err = await c.auth.deleteAccount({ challenge_id: 'c9' }, '654321').catch((e) => e);
+    expect(err).toMatchObject({ status: 409, code: 'cannot_delete_yet' });
+    expect((err.body.blockers as unknown[])[0]).toMatchObject({ code: 'unpaid_payouts' });
+    expect(signedOut).toBe(false);
+    blocked = false;
+    expect((await c.auth.deleteAccount({ challenge_id: 'c9' }, ' 654321 ')).retain_until).toBe('2033-01-01');
+    expect(signedOut).toBe(true);
+    expect(await store.load()).toBeNull();
+  });
+});

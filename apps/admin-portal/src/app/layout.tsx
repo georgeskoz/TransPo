@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import "./globals.css";
-import { AccountBox, AuthGuard } from "./auth-guard";
+import { AccountBox, AuthGuard, StaffNav } from "./auth-guard";
 
 export const metadata: Metadata = {
   title: "TransPo Admin",
@@ -13,15 +13,17 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="fr">
       <body>
         <header className="top">
-          <strong>TransPo · Admin</strong>
-          <nav>
-            <Link href="/">Tableau de bord</Link>
-            <Link href="/tariffs">Tarifs</Link>
-            <Link href="/drivers">Chauffeurs</Link>
-            <Link href="/permits">Permis à vérifier</Link>
-            <Link href="/payments">Paiements</Link>
-          </nav>
-          <AccountBox />
+          <StaffNav fallback={<strong>TransPo</strong>}><strong>TransPo · Admin</strong></StaffNav>
+          <StaffNav>
+            <nav>
+              <Link href="/">Tableau de bord</Link>
+              <Link href="/tariffs">Tarifs</Link>
+              <Link href="/drivers">Chauffeurs</Link>
+              <Link href="/permits">Permis à vérifier</Link>
+              <Link href="/payments">Paiements</Link>
+            </nav>
+          </StaffNav>
+          <StaffNav><AccountBox /></StaffNav>
         </header>
         <main><AuthGuard>{children}</AuthGuard></main>
       </body>

@@ -215,10 +215,29 @@ export interface TariffRow {
 }
 
 export class ApiError extends Error {
-  constructor(public status: number, public code: string, public detail?: string) {
+  constructor(public status: number, public code: string, public detail?: string, public body?: Record<string, unknown>) {
     super(detail ?? code);
   }
 }
+
+/** Something that stops an account from being deleted right now. */
+export type DeletionBlocker =
+  | { code: 'active_trip'; trip_ids: string[] }
+  | { code: 'unsettled_payment'; trip_ids: string[] }
+  | { code: 'unpaid_payouts'; amount_cents: number; transfers: number }
+  | { code: 'staff_account' };
+
+export interface DeletionStatus {
+  can_delete: boolean;
+  blockers: DeletionBlocker[];
+  /** Where the confirmation code goes, masked (e.g. "•••0101"). */
+  confirm_by: { channel: 'sms' | 'email'; destination: string } | null;
+  /** Trip and payment records are kept this many years (tax law), without the person's identity. */
+  retention_years: number;
+  retain_until_if_deleted_today: string;
+}
+
+export interface DeletionResult { user_id: string; driver_id: string | null; deleted_at: string; retain_until: string }
 
 export type AppRole = 'rider' | 'driver' | 'admin';
 
@@ -330,7 +349,7 @@ export function createClient(opts: ClientOptions = {}) {
       const next = await refresh();
       if (next) ({ res, body } = await raw<T>(path, init, next.access_token));
     }
-    if (!res.ok) throw new ApiError(res.status, body.error ?? 'request_failed', body.detail);
+    if (!res.ok) throw new ApiError(res.status, body.error ?? 'request_failed', body.detail, body as Record<string, unknown>);
     return body as T;
   }
 
@@ -384,6 +403,37 @@ export function createClient(opts: ClientOptions = {}) {
           return { role: s.role, user: s.user };
         }
         return call('/v1/me');
+      },
+      /** Account deletion, step 1: what will happen and whether anything blocks it (active trip, unpaid payouts...). */
+      async deletionStatus(): Promise<DeletionStatus> {
+        if (demo) {
+          const s = await store.load();
+          if (!s) throw new ApiError(401, 'unauthenticated');
+          const dest = s.user.phone ?? s.user.email ?? '';
+          return { can_delete: true, blockers: [], confirm_by: { channel: s.user.phone ? 'sms' : 'email', destination: `•••${dest.slice(-4)}` }, retention_years: 6, retain_until_if_deleted_today: `${new Date().getFullYear() + 7}-01-01` };
+        }
+        return call('/v1/me/deletion');
+      },
+      /** Step 2: sends a fresh code to the account's own phone (or email). */
+      async requestDeletionCode(locale?: 'fr-CA' | 'en-CA'): Promise<OtpChallenge & { destination: string }> {
+        if (demo) return { challenge_id: '00000000-0000-4000-8000-000000000001', channel: 'sms', expires_in: 600, dev_code: DEMO_CODE, destination: '' };
+        return call('/v1/me/deletion/code', { method: 'POST', body: JSON.stringify(locale ? { locale } : {}) });
+      },
+      /**
+       * Step 3: deletes the account for good and signs out. Throws ApiError 'cannot_delete_yet'
+       * (blockers in error.body.blockers), 'wrong_code' or 'code_expired'.
+       */
+      async deleteAccount(challenge: { challenge_id: string }, code: string, source: 'app' | 'web' = 'app'): Promise<DeletionResult> {
+        let r: DeletionResult;
+        if (demo) {
+          if (code.trim() !== DEMO_CODE) throw new ApiError(400, 'wrong_code');
+          const s = await store.load();
+          r = { user_id: s?.user.id ?? '', driver_id: s?.user.driver_id ?? null, deleted_at: new Date().toISOString(), retain_until: `${new Date().getFullYear() + 7}-01-01` };
+        } else {
+          r = await call<DeletionResult>('/v1/me/delete', { method: 'POST', body: JSON.stringify({ challenge_id: challenge.challenge_id, code: code.trim(), source }) });
+        }
+        await endSession();
+        return r;
       },
       async updateProfile(p: { full_name?: string; locale?: 'fr-CA' | 'en-CA' }): Promise<{ role: AppRole; user: Account }> {
         const s = await store.load();
