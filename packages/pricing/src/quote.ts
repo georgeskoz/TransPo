@@ -51,8 +51,9 @@ export function quote(tariff: TariffProfile, taxRules: TaxRules, input: QuoteInp
   const surge = input.service_type === 'taxi' ? 1 : Math.min(Math.max(input.surge_multiplier ?? 1, 1), tariff.max_surge_multiplier);
 
   // 1. Meter (gross if the tariff is tax-included, otherwise pre-tax)
-  const rawMeter = meterAmount(tariff, input.distance_m, input.wait_seconds) * tariff.multiplier * surge;
-  const meterCents = Math.max(roundCents(rawMeter), tariff.min_fare_cents);
+  // The minimum fare applies before demand pricing, so a short trip surges like a long one.
+  const rawMeter = Math.max(meterAmount(tariff, input.distance_m, input.wait_seconds) * tariff.multiplier, tariff.min_fare_cents) * surge;
+  const meterCents = roundCents(rawMeter);
 
   const taxes = new Map<string, number>(components.map((c) => [c.code, 0]));
   let farePreTax: number;

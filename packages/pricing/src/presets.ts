@@ -12,7 +12,6 @@
  *  - Ottawa per-trip fees for PTCs (press reports a $0.10 accessibility fee); not for taxicabs.
  *  - Whether YOW's $5.56 taxi pickup fee is HST-inclusive.
  */
-import { DEFAULT_PARCEL_SURCHARGES } from './parcel';
 import type { TariffProfile, TaxRules } from './types';
 
 export const QC_TAX: TaxRules = {
@@ -64,12 +63,30 @@ export const OTTAWA_TAXI_INCREMENT: TariffProfile = {
   ...OTTAWA_TAXI, id: 'ottawa-taxi-increment', distance_increment_m: 86, distance_increment_cents: 18,
 };
 
-export const PARCEL_DAY: TariffProfile = {
-  ...common, surcharges: DEFAULT_PARCEL_SURCHARGES, max_surge_multiplier: 2,
-  id: 'parcel-day', service_type: 'parcel', period: 'day', window_start: '05:00', window_end: '22:59',
+/**
+ * Parcel tariff v1 (spec baseline), kept for history: $4.50 + $1.45/km + $0.35/min, 1.10x at night.
+ */
+export const PARCEL_V1_DAY: TariffProfile = {
+  ...common, surcharges: [],
+  id: 'parcel-v1-day', service_type: 'parcel', period: 'day', window_start: '05:00', window_end: '22:59',
   base_fare_cents: 450, per_km_cents: 145, per_min_wait_cents: 35, taxes_included: false,
 };
 
+export const PARCEL_V1_NIGHT: TariffProfile = {
+  ...PARCEL_V1_DAY, id: 'parcel-v1-night', period: 'night', window_start: '23:00', window_end: '04:59', multiplier: 1.1,
+};
+
+/**
+ * Parcel tariff v2, set by Georges 2026-12-09: $4.50 minimum covering the first km, then $1.00
+ * per additional km, day and night, plus demand pricing up to 2.0x. No waiting, size or express
+ * fees. Base $3.50 + $1.00/km with a $4.50 floor gives exactly that price.
+ */
+export const PARCEL_DAY: TariffProfile = {
+  ...common, surcharges: [], max_surge_multiplier: 2,
+  id: 'parcel-day', service_type: 'parcel', period: 'day', window_start: '05:00', window_end: '22:59',
+  base_fare_cents: 350, per_km_cents: 100, per_min_wait_cents: 0, min_fare_cents: 450, taxes_included: false,
+};
+
 export const PARCEL_NIGHT: TariffProfile = {
-  ...PARCEL_DAY, id: 'parcel-night', period: 'night', window_start: '23:00', window_end: '04:59', multiplier: 1.1,
+  ...PARCEL_DAY, id: 'parcel-night', period: 'night', window_start: '23:00', window_end: '04:59',
 };

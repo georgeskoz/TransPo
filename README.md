@@ -22,7 +22,14 @@ db/
   seeds/          Dev data: Canada, QC, ON, Gatineau, Ottawa (official city limits, see data/boundaries)
 docs/SPEC-REVIEW.md   What changed from the original spec and what still needs checking
 docs/PAYMENTS.md      Stripe card payments, driver payouts, receipts, refunds, and the accounts to set up
+docs/LAUNCH.md        Pilot launch: accounts and keys, licences, deployment, open gaps
+deploy/               Production Docker images (API, admin portal), Caddy HTTPS, settings template
 ```
+
+## Deploy
+
+See [docs/LAUNCH.md](docs/LAUNCH.md): one server with Docker Compose (`deploy/`), managed PostgreSQL
+with PostGIS, a private S3 bucket, and the accounts to create first.
 
 ## Run it
 
@@ -69,7 +76,9 @@ insurance, checks). The photo goes straight from the phone to a **private** buck
 signed URL that works for one file, for 10 minutes; the API never makes a file public. Submitting
 the form creates one pending row per document in the admin queue (`/permits`), where a reviewer
 opens the photo through a 5-minute signed link, enters the expiry date, and approves or rejects
-it with a reason the driver sees. Taxi mode unlocks when the last required document is approved.
+it with a reason the driver sees. Taxi mode unlocks when the last required document is approved. A new driver account stays
+*pending review* (cannot go online) until staff approve it on the portal's Drivers page (`/drivers`),
+which needs every document reviewed first; suspending a driver there takes them offline at once.
 A renewal sits next to the still-valid approved document until it is approved itself.
 
 Production storage (`STORAGE_DRIVER=s3`, see `.env.example`):

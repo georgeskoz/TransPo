@@ -172,17 +172,16 @@ describe.skipIf(!url)('package delivery (PostGIS + websockets)', () => {
   });
 
   // ------------------------------------------------------------------ pricing
-  it('prices by size/weight tier: a 12 kg "small" box is quoted as medium', async () => {
+  it('reports the size/weight tier but prices by distance only: $4.50, then $1 per extra km', async () => {
     const q = (p: object) => app.inject({ method: 'POST', url: '/v1/quotes', payload: { service_type: 'parcel', pickup: RIDEAU_CENTRE, dropoff: PARLIAMENT, requested_at: DAY, parcel: p } });
     const small = (await q({ size: 'small', weight_kg: 2 })).json();
-    const heavy = (await q({ size: 'small', weight_kg: 12 })).json();
+    const heavy = (await q({ size: 'small', weight_kg: 40, is_express: true })).json();
     expect(small.parcel_tier).toEqual({ tier: 'small', heavy: false, upgraded: false });
-    expect(heavy.parcel_tier).toEqual({ tier: 'medium', heavy: false, upgraded: true });
-    expect(heavy.estimate.surcharges).toEqual([expect.objectContaining({ code: 'PARCEL_MEDIUM', amount_cents: 300 })]);
-    expect(heavy.estimate.subtotal_cents - small.estimate.subtotal_cents).toBe(300);
-    // A client can't switch tier surcharges off by sending its own conditions.
-    const sneaky = (await app.inject({ method: 'POST', url: '/v1/quotes', payload: { service_type: 'parcel', pickup: RIDEAU_CENTRE, dropoff: PARLIAMENT, requested_at: DAY, conditions: ['parcel_large'], parcel: { size: 'small', weight_kg: 1 } } })).json();
-    expect(sneaky.estimate.surcharges).toEqual([]);
+    expect(heavy.parcel_tier).toEqual({ tier: 'large', heavy: true, upgraded: true });
+    expect(small.estimate.fare_cents).toBe(450 + 4 * 100); // fixed 5 km route
+    expect(heavy.estimate.fare_cents).toBe(small.estimate.fare_cents);
+    expect(heavy.estimate.surcharges).toEqual([]);
+    expect(small.estimate.taxes).toEqual([expect.objectContaining({ code: 'HST', amount_cents: 111 })]);
     expect((await q({ size: 'large', weight_kg: 60 })).statusCode).toBe(400);
   });
 

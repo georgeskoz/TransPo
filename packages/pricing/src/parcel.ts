@@ -53,8 +53,11 @@ export function parcelTier(p: ParcelSpec): ParcelTier {
   return { tier, heavy, upgraded: tier !== p.size, conditions };
 }
 
-/** Default tier surcharges (pre-tax, taxable). Mirrors the seeded parcel tariff, version 2. */
-export const DEFAULT_PARCEL_SURCHARGES: Surcharge[] = [
+/**
+ * Optional tier surcharges. The launch tariff (v2) charges none: price is by distance only.
+ * To charge by size later, add these to the parcel tariff's `surcharges` from the Admin Portal.
+ */
+export const EXAMPLE_PARCEL_SURCHARGES: Surcharge[] = [
   { code: 'PARCEL_MEDIUM', label: 'Medium parcel', amount_cents: 300, applies_when: PARCEL_CONDITIONS.medium, taxable: true },
   { code: 'PARCEL_LARGE', label: 'Large parcel', amount_cents: 700, applies_when: PARCEL_CONDITIONS.large, taxable: true },
   { code: 'PARCEL_HEAVY', label: 'Heavy parcel (over 30 kg)', amount_cents: 1000, applies_when: PARCEL_CONDITIONS.heavy, taxable: true },

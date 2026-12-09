@@ -197,6 +197,23 @@ export interface DriverProfile {
   vehicle_type: string;
 }
 
+export type DriverAccountStatus = 'pending_review' | 'approved' | 'suspended';
+
+export interface AdminDriver {
+  id: string;
+  full_name: string | null;
+  phone: string | null;
+  driver_class: 'taxi_and_delivery' | 'delivery_only';
+  vehicle_type: string;
+  status: DriverAccountStatus;
+  taxi_approved: boolean;
+  active_mode: string;
+  created_at: string;
+  documents_verified: number;
+  documents_pending: number;
+  documents_rejected: number;
+}
+
 export interface PendingPermit {
   id: string;
   driver_id: string;
@@ -645,6 +662,11 @@ export function createClient(opts: ClientOptions = {}) {
     },
     admin: {
       tariffs: (): Promise<TariffRow[]> => call('/v1/admin/tariffs'),
+      /** Driver accounts, newest first. A driver can go online only once approved. */
+      drivers: (status?: DriverAccountStatus): Promise<AdminDriver[]> => call(`/v1/admin/drivers${status ? `?status=${status}` : ''}`),
+      /** Approve (needs every document reviewed and at least one verified) or suspend (takes them offline). */
+      setDriverStatus: (id: string, status: 'approved' | 'suspended') =>
+        call<{ id: string; status: DriverAccountStatus; active_mode: string; taxi_approved: boolean }>(`/v1/admin/drivers/${id}/status`, { method: 'POST', body: JSON.stringify({ status }) }),
       pendingPermits: (): Promise<PendingPermit[]> => call('/v1/admin/permits?status=pending'),
       verifyPermit: (id: string, decision: 'verified' | 'rejected', extra: { expires_at?: string; note?: string } = {}) =>
         call<{ id: string; verified_status: string; taxi_unlocked: boolean }>(`/v1/admin/permits/${id}/verify`, { method: 'POST', body: JSON.stringify({ decision, ...extra }) }),

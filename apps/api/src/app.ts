@@ -2,33 +2,24 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import pg from 'pg';
 import { z } from 'zod';
 import { mergeTaxRules, quote, selectTariff } from '@transpo/pricing';
-import { availableCouriers, haversineM, type LatLng } from '@transpo/dispatch';
+import { availableCouriers, type LatLng } from '@transpo/dispatch';
 import { demandSurge, parcelTier, MAX_PARCEL_KG, type DemandSnapshot } from '@transpo/pricing';
 import { registerParcels, textSenderFromEnv, type TextSender } from './parcels';
 import { Repo } from './repo';
 import { bundledSchema } from './schemas';
 import { registerV2 } from './routes';
 import { registerLive, type LiveOptions } from './live/routes';
-import { authOptionsFromEnv, registerAuth, requireDriver, type AuthOptions } from './auth';
+import { authOptionsFromEnv, registerAuth, requireDriver, requireRole, type AuthOptions } from './auth';
 import { registerDocuments } from './documents';
 import { storeFromEnv, type ObjectStore } from './storage';
 import { PaymentsService, type MeterReading, type PaymentsConfig, type TripRow as PaymentTripRow } from './payments/service';
 import { paymentsConfigFromEnv, platformFeeRate } from './payments/config';
 import { paymentErrorResponse, registerPayments } from './payments/routes';
 import { Notifier, pushSenderFromEnv, type PushSender } from './push';
+import { RoutingUnavailableError, routingFromEnv, type RouteProvider } from './routing';
+import type { EtaProvider } from '@transpo/dispatch';
 
-/** Road distance/duration between two points. Swap for OSRM/Valhalla/Google Routes. */
-export interface RouteProvider {
-  route(a: LatLng, b: LatLng): Promise<{ distance_m: number; duration_s: number }>;
-}
-
-/** Fallback for development: straight line x 1.3 at 30 km/h. Never use for billing. */
-export const roughRoute: RouteProvider = {
-  async route(a, b) {
-    const d = haversineM(a, b) * 1.3;
-    return { distance_m: Math.round(d), duration_s: Math.round((d / 1000 / 30) * 3600) };
-  },
-};
+export { roughRoute, type RouteProvider } from './routing';
 
 const point = z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180) });
 
@@ -61,7 +52,10 @@ const OnboardingQuery = z.object({
 export { QuoteBody };
 
 export interface BuildOptions {
-  db: pg.Pool; routes?: RouteProvider; store?: ObjectStore; logger?: boolean; auth?: AuthOptions; live?: LiveOptions; push?: PushSender | null;
+  db: pg.Pool; routes?: RouteProvider;
+  /** Road ETAs for dispatch ranking. Default: the routing provider's matrix when it has one, else straight line. */
+  eta?: EtaProvider;
+  store?: ObjectStore; logger?: boolean; auth?: AuthOptions; live?: LiveOptions; push?: PushSender | null;
   /** null = payments off. Default: from the environment (PAYMENTS_PROVIDER, STRIPE_*). */
   payments?: Omit<PaymentsConfig, 'log'> | null;
   /** Platform commission as a fraction of the pre-tax fare. Default: PLATFORM_FEE_RATE. */
@@ -74,13 +68,19 @@ export interface BuildOptions {
 export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnType<typeof registerLive>; payments: PaymentsService | null } {
   const app = Fastify({ logger: opts.logger ?? false, trustProxy: process.env.TRUST_PROXY === '1' });
   const repo = new Repo(opts.db);
-  const routes = opts.routes ?? roughRoute;
+  const routing = opts.routes ? null : routingFromEnv(process.env, (m, e) => app.log.warn(e ?? {}, m));
+  const routes = opts.routes ?? routing!.routes;
+  const eta = opts.eta ?? routing?.eta;
   const store = opts.store ?? storeFromEnv();
   const feeRate = opts.platformFeeRate ?? platformFeeRate();
 
-  // CORS for the web builds of the apps and the admin portal. Tighten origins in production.
+  // CORS for the web builds of the apps and the admin portal. CORS_ORIGIN: comma-separated
+  // origins (e.g. https://admin.transpo.ca). Required in production; '*' only in development.
+  const origins = corsOrigins(process.env);
   app.addHook('onRequest', async (req, reply) => {
-    reply.header('access-control-allow-origin', process.env.CORS_ORIGIN ?? '*');
+    const origin = req.headers.origin;
+    if (origins === '*') reply.header('access-control-allow-origin', '*');
+    else if (origin && origins.includes(origin)) reply.header('access-control-allow-origin', origin).header('vary', 'origin');
     reply.header('access-control-allow-headers', 'content-type, authorization');
     reply.header('access-control-allow-methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
     if (req.method === 'OPTIONS') return reply.status(204).send();
@@ -89,12 +89,26 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   app.setErrorHandler((err, _req, reply) => {
     const pay = paymentErrorResponse(err);
     if (pay) return reply.status(pay.status).send(pay.body);
+    if (err instanceof RoutingUnavailableError) {
+      app.log.error(err);
+      return reply.status(503).send({ error: 'routing_unavailable' });
+    }
     if (err instanceof z.ZodError) return reply.status(400).send({ error: 'invalid_request', issues: err.issues });
     app.log.error(err);
     return reply.status(500).send({ error: 'internal_error' });
   });
 
+  /** Liveness: the process answers. */
   app.get('/health', async () => ({ ok: true }));
+  /** Readiness: the database answers too. Point the load balancer / uptime monitor here. */
+  app.get('/health/ready', async (_req, reply) => {
+    try {
+      await opts.db.query('SELECT 1');
+      return { ok: true, routing: routing?.name ?? 'custom' };
+    } catch {
+      return reply.status(503).send({ ok: false, error: 'database_unreachable' });
+    }
+  });
 
   registerAuth(app, opts.db, opts.auth ?? authOptionsFromEnv(process.env, (m) => app.log.info(m)));
 
@@ -184,7 +198,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     app.addHook('onClose', async () => clearInterval(timer));
   }
   const release = (id: string) => { payments?.releaseTrip(id).catch((e) => app.log.error(e)); };
-  const live = registerLive(app, { db: opts.db, repo, store, options: { ...opts.live, onUnfulfilled: release }, notifier, payments });
+  const live = registerLive(app, { db: opts.db, repo, store, options: { eta, ...opts.live, onUnfulfilled: release }, notifier, payments });
   const texts = opts.texts ?? textSenderFromEnv(process.env, (m) => app.log.info(m));
   registerV2(app, { db: opts.db, repo, store, texts, price: (b) => price(QuoteBody.parse(b)), onTripCreated: (id) => live.dispatcher.start(id), payments });
   registerPayments(app, { db: opts.db, payments, onAuthorized: (id) => live.dispatcher.start(id) });
@@ -216,6 +230,46 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     return updated;
   });
 
+  // ---------------------------------------------------------------- driver accounts (staff)
+  // A new driver account is pending_review and cannot go online until staff approve it here,
+  // after reviewing the driver's documents in the permit queue. Suspending takes the driver offline at once.
+  app.get('/v1/admin/drivers', async (req, reply) => {
+    if (!requireRole(req, reply, 'admin')) return reply;
+    const { status } = z.object({ status: z.enum(['pending_review', 'approved', 'suspended']).optional() }).parse(req.query);
+    const { rows } = await opts.db.query(
+      `SELECT d.id, u.full_name, u.phone_e164 AS phone, d.driver_class, d.vehicle_type, d.status, d.taxi_approved,
+              d.active_mode, d.created_at,
+              count(p.*) FILTER (WHERE p.verified_status = 'verified')::int AS documents_verified,
+              count(p.*) FILTER (WHERE p.verified_status = 'pending')::int  AS documents_pending,
+              count(p.*) FILTER (WHERE p.verified_status = 'rejected')::int AS documents_rejected
+         FROM drivers d JOIN users u ON u.id = d.user_id
+         LEFT JOIN driver_permits p ON p.driver_id = d.id
+        WHERE ($1::text IS NULL OR d.status = $1)
+        GROUP BY d.id, u.id ORDER BY d.created_at DESC LIMIT 500`, [status ?? null]);
+    return rows;
+  });
+
+  app.post('/v1/admin/drivers/:id/status', async (req, reply) => {
+    if (!requireRole(req, reply, 'admin')) return reply;
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const { status } = z.object({ status: z.enum(['approved', 'suspended']) }).parse(req.body);
+    const docs = (await opts.db.query(
+      `SELECT count(*) FILTER (WHERE verified_status = 'verified')::int AS verified,
+              count(*) FILTER (WHERE verified_status = 'pending')::int AS pending
+         FROM driver_permits WHERE driver_id = $1`, [id])).rows[0];
+    if (status === 'approved' && (docs.pending > 0 || docs.verified === 0)) {
+      // Review every document first, so nobody is approved on an unread file.
+      return reply.status(409).send({ error: 'documents_not_reviewed', verified: docs.verified, pending: docs.pending });
+    }
+    const row = (await opts.db.query(
+      `UPDATE drivers SET status = $2, active_mode = CASE WHEN $2 = 'suspended' THEN 'offline' ELSE active_mode END
+        WHERE id = $1 RETURNING id, status, active_mode, taxi_approved`, [id, status])).rows[0];
+    if (!row) return reply.status(404).send({ error: 'driver_not_found' });
+    await live.dispatcher.refreshDriver(id);
+    req.log.info({ driver: id, status, by: req.auth?.userId }, 'driver account status changed');
+    return row;
+  });
+
   // ---------------------------------------------------------------- onboarding schema
   app.get('/v1/onboarding/schema', async (req, reply) => {
     const q = OnboardingQuery.parse(req.query);
@@ -227,6 +281,16 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   });
 
   return Object.assign(app, { live, payments });
+}
+
+/** CORS_ORIGIN as a list. Production must name its origins. */
+export function corsOrigins(env: Record<string, string | undefined>): string[] | '*' {
+  const raw = (env.CORS_ORIGIN ?? '').trim();
+  if (!raw || raw === '*') {
+    if (env.NODE_ENV === 'production') throw new Error('Set CORS_ORIGIN to the admin portal origin(s) in production, e.g. https://admin.example.ca');
+    return '*';
+  }
+  return raw.split(',').map((o) => o.trim().replace(/\/$/, '')).filter(Boolean);
 }
 
 export function createPool(url = process.env.DATABASE_URL) {
