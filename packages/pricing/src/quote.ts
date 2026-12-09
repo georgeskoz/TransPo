@@ -47,11 +47,13 @@ export function quote(tariff: TariffProfile, taxRules: TaxRules, input: QuoteInp
     throw new Error(`Tariff ${tariff.id} is for ${tariff.service_type}, not ${input.service_type}`);
   }
   const components = taxRules.components;
-  const surge = Math.min(Math.max(input.surge_multiplier ?? 1, 1), tariff.max_surge_multiplier);
+  // Taxis never surge (Georges's rule, and the regulated meter); deliveries may, up to the tariff cap.
+  const surge = input.service_type === 'taxi' ? 1 : Math.min(Math.max(input.surge_multiplier ?? 1, 1), tariff.max_surge_multiplier);
 
   // 1. Meter (gross if the tariff is tax-included, otherwise pre-tax)
-  const rawMeter = meterAmount(tariff, input.distance_m, input.wait_seconds) * tariff.multiplier * surge;
-  const meterCents = Math.max(roundCents(rawMeter), tariff.min_fare_cents);
+  // The minimum fare applies before demand pricing, so a short trip surges like a long one.
+  const rawMeter = Math.max(meterAmount(tariff, input.distance_m, input.wait_seconds) * tariff.multiplier, tariff.min_fare_cents) * surge;
+  const meterCents = roundCents(rawMeter);
 
   const taxes = new Map<string, number>(components.map((c) => [c.code, 0]));
   let farePreTax: number;
@@ -126,6 +128,7 @@ export function quote(tariff: TariffProfile, taxRules: TaxRules, input: QuoteInp
     tip_cents: tip,
     total_cents: totalBeforeTip + tip,
     meter_display_cents: meterCents,
+    surge_multiplier: surge,
     driver_payout: {
       platform_fee_cents: platformFee,
       net_to_driver_cents: farePreTax + surchargeTotal + tip - platformFee,

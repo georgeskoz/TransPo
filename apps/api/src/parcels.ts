@@ -1,0 +1,257 @@
+/**
+ * Package delivery: parcel details at booking, proof of delivery (PIN or photo), and the public
+ * tracking link the sender shares with the recipient.
+ */
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import type { FastifyInstance } from 'fastify';
+import type pg from 'pg';
+import { z } from 'zod';
+import { MAX_PARCEL_KG } from '@transpo/pricing';
+import { requireDriver, requireRole } from './auth';
+import type { ObjectStore } from './storage';
+import type { LiveHub } from './live/hub';
+import type { Dispatcher } from './live/dispatcher';
+
+export const ProofRequired = z.enum(['pin', 'photo', 'pin_or_photo']);
+export type ProofRequired = z.infer<typeof ProofRequired>;
+
+/** Parcel part of a booking (POST /v1/trips with service_type 'parcel'). */
+export const ParcelBody = z.object({
+  size: z.enum(['small', 'medium', 'large']),
+  weight_kg: z.number().positive().max(MAX_PARCEL_KG),
+  recipient_name: z.string().trim().min(1).max(120),
+  recipient_phone: z.string().min(7).max(30),
+  /** Where and how to collect it: "Buzz 204, parcel is with the concierge". */
+  pickup_instructions: z.string().max(500).optional(),
+  /** Where and how to hand it over: "Side door, leave in the mailbox if no answer". */
+  dropoff_instructions: z.string().max(500).optional(),
+  /** Older apps send `instructions`; it means drop-off instructions. */
+  instructions: z.string().max(500).optional(),
+  is_express: z.boolean().default(false),
+  /** PIN: hand to the recipient. Photo: leave at the door. pin_or_photo: PIN if someone answers. */
+  proof_required: ProofRequired.default('pin'),
+  /** Text the recipient the tracking link (and PIN). On by default. */
+  notify_recipient: z.boolean().default(true),
+});
+export type ParcelBody = z.infer<typeof ParcelBody>;
+
+export const needsPin = (p: ProofRequired) => p !== 'photo';
+
+// ----------------------------------------------------------------------------- tracking tokens
+
+/** 144-bit random token for the public link. Only its hash is stored. */
+export function newTrackingToken(): { token: string; hash: string } {
+  const token = randomBytes(18).toString('base64url');
+  return { token, hash: hashToken(token) };
+}
+export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
+
+export function trackingUrl(token: string, base = process.env.PUBLIC_TRACKING_BASE_URL ?? 'http://localhost:8081/track') {
+  return `${base.replace(/\/$/, '')}/${token}`;
+}
+
+/** How long a link keeps working after the delivery ends. */
+export const TRACKING_GRACE_MS = 48 * 3600 * 1000;
+
+// ----------------------------------------------------------------------------- recipient texts
+
+export interface TextMessage { to: string; body: string }
+export interface TextSender { send(m: TextMessage): Promise<void> }
+
+/** Twilio Programmable Messaging; null when not configured. */
+export function twilioTextSender(env = process.env, fetchImpl: typeof fetch = fetch): TextSender | null {
+  const sid = env.TWILIO_ACCOUNT_SID, token = env.TWILIO_AUTH_TOKEN, from = env.TWILIO_FROM;
+  if (!sid || !token || !from) return null;
+  return {
+    async send(m) {
+      const res = await fetchImpl(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
+        method: 'POST',
+        headers: { authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}`, 'content-type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({ To: m.to, From: from, Body: m.body }),
+      });
+      if (!res.ok) throw new Error(`twilio ${res.status}`);
+    },
+  };
+}
+
+export function textSenderFromEnv(env = process.env, log: (msg: string) => void = console.log): TextSender {
+  return twilioTextSender(env) ?? { async send(m) { log(`[sms] ${m.to}: ${m.body}`); } };
+}
+
+/** Bilingual, since we don't know the recipient's language. */
+export function recipientText(p: { sender: string | null; url: string; pin?: string }) {
+  const who = firstName(p.sender) || 'TransPo'; // first name only: the text may be forwarded
+  const pinFr = p.pin ? ` Code de remise : ${p.pin}.` : '';
+  const pinEn = p.pin ? ` Delivery code: ${p.pin}.` : '';
+  return `${who} vous envoie un colis.${pinFr} Suivi : ${p.url}\n${who} is sending you a parcel.${pinEn} Track: ${p.url}`;
+}
+
+/** E.164 for North American numbers typed loosely ("819 555-0100"). Others are passed as typed. */
+export function toE164(phone: string): string {
+  const d = phone.replace(/\D/g, '');
+  if (d.length === 10) return `+1${d}`;
+  if (d.length === 11 && d.startsWith('1')) return `+${d}`;
+  return phone.trim().startsWith('+') ? `+${d}` : phone.trim();
+}
+
+// ----------------------------------------------------------------------------- proof of delivery
+
+export const POD_TYPES: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/heic': 'heic', 'image/webp': 'webp' };
+export const MAX_POD_BYTES = 10 * 1024 * 1024;
+export const podPrefix = (tripId: string) => `pod/${tripId}/`;
+
+export const ProofBody = z.object({
+  pin: z.string().regex(/^\d{4}$/).optional(),
+  /** From POST /v1/trips/:id/proof-photo/upload-url, after the photo was PUT there. */
+  photo_key: z.string().max(200).optional(),
+});
+
+export class ProofError extends Error {
+  constructor(public status: number, public code: string) { super(code); }
+}
+
+/**
+ * Checks the courier's proof against what the sender asked for and records it.
+ * Runs inside the transaction that marks the trip completed.
+ */
+export async function recordDelivery(client: pg.PoolClient, store: ObjectStore, tripId: string, proof: z.infer<typeof ProofBody>) {
+  const p = (await client.query(
+    `SELECT proof_required, otp_hash IS NOT NULL AS has_pin FROM parcels WHERE trip_id = $1 FOR UPDATE`, [tripId])).rows[0];
+  if (!p) throw new ProofError(404, 'parcel_not_found');
+  const required: ProofRequired = p.proof_required;
+  const pinAllowed = needsPin(required) && p.has_pin;
+  const photoAllowed = required !== 'pin';
+
+  if (proof.pin && pinAllowed) {
+    const ok = await client.query(
+      `UPDATE parcels SET delivered_at = now(), pod_method = 'pin' WHERE trip_id = $1 AND otp_hash = crypt($2, otp_hash) RETURNING id`, [tripId, proof.pin]);
+    if (!ok.rowCount) throw new ProofError(422, 'wrong_delivery_pin');
+    return 'pin' as const;
+  }
+  if (proof.photo_key && photoAllowed) {
+    if (!proof.photo_key.startsWith(podPrefix(tripId))) throw new ProofError(422, 'invalid_photo_key');
+    const obj = await store.head(proof.photo_key);
+    if (!obj) throw new ProofError(422, 'photo_missing');
+    if (obj.size > MAX_POD_BYTES) {
+      await store.delete(proof.photo_key);
+      throw new ProofError(413, 'file_too_large');
+    }
+    await client.query(
+      `UPDATE parcels SET delivered_at = now(), pod_method = 'photo', pod_storage_key = $2 WHERE trip_id = $1`, [tripId, proof.photo_key]);
+    return 'photo' as const;
+  }
+  const code = required === 'pin' ? 'delivery_pin_required' : required === 'photo' ? 'delivery_photo_required' : 'delivery_proof_required';
+  throw new ProofError(400, code);
+}
+
+// ----------------------------------------------------------------------------- routes
+
+export function registerParcels(app: FastifyInstance, deps: { db: pg.Pool; store: ObjectStore; hub: LiveHub; dispatcher: Dispatcher }) {
+  const { db, store, hub, dispatcher } = deps;
+  const Id = z.object({ id: z.string().uuid() });
+
+  /** Courier: where to PUT the doorstep photo. Only while carrying the parcel. */
+  app.post('/v1/trips/:id/proof-photo/upload-url', async (req, reply) => {
+    const me = await requireDriver(req, reply, db);
+    if (!me) return reply;
+    const { id } = Id.parse(req.params);
+    const { content_type } = z.object({ content_type: z.string() }).parse(req.body);
+    const ext = POD_TYPES[content_type];
+    if (!ext) return reply.status(415).send({ error: 'unsupported_type', accepted: Object.keys(POD_TYPES) });
+    const row = await dispatcher.trip(id);
+    if (!row || row.driver_id !== me.driverId || row.service_type !== 'parcel') return reply.status(404).send({ error: 'trip_not_found' });
+    if (row.status !== 'picked_up') return reply.status(409).send({ error: 'not_carrying_parcel', status: row.status });
+    if (row.proof_required === 'pin') return reply.status(409).send({ error: 'photo_not_accepted', proof_required: 'pin' });
+    const key = `${podPrefix(id)}${randomUUID()}.${ext}`;
+    return { storage_key: key, max_bytes: MAX_POD_BYTES, ...(await store.signUpload(key, content_type)) };
+  });
+
+  /** Sender (or the courier who delivered it): how it was delivered, with a short-lived photo link. */
+  app.get('/v1/trips/:id/proof', async (req, reply) => {
+    const a = req.auth;
+    if (!a) return reply.status(401).send({ error: 'unauthenticated' });
+    const { id } = Id.parse(req.params);
+    const row = await dispatcher.trip(id);
+    let allowed = !!row && a.role === 'rider' && row.customer_id === a.userId;
+    if (row && !allowed && a.role === 'driver') {
+      const d = (await db.query(`SELECT id FROM drivers WHERE user_id = $1`, [a.userId])).rows[0];
+      allowed = !!d && row.driver_id === d.id;
+    }
+    if (!row || !allowed || row.service_type !== 'parcel') return reply.status(404).send({ error: 'trip_not_found' });
+    const p = (await db.query(
+      `SELECT pod_method, pod_storage_key, delivered_at, picked_up_at FROM parcels WHERE trip_id = $1`, [id])).rows[0];
+    if (!p?.delivered_at) return reply.status(404).send({ error: 'not_delivered_yet' });
+    const photo = p.pod_storage_key ? await store.signDownload(p.pod_storage_key) : null;
+    return { method: p.pod_method, delivered_at: p.delivered_at, picked_up_at: p.picked_up_at, photo_url: photo?.url ?? null, photo_expires_at: photo?.expires_at ?? null };
+  });
+
+  /** Sender: a fresh tracking link. The old one stops working. */
+  app.post('/v1/trips/:id/tracking-link', async (req, reply) => {
+    const me = requireRole(req, reply, 'rider');
+    if (!me) return reply;
+    const { id } = Id.parse(req.params);
+    const { token, hash } = newTrackingToken();
+    const { rowCount } = await db.query(
+      `UPDATE parcels p SET tracking_token_hash = $3 FROM trips t
+        WHERE p.trip_id = t.id AND t.id = $1 AND t.customer_id = $2`, [id, me.userId, hash]);
+    if (!rowCount) return reply.status(404).send({ error: 'trip_not_found' });
+    return { tracking_token: token, tracking_url: trackingUrl(token) };
+  });
+
+  /**
+   * Public tracking page data. No sign-in: whoever has the link sees the status, the drop-off
+   * address and, once the parcel is on its way, the courier's position and ETA. The pickup
+   * address and the courier's position before pickup stay hidden (they would reveal where the
+   * sender is). Links stop working 48 hours after the delivery ends.
+   */
+  app.get('/v1/track/:token', async (req, reply) => {
+    const { token } = z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{20,64}$/) }).safeParse(req.params).data ?? {};
+    reply.header('cache-control', 'no-store').header('referrer-policy', 'no-referrer');
+    if (!token) return reply.status(404).send({ error: 'tracking_not_found' });
+    const r = (await db.query(
+      `SELECT t.id, t.status, t.driver_id, t.dropoff_address, t.requested_at, t.completed_at, t.cancelled_at,
+              ST_Y(t.dropoff_point::geometry) AS dropoff_lat, ST_X(t.dropoff_point::geometry) AS dropoff_lng,
+              p.tier, p.size, p.is_express, p.recipient_name, p.picked_up_at, p.delivered_at, p.pod_method, p.proof_required,
+              u.full_name AS sender_name
+         FROM parcels p JOIN trips t ON t.id = p.trip_id JOIN users u ON u.id = t.customer_id
+        WHERE p.tracking_token_hash = $1`, [hashToken(token)])).rows[0];
+    if (!r) return reply.status(404).send({ error: 'tracking_not_found' });
+    const ended = r.completed_at ?? r.cancelled_at;
+    if (ended && Date.now() - new Date(ended).getTime() > TRACKING_GRACE_MS) return reply.status(410).send({ error: 'tracking_expired' });
+
+    const dropoff = { lat: r.dropoff_lat, lng: r.dropoff_lng };
+    const enRoute = r.status === 'picked_up' && r.driver_id;
+    const courier = enRoute ? hub.location(r.driver_id) : null;
+    return {
+      status: trackingStatus(r.status),
+      trip_status: r.status,
+      parcel: { size: r.tier ?? r.size, is_express: r.is_express },
+      sender_first_name: firstName(r.sender_name),
+      recipient_first_name: firstName(r.recipient_name),
+      dropoff_address: r.dropoff_address,
+      dropoff,
+      courier_location: courier,
+      eta_sec: enRoute ? hub.etaTo(r.driver_id, dropoff) : null,
+      proof_method: r.delivered_at ? r.pod_method : null,
+      needs_pin: r.proof_required !== 'photo' && !r.delivered_at && !ended,
+      timeline: {
+        requested_at: r.requested_at, picked_up_at: r.picked_up_at, delivered_at: r.delivered_at,
+        cancelled_at: r.status === 'cancelled' ? r.cancelled_at : null,
+      },
+    };
+  });
+}
+
+/** Simplified status for the public page. */
+export function trackingStatus(s: string): 'finding_courier' | 'courier_assigned' | 'on_the_way' | 'delivered' | 'cancelled' | 'not_delivered' {
+  switch (s) {
+    case 'requested': return 'finding_courier';
+    case 'matched': case 'arrived': return 'courier_assigned';
+    case 'picked_up': return 'on_the_way';
+    case 'completed': return 'delivered';
+    case 'cancelled': return 'cancelled';
+    default: return 'not_delivered';
+  }
+}
+
+const firstName = (n: string | null) => (n ? n.trim().split(/\s+/)[0] ?? null : null);

@@ -93,6 +93,8 @@ export interface Quote {
   total_cents: number;
   /** What the rider sees on a tax-included meter (CTQ), for receipts. */
   meter_display_cents: number;
+  /** Demand multiplier applied to the fare (always 1 for taxis). */
+  surge_multiplier: number;
   driver_payout: {
     platform_fee_cents: number;
     /** Fare + taxable surcharges + tip - platform fee. Taxes and fees are remitted separately. */

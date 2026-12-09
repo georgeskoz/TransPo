@@ -92,11 +92,11 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
     show(undefined);
   }, []);
 
-  const advance = useCallback(async (trip: LiveTrip, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', pin?: string) => {
+  const advance = useCallback(async (trip: LiveTrip, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', proof?: { pin?: string; photo_key?: string }) => {
     const taxi = trip.service_type === 'taxi';
     // Taxi: the meter's reading goes with the drop-off; the API checks it and charges the rider.
     const meter = taxi && status === 'completed' ? await tripMeterReading(trip.id) : null;
-    const next = await api.updateTripStatus(trip.id, status, pin, meter ?? undefined);
+    const next = await api.updateTripStatus(trip.id, status, proof, meter ?? undefined);
     if (taxi && status === 'in_progress') await startTripMeter(trip.id);
     if (status === 'completed') await clearTripMeter(trip.id);
     setTrips((list) => list.map((t) => (t.id === next.id ? { ...t, ...next } : t)).filter(isActive));

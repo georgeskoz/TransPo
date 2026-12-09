@@ -88,7 +88,7 @@ describe.skipIf(!url)('API (PostGIS)', () => {
       const body = res.json();
       expect(body.estimate.fees).toEqual([]);
       expect(body.estimate.taxes.map((t: any) => t.code)).toEqual(['GST', 'QST']);
-      expect(body.estimate.fare_cents).toBe(450 + 1450);
+      expect(body.estimate.fare_cents).toBe(450 + 9 * 100); // $4.50 for the first km, $1 for each of the next 9
       expect(body.pricing).toEqual({ basis: 'upfront', hold_cents: body.estimate.total_cents });
     });
 

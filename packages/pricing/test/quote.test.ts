@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { backOutTax, quote, roundCents, selectTariff, mergeTaxRules, inWindow } from '../src/index';
 import {
-  CTQ_DAY, CTQ_NIGHT, OTTAWA_TAXI, OTTAWA_TAXI_INCREMENT, PARCEL_DAY, PARCEL_NIGHT,
+  CTQ_DAY, CTQ_NIGHT, OTTAWA_TAXI, OTTAWA_TAXI_INCREMENT, PARCEL_V1_DAY, PARCEL_V1_NIGHT,
   QC_TAX, ON_TAX, OTTAWA_TAX,
 } from '../src/presets';
 
@@ -88,19 +88,19 @@ describe('Ottawa taxi (By-law 2016-272, HST on top)', () => {
 
 describe('Parcel delivery', () => {
   it('never charges passenger-only fees like the QC redevance', () => {
-    const q = quote(PARCEL_DAY, QC_TAX, { service_type: 'parcel', operator_type: 'ptc', distance_m: 10_000, wait_seconds: 240 });
+    const q = quote(PARCEL_V1_DAY, QC_TAX, { service_type: 'parcel', operator_type: 'ptc', distance_m: 10_000, wait_seconds: 240 });
     expect(q.fees).toHaveLength(0);
     expect(q.fare_cents).toBe(450 + 1450 + 140);
   });
 
   it('applies the 1.10x night multiplier', () => {
-    const q = quote(PARCEL_NIGHT, QC_TAX, { service_type: 'parcel', operator_type: 'ptc', distance_m: 10_000, wait_seconds: 240 });
+    const q = quote(PARCEL_V1_NIGHT, QC_TAX, { service_type: 'parcel', operator_type: 'ptc', distance_m: 10_000, wait_seconds: 240 });
     expect(q.fare_cents).toBe(2244);
     expect(q.taxes.map((t) => t.amount_cents)).toEqual([112, 224]);
   });
 
   it('rejects a tariff for the wrong service', () => {
-    expect(() => quote(PARCEL_DAY, QC_TAX, { service_type: 'taxi', operator_type: 'taxi', distance_m: 1, wait_seconds: 0 })).toThrow();
+    expect(() => quote(PARCEL_V1_DAY, QC_TAX, { service_type: 'taxi', operator_type: 'taxi', distance_m: 1, wait_seconds: 0 })).toThrow();
   });
 });
 
@@ -111,7 +111,7 @@ describe('surge and minimum fare', () => {
   });
 
   it('enforces the minimum fare', () => {
-    const q = quote({ ...PARCEL_DAY, min_fare_cents: 800 }, ON_TAX, { service_type: 'parcel', operator_type: 'ptc', distance_m: 100, wait_seconds: 0 });
+    const q = quote({ ...PARCEL_V1_DAY, min_fare_cents: 800 }, ON_TAX, { service_type: 'parcel', operator_type: 'ptc', distance_m: 100, wait_seconds: 0 });
     expect(q.fare_cents).toBe(800);
   });
 });
