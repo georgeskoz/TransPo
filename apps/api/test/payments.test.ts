@@ -7,6 +7,7 @@ import { buildApp, createPool, type RouteProvider } from '../src/app';
 import { bundledSchema } from '../src/schemas';
 import { FakeGateway } from '../src/payments/fake-gateway';
 import { paymentsConfigFromEnv } from '../src/payments/config';
+import { meterHoldCents } from '@transpo/pricing';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 5_000, duration_s: 600 }; } };
@@ -181,12 +182,19 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
   });
 
   // ---------------------------------------------------------------- booking, meter cap, receipt
-  it('holds the upfront price at booking and charges the meter when it comes in lower', async () => {
+  /** The meter ran for `minutes` before drop-off (tests complete trips within milliseconds). */
+  const meterRanFor = (tripId: string, minutes: number) =>
+    db.query(`UPDATE trips SET started_at = now() - make_interval(mins => $2) WHERE id = $1`, [tripId, minutes]);
+
+  it('holds the estimate plus room for traffic, and charges the meter when it comes in lower', async () => {
     await app.inject({ method: 'PUT', url: '/v1/drivers/me/tax-numbers', payload: { gst_hst_number: '123456789 RT 0001' }, headers: h.driver });
     const trip = await ride();
-    expect(trip.payment).toEqual({ status: 'authorized', amount_cents: trip.total_cents });
-    expect((await paymentRow(trip.id)).authorized_cents).toBe(trip.total_cents);
+    const hold = meterHoldCents((await db.query(`SELECT quote FROM trips WHERE id = $1`, [trip.id])).rows[0].quote);
+    expect(hold).toBeGreaterThanOrEqual(trip.total_cents + 1000);
+    expect(trip.payment).toEqual({ status: 'authorized', amount_cents: hold });
+    expect((await paymentRow(trip.id)).authorized_cents).toBe(hold);
 
+    await meterRanFor(trip.id, 10);
     const done = await post(`/v1/trips/${trip.id}/status`, { status: 'completed', meter: { distance_m: 2_000, wait_seconds: 0 } }, h.driver);
     expect(done.statusCode).toBe(200);
     const charged = done.json().payment.charged_cents;
@@ -195,10 +203,14 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
 
     const pay = await paymentRow(trip.id);
     expect(pay).toMatchObject({ status: 'captured', captured_cents: charged });
-    expect(gateway.intents.get(pay.stripe_payment_intent_id)!.captured_cents).toBe(charged);
+    expect(gateway.intents.get(pay.stripe_payment_intent_id)!.captured_cents).toBe(charged); // the rest of the hold is released
+    // No GPS trail in this test: the phone reading is used, capped by the time the meter ran.
+    const row = (await db.query(`SELECT meter, distance_m FROM trips WHERE id = $1`, [trip.id])).rows[0];
+    expect(row.meter).toMatchObject({ source: 'device_unverified', distance_m: 2_000, device: { distance_m: 2_000 } });
+    expect(row.distance_m).toBe(2_000);
 
     const receipt = (await get(`/v1/trips/${trip.id}/receipt`, h.rider)).json();
-    expect(receipt).toMatchObject({ total_cents: charged, upfront_total_cents: trip.total_cents, capped_by_meter: true, currency: 'CAD' });
+    expect(receipt).toMatchObject({ total_cents: charged, estimate_total_cents: trip.total_cents, fare_basis: 'meter', meter: { distance_m: 2_000, wait_seconds: 0 }, currency: 'CAD' });
     expect(receipt.receipt_number).toBeGreaterThan(0);
     expect(receipt.lines.map((l: any) => l.code)).toEqual(['FARE', 'HST', 'TIP']);
     expect(receipt.lines.reduce((s: number, l: any) => s + l.amount_cents, 0)).toBe(charged);
@@ -214,11 +226,45 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     expect(final.driver_payout.platform_fee_cents).toBe(Math.round(final.fare_cents * 0.2));
   });
 
-  it('never charges above the upfront price when the meter ran higher', async () => {
+  it('charges a meter above the hold: the hold in full, the rest as a second charge, and pays the driver from both', async () => {
     const trip = await ride();
+    await meterRanFor(trip.id, 40);
     const done = await post(`/v1/trips/${trip.id}/status`, { status: 'completed', meter: { distance_m: 25_000, wait_seconds: 900 } }, h.driver);
-    expect(done.json().payment).toEqual({ status: 'captured', charged_cents: trip.total_cents });
-    expect((await get(`/v1/trips/${trip.id}/receipt`, h.rider)).json().capped_by_meter).toBe(false);
+    const owed = (await db.query(`SELECT charged_cents FROM trips WHERE id = $1`, [trip.id])).rows[0].charged_cents;
+    const fare = await paymentRow(trip.id), extra = await paymentRow(trip.id, 'fare_extra');
+    expect(owed).toBeGreaterThan(fare.authorized_cents);
+    expect(fare).toMatchObject({ status: 'captured', captured_cents: fare.authorized_cents });
+    expect(extra).toMatchObject({ status: 'captured', captured_cents: owed - fare.authorized_cents });
+    expect(done.json().payment).toMatchObject({ status: 'captured', charged_cents: owed, extra_status: 'captured' });
+    expect((await get(`/v1/trips/${trip.id}/receipt`, h.rider)).json()).toMatchObject({ total_cents: owed, fare_basis: 'meter' });
+
+    const final = (await db.query(`SELECT final_quote FROM trips WHERE id = $1`, [trip.id])).rows[0].final_quote;
+    const share = final.fare_cents - final.driver_payout.platform_fee_cents + final.tax_total_cents + final.tip_cents;
+    const a = await transferRow(trip.id), b = await transferRow(trip.id, 'fare_extra');
+    expect(a.amount_cents).toBeLessThanOrEqual(fare.captured_cents);
+    expect(a.amount_cents + (b?.amount_cents ?? 0)).toBe(share);
+  });
+
+  it('cuts a phone meter down to what the GPS trail supports', async () => {
+    const trip = await ride();
+    // The driver app prices its live meter with the trip's own tariff and taxes.
+    const rates = (await get(`/v1/trips/${trip.id}/meter`, h.driver)).json();
+    expect(rates).toMatchObject({ trip_id: trip.id, operator_type: 'taxi', tariff: { service_type: 'taxi' }, tax_rules: { components: [expect.objectContaining({ code: 'HST' })] } });
+    expect(rates.started_at).toBeTruthy();
+    expect((await get(`/v1/trips/${trip.id}/meter`, h.rider)).statusCode).toBe(403);
+    await meterRanFor(trip.id, 10);
+    // The server recorded about 3.3 km of driving (24 km/h) during those 10 minutes.
+    await db.query(
+      `INSERT INTO trip_locations (trip_id, driver_id, point, recorded_at)
+       SELECT $1, $2, ST_SetSRID(ST_MakePoint(-75.70, 45.40 + i * 0.0003), 4326)::geography, now() - interval '9 minutes' + i * interval '5 seconds'
+         FROM generate_series(0, 100) AS i`, [trip.id, DRIVER]);
+    await post(`/v1/trips/${trip.id}/status`, { status: 'completed', meter: { distance_m: 12_000, wait_seconds: 60 } }, h.driver);
+    const m = (await db.query(`SELECT meter FROM trips WHERE id = $1`, [trip.id])).rows[0].meter;
+    expect(m.source).toBe('device_adjusted');
+    expect(m.trail.distance_m).toBeGreaterThan(3_200);
+    expect(m.trail.distance_m).toBeLessThan(3_450);
+    expect(m.distance_m).toBe(Math.round(m.trail.distance_m * 1.15 + 500));
+    expect(m.device).toEqual({ distance_m: 12_000, wait_seconds: 60 });
   });
 
   // ---------------------------------------------------------------- payouts

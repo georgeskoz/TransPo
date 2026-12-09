@@ -73,12 +73,14 @@ describe.skipIf(!url)('API (PostGIS)', () => {
       expect(res.json().estimate.meter_display_cents).toBe(470 + 2350);
     });
 
-    it('prices an Ottawa pickup with HST and the PTC accessibility fee for app trips', async () => {
+    it('prices an Ottawa pickup as a metered taxi estimate with HST, even when upfront app pricing is asked for', async () => {
       const res = await post('/v1/quotes', { service_type: 'taxi', operator_type: 'ptc', pickup: PARLIAMENT, dropoff: LAC_LEAMY, requested_at: DAY, expected_wait_seconds: 240 });
       const body = res.json();
       expect(body.jurisdiction[0]).toBe('CA-ON-OTTAWA');
       expect(body.estimate.taxes).toEqual([expect.objectContaining({ code: 'HST', amount_cents: 349 })]);
-      expect(body.estimate.total_before_tip_cents).toBe(2686 + 349 + 10);
+      expect(body.estimate.fees).toEqual([]); // no PTC accessibility fee: taxis are metered taxis
+      expect(body.estimate.total_before_tip_cents).toBe(2686 + 349);
+      expect(body.pricing).toEqual({ basis: 'meter', range: { low_cents: 3000, high_cents: 3700 }, hold_cents: 4100 });
     });
 
     it('prices parcels from the national parcel tariff with local tax and no passenger fees', async () => {
@@ -87,6 +89,7 @@ describe.skipIf(!url)('API (PostGIS)', () => {
       expect(body.estimate.fees).toEqual([]);
       expect(body.estimate.taxes.map((t: any) => t.code)).toEqual(['GST', 'QST']);
       expect(body.estimate.fare_cents).toBe(450 + 1450);
+      expect(body.pricing).toEqual({ basis: 'upfront', hold_cents: body.estimate.total_cents });
     });
 
     it('uses the official city limits: Aylmer and Hull are Quebec, ByWard and downtown Ottawa are Ontario', async () => {

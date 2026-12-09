@@ -89,9 +89,11 @@ Production storage (`STORAGE_DRIVER=s3`, see `.env.example`):
 
 ### Payments
 
-Riders save a card through Stripe's card sheet, and booking holds the upfront price on it. At
-drop-off the API charges the final price: for taxis, never more than the upfront price, and the
-meter instead when the meter came in lower. It then stores a receipt and pays the driver's share
+Riders save a card through Stripe's card sheet. **Taxi rides are paid on the meter**: the rider
+sees an estimate (a range), booking holds the estimate plus room for traffic, the driver app's
+meter runs from "Start trip" to drop-off, and the API charges the meter after checking it against
+the GPS trail (anything above the hold is a second charge to the same card). **Parcels** have an
+upfront price, held at booking and charged at delivery. The API then stores a receipt and pays the driver's share
 to their Stripe Connect account. Holds are released on cancellation, and staff can refund from
 the admin portal. Without Stripe keys payments are off; `PAYMENTS_PROVIDER=fake` runs the whole flow
 locally without a Stripe account. Setup, settings and the Stripe account checklist:

@@ -19,7 +19,7 @@ export default function TripsScreen() {
         <Card key={t.id}>
           <Text style={{ fontSize: 16, fontWeight: '700' }}>{(t as typeof t & { summary?: string }).summary}</Text>
           <Row label={s.status} value={s.tripStatus[t.status]} />
-          <Row label={s.total} value={money(t.total_cents, locale)} />
+          <Row label={t.service_type === 'taxi' ? s.estimate : s.total} value={money(t.total_cents, locale)} />
           {t.status === 'completed' && !api.demo ? <TripReceipt tripId={t.id} /> : null}
         </Card>
       ))}
