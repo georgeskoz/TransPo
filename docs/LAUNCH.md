@@ -1,0 +1,340 @@
+# Pilot launch: Ottawa / Gatineau
+
+How to take TransPo from this repository to a small, closed pilot: what to sign up for, what to
+apply for, how to deploy, and what still stands between the code and real riders.
+
+Written 2026-12-09. Prices, forms and lead times change: check each provider's page when you start.
+
+**Contents**
+1. [The pilot setup](#1-the-pilot-setup)
+2. [Accounts and keys to create](#2-accounts-and-keys-to-create)
+3. [Licences, tax and legal](#3-licences-tax-and-legal)
+4. [Deploy, step by step](#4-deploy-step-by-step)
+5. [Mobile apps: test builds and stores](#5-mobile-apps-test-builds-and-stores)
+6. [Running the pilot](#6-running-the-pilot)
+7. [Pilot limits and open gaps](#7-pilot-limits-and-open-gaps)
+
+---
+
+## 1. The pilot setup
+
+```
+ Rider app ─┐                        ┌─ Managed PostgreSQL 16 + PostGIS (Toronto, daily backups)
+ Driver app ┼─ https://api.<domain> ─┤
+            │      (Caddy → API)     ├─ S3 bucket, private (AWS ca-central-1, Montréal): driver documents
+ Staff ─────┴─ https://admin.<domain>│
+                 (Caddy → portal)    └─ Twilio (SMS) · SendGrid (email) · Stripe · Google Routes · Expo push
+```
+
+- **One Linux server** (for example a DigitalOcean droplet in Toronto, 2 vCPU / 4 GB) runs three
+  containers from `deploy/docker-compose.prod.yml`: the API, the admin portal, and Caddy, which
+  gets HTTPS certificates by itself.
+- **The database is managed**, not a container, so backups, point-in-time restore and upgrades are
+  handled for you. DigitalOcean Managed PostgreSQL runs in Toronto (TOR1) and supports PostGIS.
+  Any PostgreSQL 16 with PostGIS works (AWS RDS in ca-central-1 is the Montréal alternative).
+- **Driver documents** go to a private S3 bucket in Canada (`ca-central-1`).
+- Everything stays in Canada. Quebec's Law 25 still asks for a privacy assessment before personal
+  information leaves Quebec (Toronto counts), see [section 3](#privacy-and-consumer-law).
+
+Why one server: live dispatch keeps driver positions and offers in the API's memory, so there must be
+exactly **one** API process (see [section 7](#7-pilot-limits-and-open-gaps)). That is fine for a pilot
+of a few hundred drivers.
+
+---
+
+## 2. Accounts and keys to create
+
+Start the slow ones first (marked ⏳). All of these should be in the company's name, with a shared
+ops email (for example `ops@<domain>`), not a personal one.
+
+| # | Account | What it is for | Where the result goes | Lead time |
+|---|---|---|---|---|
+| 1 | **Domain name** | `api.` and `admin.` sub-domains, email sender | `API_DOMAIN`, `ADMIN_DOMAIN`, DNS | Minutes |
+| 2 | **DigitalOcean** (or AWS) | Server + managed PostgreSQL in Toronto | `DATABASE_URL` | Minutes |
+| 3 | **AWS** | Private S3 bucket for driver documents (ca-central-1), an IAM user limited to that bucket | `S3_*`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Minutes |
+| 4 | **Twilio** ⏳ | Sign-in codes by SMS (riders, drivers), parcel recipient texts | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` | Days to weeks (toll-free verification) |
+| 5 | **SendGrid** | Sign-in codes by email (staff) | `SENDGRID_API_KEY`, `EMAIL_FROM` | Hours (DNS) |
+| 6 | **Stripe** ⏳ | Card holds, charges, receipts, driver payouts (Connect) | `STRIPE_*`, see [PAYMENTS.md](PAYMENTS.md) | Test mode now; live needs business verification |
+| 7 | **Google Cloud** | Maps: address search in the rider app, road routes for prices and dispatch | `GOOGLE_ROUTES_API_KEY` (server), `EXPO_PUBLIC_GOOGLE_MAPS_KEY` (app) | Minutes |
+| 8 | **Expo / EAS** | Builds the iOS and Android apps, sends push notifications | `eas init` writes the project id | Minutes |
+| 9 | **Apple Developer Program** ⏳ | iOS builds, TestFlight, App Store, push (APNs key) | EAS credentials | Days to weeks for an organisation (needs a D-U-N-S number) |
+| 10 | **Google Play Console** ⏳ | Android builds, internal testing, Play Store | EAS submit | Days (identity checks) |
+| 11 | **Firebase** | Android push (FCM v1 service-account key) | Uploaded to EAS | Minutes |
+| 12 | **Uptime monitor** (UptimeRobot, Better Stack…) | Alert when the API is down | Watches `https://api.<domain>/health/ready` | Minutes |
+
+### Details per account
+
+**Twilio (SMS).** Upgrade from the trial (trial accounts only text verified numbers). In Canada,
+Twilio recommends application traffic on a **verified toll-free number** or a short code; carriers
+filter unregistered application traffic hard ([Twilio Canada guidelines](https://www.twilio.com/en-us/guidelines/ca/sms)).
+Buy a Canadian toll-free number, then submit **toll-free verification**
+([how](https://twilio.com/docs/sms/a2p-tollfree-verification-on-the-console)): use case "account
+verification / one-time passcodes and trip notifications", sample messages in French and English,
+and how users opt in (they type their number to sign in). A short code takes 12–16 weeks, so skip it
+for the pilot. Use an API key instead of the main auth token once things work.
+
+**SendGrid (email).** Authenticate your domain (Settings → Sender Authentication: three CNAME
+records), then create an API key with **Mail Send** permission only. `EMAIL_FROM` must use that
+domain, for example `no-reply@<domain>`.
+
+**Stripe.** Follow [PAYMENTS.md, "What you need to set up"](PAYMENTS.md#what-you-need-to-set-up-mr-kozah):
+Canada / CAD account, Connect (marketplace, Express accounts), webhook to
+`https://api.<domain>/v1/payments/webhook`, tax numbers. Keep **test keys** for the closed pilot
+until the licences in section 3 are granted; the API refuses live keys without `STRIPE_ALLOW_LIVE=1`.
+
+**Google Cloud (maps).** One project, billing on, two keys:
+- *Server key* → `GOOGLE_ROUTES_API_KEY`. Enable **Routes API** only; restrict the key to that API
+  and to the server's IP address. The API uses it to price every quote on the real road route and to
+  rank drivers by driving time. Without it the API refuses to start in production.
+- *App key* → `EXPO_PUBLIC_GOOGLE_MAPS_KEY`. Enable **Places API (New)**, **Geocoding API**,
+  **Routes API** and **Maps Static API**; restrict the key to those four APIs. Set a **daily quota**
+  on each API and a **budget alert**, because this key ships inside the app (see gap B3).
+
+**Expo / EAS, Apple, Google Play, Firebase.** See [section 5](#5-mobile-apps-test-builds-and-stores).
+
+---
+
+## 3. Licences, tax and legal
+
+You decided (2026-12-07) to run **both** an app platform and licensed-taxi dispatch. For the pilot I
+recommend starting with the **app platform only** (upfront prices), and adding metered taxi dispatch
+once the driver app's meter is connected to trips (gap A1). Each item below says which model needs it.
+
+### Ottawa (City of Ottawa, Vehicle-for-Hire By-law 2016-272)
+
+- **PTC licence** (app platform). A Private Transportation Company is anyone offering prearranged
+  rides from a point in Ottawa through an app; it needs a PTC licence, renewed every year
+  ([by-law](https://ottawa.ca/en/vehicle-hire-law-no-2016-272)). The application needs the City's form,
+  corporate documents, and the processing and licence fees in Schedule A. Ask By-law and Regulatory
+  Services (3-1-1) for the current PTC application package and fee schedule: the PTC sections also set
+  driver screening, vehicle and insurance rules and the trip data you must keep, and they decide what
+  the driver onboarding form in the app has to ask for.
+- **Accessibility fee**: $0.10 per PTC trip (already in the seed as `OTT_PTC_ACCESSIBILITY`).
+- **Taxicab broker licence** (only for dispatching licensed taxis): a permanent dispatch office in
+  Ottawa, 24/7 dispatch that takes phone calls, debit and credit cards in every taxi, dispatch records
+  kept 3 years, priority for accessible-taxi requests, and insurance of at least **$2M commercial
+  general liability** (City named as additional insured) and **$2M non-owned automobile**, with
+  30 days' notice of cancellation to the City (by-law s.35, s.68, s.84).
+- **YOW airport**: picking up at the Ottawa airport needs an agreement with the Ottawa Airport
+  Authority ([commercial ground transportation](https://www.yow.ca/business/commercial-ground-transportation)).
+  Until you have one, don't offer airport pickups.
+
+### Gatineau / Quebec (CTQ, SAAQ, Revenu Québec)
+
+- **Répondant authorization from the CTQ** (app platform). A répondant operates a transport system
+  with drivers and vehicles under its responsibility (Uber and Lyft are répondants) and can dispatch
+  its own requests ([Québec.ca](https://www.quebec.ca/transports/routier-passagers/taxi-transport-remunere/repartiteurs-repondants)).
+  What it brings:
+  - CTQ study fees and annual fees, and the **SAAQ insurance contribution for each registered vehicle**;
+  - criminal background checks for the company's directors and officers;
+  - checking each driver's SAAQ authorization and each vehicle's authorization **before** registering
+    them, and sending the driver and vehicle registry to the SAAQ electronically;
+  - with app pricing, an automatic **digital ride registry** (date and time, amount charged, amount
+    paid to the driver), kept 3 years and available at a Quebec office. The `trips`, `payments` and
+    `receipts` tables hold this; an export for the CTQ is not built yet (gap A2);
+  - an annual activity report to the CTQ, quarterly reports to the transport ministry (MTMD), and
+    accessible-vehicle obligations;
+  - a new authorization before changing directors, territory, or dispatch and pricing methods.
+- **Driver side**: each driver needs the SAAQ driver authorization and a qualified vehicle; the
+  Quebec onboarding form already asks for them.
+- **Mandatory billing (Revenu Québec)** for paid passenger transport: receipts must go through
+  Revenu Québec's billing system ([Revenu Québec](https://www.revenuquebec.ca/fr/entreprises/mesures-particulieres/facturation-obligatoire/transport-remunere-de-personnes-facturation-obligatoire/)).
+  Not built (gap A2). Ask Revenu Québec which obligations fall on the répondant and which on drivers.
+- **Redevance** of $0.90 per ride plus GST/QST (in the seed). Ask your accountant who remits it.
+
+### Company and tax
+
+- Incorporate (federal or provincial) and register in Quebec's enterprise register (**NEQ**) to operate there.
+- CRA business number, **GST/HST** account, and **QST** registration with Revenu Québec.
+- Ask an accountant to confirm, before live payments: `PAYMENTS_TAX_REMITTER` (driver, the default,
+  versus platform), `PLATFORM_FEE_RATE`, who remits the redevance, whether Ottawa meter rates already
+  include HST, and how the $5.56 YOW fee is taxed (all listed in [SPEC-REVIEW.md](SPEC-REVIEW.md)).
+
+### Insurance
+
+Talk to a commercial broker before the first real ride: ride-share / PTC coverage for the platform
+and the trip period in Ontario, the SAAQ contribution plus private coverage in Quebec, general
+liability, cyber, and goods-in-transit for parcels.
+
+### Privacy and consumer law
+
+- **Quebec Law 25**: name the person in charge of personal information (publish their title and
+  contact on the website), publish a privacy policy, and do a short **privacy impact assessment**
+  before personal information is stored outside Quebec (the Toronto database). Location is sensitive:
+  the apps already ask for it with explanations.
+- **PIPEDA** covers Ontario users: the same privacy policy works.
+- **Terms of use** for riders and a **driver agreement** (independent contractor terms, payouts,
+  deactivation). A lawyer should write both.
+- **CASL**: sign-in codes and trip messages are fine; marketing texts or emails need consent.
+- The app stores need a public **privacy policy URL** and a **support URL** or email.
+
+---
+
+## 4. Deploy, step by step
+
+Commands run on your computer unless they say "on the server".
+
+**1. Database.** Create a DigitalOcean Managed PostgreSQL 16 cluster in **TOR1**. Under *Trusted
+sources*, allow only the server. Create a database `transpo`, copy the connection string (keep
+`?sslmode=require`), and enable the extension once:
+
+```sql
+CREATE EXTENSION IF NOT EXISTS postgis;
+```
+
+(The first migration also runs this; managed databases sometimes need it from the admin user.)
+
+**2. Document bucket.** In AWS S3 (`ca-central-1`): create `transpo-driver-documents` (or another
+name), keep **Block all public access** on, default encryption on. Add the CORS rule (PUT and GET
+from your admin origin) and the lifecycle rule from the README's *Driver documents* section.
+Create an IAM user whose policy allows `s3:PutObject`, `s3:GetObject`, `s3:DeleteObject` and
+`s3:ListBucket` on that bucket only.
+
+**3. Server.** Create an Ubuntu 24.04 droplet in TOR1 (2 vCPU / 4 GB is enough), add your SSH
+key, turn on the cloud firewall with ports 22, 80 and 443 only, and install Docker:
+
+```bash
+# on the server
+curl -fsSL https://get.docker.com | sh
+```
+
+**4. DNS.** Point `api.<domain>` and `admin.<domain>` (A records) at the server's IP.
+
+**5. Settings.** On the server:
+
+```bash
+git clone https://github.com/georgeskoz/TransPo.git && cd TransPo
+cp deploy/.env.production.example deploy/.env.production
+nano deploy/.env.production      # fill in every value (section 2); AUTH_SECRET: openssl rand -base64 48
+chmod 600 deploy/.env.production
+```
+
+**6. Build, migrate, start.**
+
+```bash
+C="docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.production"
+$C build                 # API and admin portal images
+$C run --rm migrate      # tables + cities, taxes, tariffs (safe to re-run)
+$C up -d                 # API, portal, HTTPS
+curl https://api.<domain>/health/ready    # {"ok":true,"routing":"google"}
+```
+
+If the API stops right away, `$C logs api` names the missing setting (it refuses to start in
+production without sign-in senders, S3, Stripe, Google Routes or `CORS_ORIGIN`).
+
+**7. Staff accounts.** Give yourself admin access, then sign in at `https://admin.<domain>` with
+the code emailed to you:
+
+```bash
+$C run --rm --entrypoint node api /app/scripts/add-staff.mjs you@<domain>
+# a reviewer who can check documents:  ... add-staff.mjs reviewer@<domain> reviewer
+```
+
+**8. Stripe webhook.** Add the endpoint `https://api.<domain>/v1/payments/webhook` with the events
+listed in [PAYMENTS.md](PAYMENTS.md), put the `whsec_…` secret in `.env.production`, and `$C up -d` again.
+
+**9. Smoke test** (test cards, test phones):
+1. Rider app (preview build, section 5): sign in by SMS, search an address in Gatineau and in Ottawa, get a quote.
+2. Driver app: sign in, fill in the onboarding form, upload documents.
+3. Admin portal: approve the documents in **Permis à vérifier**, then approve the driver in **Chauffeurs**.
+4. Driver goes online; rider books with test card `4242 4242 4242 4242`; driver gets the offer
+   (also with the app in the background), drives the trip; rider sees the car move; receipt appears.
+5. Refund it from **Paiements**.
+
+**Updating later:** `git pull && $C build && $C run --rm migrate && $C up -d`. The API restarts in a
+few seconds; apps reconnect by themselves, and drivers reappear on the map with their next GPS fix.
+Avoid deploying while trips are being offered.
+
+---
+
+## 5. Mobile apps: test builds and stores
+
+Bundle ids are set: rider `ca.transpo.rider`, driver `ca.transpo.driver` (change them now if you
+prefer, before the first store upload; they can't change afterwards). Each app has an `eas.json`
+with three build profiles: `development`, `preview` (internal testers) and `production` (stores).
+
+In each of `apps/rider-app` and `apps/driver-app`:
+
+```bash
+npx eas-cli@latest login
+npx eas-cli@latest init                       # creates the Expo project, writes its id to app.json
+# Settings per environment (preview and production):
+npx eas-cli@latest env:create --environment preview --name EXPO_PUBLIC_API_URL --value https://api.<domain> --visibility plaintext
+npx eas-cli@latest env:create --environment preview --name EXPO_PUBLIC_MAP_PROVIDER --value google --visibility plaintext   # rider app
+npx eas-cli@latest env:create --environment preview --name EXPO_PUBLIC_GOOGLE_MAPS_KEY --value <app key> --visibility sensitive   # rider app
+npx eas-cli@latest credentials                # iOS: let EAS create certificates and the push key; Android: upload the FCM v1 key
+npx eas-cli@latest build --profile preview --platform all
+```
+
+For Android push, create a Firebase project, add two Android apps with the package names above, and
+upload the service-account key (Project settings → Service accounts → Generate new private key) in
+`eas credentials` → Android → Push notifications (FCM V1).
+
+**Pilot testers:** preview builds install directly on Android (APK link) and on registered iPhones;
+for more iPhone testers use TestFlight (`eas build --profile production` then `eas submit`).
+
+**Store review: allow time for these**
+- *Background location (driver app).* Apple asks why; the permission text explains it. Google Play
+  needs the **background location declaration** in Play Console with a short video of the feature.
+- *Account deletion.* Both stores require that users can delete their account from inside the app.
+  Not built yet (gap A4).
+- *Google Play, new personal developer accounts* must run a closed test with at least 12 testers for
+  14 days before production; an organisation account avoids this.
+- Privacy policy URL, support contact, and data-safety / privacy "nutrition" forms in both stores.
+
+---
+
+## 6. Running the pilot
+
+- **Approving drivers:** a new driver is *en attente* and cannot go online. Review every document in
+  **Permis à vérifier**, then approve the driver in **Chauffeurs**. Taxi mode unlocks by itself
+  when all taxi documents are approved. **Suspendre** takes a driver offline at once.
+- **Monitoring:** point the uptime monitor at `https://api.<domain>/health/ready` (checks the
+  database too). Logs: `$C logs -f api`.
+- **Backups:** managed PostgreSQL keeps daily backups with point-in-time restore; check the retention
+  in the database settings and do one test restore before launch.
+- **Costs to watch:** Google Maps usage (quotas), Twilio SMS, Stripe fees. Set budget alerts in each.
+- **Secrets:** only in `deploy/.env.production` on the server (never committed). Rotate
+  `AUTH_SECRET` only if it leaks: everyone has to sign in again.
+
+---
+
+## 7. Pilot limits and open gaps
+
+### Fixed in this change
+
+- **Prices came from a straight line.** Quotes were priced on straight-line distance × 1.3, and
+  drivers were ranked by straight-line time. The API now uses Google's Routes API (traffic-aware
+  driving distance and time) for both, refuses to start in production without it, answers
+  `503 routing_unavailable` instead of guessing a price when Google fails, and falls back to
+  straight-line ranking only for dispatch so an outage slows matching instead of stopping it.
+- **No driver could ever go online.** New drivers start as *pending review* and nothing in the API
+  or portal could approve them. Staff can now approve (once every document has been reviewed) or
+  suspend drivers in the portal's new **Chauffeurs** page.
+- **CORS** allowed every website by default; production now needs the admin origin(s) listed.
+- **Deploys** cut connections abruptly; the API now shuts down cleanly on restart. A readiness
+  check (`/health/ready`) includes the database.
+- **Deployment files**: API and portal Docker images (both built and started in production mode
+  here), Caddy HTTPS, production settings template, app bundle ids and EAS build profiles.
+
+### A. Need your decision or an outside answer before real riders
+
+| # | Gap | Why it matters | My recommendation |
+|---|---|---|---|
+| A1 | **Metered taxi dispatch isn't ready.** The driver app's meter isn't linked to trips, so every rider pays the upfront price. | Ottawa allows app-booked taxis to charge the meter *or less*, never more; without the meter we can't prove that. | Pilot as an **app platform** (Ottawa PTC + Quebec répondant, upfront prices). Add taxi dispatch after the meter link is built. |
+| A2 | **Quebec reporting isn't built**: Revenu Québec mandatory billing for receipts, and the CTQ / SAAQ registries and reports. | Required to carry paying passengers from Gatineau. | Ask Revenu Québec and the CTQ what applies to a répondant, then I build it. Meanwhile, a phased pilot is possible: **Ottawa rides + parcels on both sides** first, Gatineau rides once this is done. |
+| A3 | **Parcel delivery is still in PR 8** (not merged), and its tier, express and surge amounts are placeholders. | No parcel service in the pilot without it. | Give me your parcel prices; I update PR 8 and it can merge (it merges cleanly now). |
+| A4 | **No in-app account deletion.** | Apple and Google reject apps without it. | Build it next: delete the profile, sign-in data and push tokens, keep trips, payments and receipts anonymised for the 3 to 6 years the CTQ, the City and CRA require. Needs your OK on that retention rule. |
+| A5 | **Tax and fee settings unconfirmed** (who remits tax and the redevance, commission rate, Ottawa HST, YOW fee). | Wrong receipts and wrong payouts. | One meeting with an accountant; the settings are already there. |
+| A6 | **Privacy policy, terms, driver agreement, insurance.** | Store listings, licences and the first ride all need them. | Lawyer + insurance broker (section 3). |
+
+### B. Technical limits that are acceptable for a small pilot
+
+| # | Limit | Effect | When to fix |
+|---|---|---|---|
+| B1 | **One API instance.** Driver positions and offers live in the API's memory. | Can't run two API servers; a restart drops live sockets for a few seconds. Handles a few hundred drivers. | Before scaling past one server: move live state to Redis (already in the design). |
+| B2 | **Rider-facing ETAs** ("driver on the way, 6 min", "almost there") are straight-line estimates. Dispatch ranking now uses real road times. | ETAs shown to riders can be a little optimistic. | With B1, or sooner if riders complain. |
+| B3 | **The Google key in the rider app can't be locked to the app**, because the app calls Google directly. | Someone could copy the key and run up the bill. Quotas and a budget alert cap the damage. | Route the app's map calls through the API after the pilot. |
+| B4 | **No error tracking** (Sentry or similar); only server logs. | Crashes in the apps are invisible. | Small: add Sentry (free tier) before the pilot if you create an account. |
+| B5 | **No cancellation or no-show fees**, no emailed receipts, no card form in the web rider app. | Riders can cancel late for free. | After the pilot, once you set the fee policy. |
+| B6 | **No support tools** in the portal beyond refunds by trip id (no trip search, no rider lookup). | Support has to ask riders for the trip id. | Small portal page if support volume needs it. |

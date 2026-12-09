@@ -1,0 +1,14 @@
+**/node_modules
+**/.next
+**/dist
+**/.expo
+**/coverage
+.git
+.data
+.env
+**/.env*
+!**/.env.example
+docs/screenshots
+data/boundaries/source
+apps/rider-app
+apps/driver-app

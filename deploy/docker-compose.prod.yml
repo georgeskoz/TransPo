@@ -1,0 +1,54 @@
+# TransPo pilot: API + admin portal + Caddy (automatic HTTPS) on one Linux server.
+# The database is a managed PostgreSQL with PostGIS (see docs/LAUNCH.md), not a container.
+#
+#   cp deploy/.env.production.example deploy/.env.production   # fill it in
+#   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.production build
+#   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.production run --rm migrate
+#   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.production up -d
+name: transpo
+
+services:
+  api:
+    build: { context: .., dockerfile: deploy/api.Dockerfile }
+    image: transpo-api
+    env_file: .env.production
+    environment: { NODE_ENV: production, PORT: "3000", TRUST_PROXY: "1" }
+    restart: unless-stopped
+    # Exactly ONE api container: live dispatch keeps driver positions and offers in memory
+    # (see docs/LAUNCH.md, "Pilot limits"). Do not scale this service.
+    stop_grace_period: 20s
+
+  # One-shot: migrations + reference data (cities, taxes, tariffs). Safe to re-run.
+  migrate:
+    image: transpo-api
+    env_file: .env.production
+    environment: { NODE_ENV: production }
+    working_dir: /app
+    command: ["node", "scripts/migrate.mjs", "--seed"]
+    profiles: ["tools"]
+
+  admin:
+    build:
+      context: ..
+      dockerfile: deploy/admin.Dockerfile
+      args: { NEXT_PUBLIC_API_URL: "https://${API_DOMAIN:?set API_DOMAIN}" }
+    image: transpo-admin
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    ports: ["80:80", "443:443", "443:443/udp"]
+    environment:
+      API_DOMAIN: ${API_DOMAIN}
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:?set ADMIN_DOMAIN}
+      ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [api, admin]
+    restart: unless-stopped
+
+volumes:
+  caddy_data:
+  caddy_config:
