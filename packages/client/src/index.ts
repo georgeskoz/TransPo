@@ -12,6 +12,7 @@ export type { OnboardingSchema, Field, FieldError, SubmissionValue } from '@tran
 export * from './i18n';
 export * from './format';
 export * from './live';
+export * from './legal';
 import { connectLive, type LiveConnection, type LiveHandlers, type LiveTrip, type LocationFix } from './live';
 import { DemoLive } from './demo-live';
 
