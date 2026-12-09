@@ -45,6 +45,8 @@ export type ServerMessage =
   | { type: 'offer_withdrawn'; trip_id: string; reason: 'timeout' | 'trip_cancelled' | 'disconnected' }
   | { type: 'trip'; trip: LiveTrip }
   | { type: 'driver_location'; trip_id: string; lat: number; lng: number; heading: number | null; eta_sec: number | null }
+  /** Rider: the running meter of their taxi, relayed from the driver app (at most every few seconds). */
+  | { type: 'meter'; trip_id: string; distance_m: number; wait_seconds: number; fare_cents: number; at: number }
   | { type: 'error'; error: string }
   | { type: 'pong' };
 
@@ -56,6 +58,11 @@ export const ClientMessage = z.discriminatedUnion('type', [
   /** The driver app went to the background or came back: offers go by push while it is away. */
   z.object({ type: z.literal('app_state'), state: z.enum(['active', 'background']) }),
   z.object({ type: z.literal('offer_response'), trip_id: z.string(), accept: z.boolean() }),
+  /** Driver app: the running meter while a taxi ride is in progress, for the rider's screen. */
+  z.object({
+    type: z.literal('meter'), trip_id: z.string(), distance_m: z.number().min(0).max(1_000_000),
+    wait_seconds: z.number().min(0).max(86_400), fare_cents: z.number().int().min(0).max(1_000_000),
+  }),
   z.object({ type: z.literal('ping') }),
 ]);
 export type ClientMessage = z.infer<typeof ClientMessage>;

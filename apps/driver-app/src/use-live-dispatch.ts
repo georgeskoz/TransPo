@@ -4,7 +4,7 @@ import * as Location from 'expo-location';
 import { applyTripMessage, isActive, type LiveConnection, type LiveServerMessage, type LiveTrip, type LocationFix, type Strings, type TransPoClient } from '@transpo/client';
 import { colors } from '@transpo/ui';
 import { setForegroundSink, startTracking, stopTracking, toFix, type TrackingState } from './background-location';
-import { clearTripMeter, feedTripMeter, startTripMeter, tripMeterReading } from './trip-meter';
+import { clearTripMeter, feedTripMeter, setMeterRelay, startTripMeter, tripMeterReading } from './trip-meter';
 
 export interface LiveOffer { trip: LiveTrip; eta_sec: number; expires_at: number; timeout_sec: number }
 
@@ -38,7 +38,8 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
       },
     });
     conn.current = c;
-    return () => c.close();
+    setMeterRelay((m) => c.send(m)); // the running meter, for the rider's screen
+    return () => { setMeterRelay(null); c.close(); };
   }, [api]);
 
   // GPS while online or carrying someone: the background task when "always" is allowed,

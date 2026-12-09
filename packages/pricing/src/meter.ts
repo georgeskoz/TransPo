@@ -11,7 +11,12 @@ export const MAX_GAP_S = 300;
 
 export interface MeterFix { lat: number; lng: number; at: number; accuracy_m?: number | null }
 export interface MeterReading { distance_m: number; wait_seconds: number }
-export interface MeterState extends MeterReading { last: MeterFix | null; started_at: number }
+export interface MeterState extends MeterReading {
+  last: MeterFix | null;
+  started_at: number;
+  /** Distance and waiting per tariff period (e.g. 'day' and 'night'), when the meter is given a `periodAt`. */
+  by_period?: Record<string, MeterReading>;
+}
 
 function haversineM(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
   const R = 6_371_000, r = (x: number) => (x * Math.PI) / 180;
@@ -23,21 +28,38 @@ export function startMeter(at: number): MeterState {
   return { distance_m: 0, wait_seconds: 0, last: null, started_at: at };
 }
 
-/** Adds fixes (any order) to a running meter. Fixes from before the start or already counted are ignored. */
-export function addFixes(state: MeterState, fixes: MeterFix[]): MeterState {
+/**
+ * Adds fixes (any order) to a running meter. Fixes from before the start or already counted are ignored.
+ * With `periodAt` (the tariff period in force at a time, e.g. 'day' or 'night'), each stretch is
+ * also counted under the period in force when it ended, so the meter can switch rates mid-ride
+ * the way a taximeter does at 23:00.
+ */
+export function addFixes(state: MeterState, fixes: MeterFix[], periodAt?: (at: number) => string): MeterState {
   let { distance_m, wait_seconds, last } = state;
+  const by = periodAt ? { ...(state.by_period ?? {}) } : state.by_period;
+  const add = (at: number, d: number, w: number) => {
+    if (!periodAt || !by) return;
+    const k = periodAt(at);
+    const cur = by[k] ?? { distance_m: 0, wait_seconds: 0 };
+    by[k] = { distance_m: cur.distance_m + d, wait_seconds: cur.wait_seconds + w };
+  };
   for (const f of [...fixes].sort((a, b) => a.at - b.at)) {
     if (f.at < state.started_at || (last && f.at <= last.at)) continue;
     if (f.accuracy_m != null && f.accuracy_m > MAX_ACCURACY_M) continue;
     if (last) {
       const dt = (f.at - last.at) / 1000;
       const d = haversineM(last, f);
-      if ((d / dt) * 3.6 >= WAIT_SPEED_KMH) distance_m += d;
-      else if (dt <= MAX_GAP_S) wait_seconds += dt;
+      if ((d / dt) * 3.6 >= WAIT_SPEED_KMH) { distance_m += d; add(f.at, d, 0); }
+      else if (dt <= MAX_GAP_S) { wait_seconds += dt; add(f.at, 0, dt); }
     }
     last = f;
   }
-  return { ...state, distance_m, wait_seconds, last };
+  return { ...state, distance_m, wait_seconds, last, ...(by ? { by_period: by } : {}) };
+}
+
+/** Distance and waiting per tariff period over a list of fixes (the API's GPS trail). */
+export function meterByPeriod(fixes: MeterFix[], startedAt: number, periodAt: (at: number) => string): Record<string, MeterReading> {
+  return addFixes(startMeter(startedAt), fixes, periodAt).by_period ?? {};
 }
 
 /** Whole metres and seconds, as sent to the API. */

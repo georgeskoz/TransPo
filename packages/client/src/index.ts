@@ -113,7 +113,11 @@ export interface DeliveryProof {
 /** What the driver app needs to run a trip's meter exactly as the API will price it. */
 export interface TripMeterRates {
   trip_id: string;
+  /** The tariff booked. */
   tariff: TariffProfile;
+  /** Every period of that tariff (e.g. CTQ day and night): the meter switches rates when the clock crosses into the next. */
+  tariffs?: TariffProfile[];
+  time_zone?: string;
   tax_rules: TaxRules;
   operator_type: 'taxi' | 'ptc';
   conditions: string[];

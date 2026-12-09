@@ -38,7 +38,12 @@ export interface LiveTrip {
   driver_heading?: number | null;
   /** Where the driver has been during this trip (built from live positions, or GET /v1/trips/:id/path). */
   driver_trail?: LatLng[];
+  /** Taxi in progress: the driver's running meter, as their app shows it (taxes included where the tariff is). */
+  meter?: LiveMeter;
 }
+
+/** A running taxi meter. `at` is epoch ms. */
+export interface LiveMeter { distance_m: number; wait_seconds: number; fare_cents: number; at: number }
 
 /** One GPS fix from the driver's phone. `timestamp` is epoch ms. */
 export interface LocationFix extends LatLng { heading?: number | null; speed_kmh?: number | null; accuracy_m?: number | null; timestamp?: number }
@@ -49,6 +54,8 @@ export type LiveServerMessage =
   | { type: 'offer_withdrawn'; trip_id: string; reason: 'timeout' | 'trip_cancelled' | 'disconnected' }
   | { type: 'trip'; trip: LiveTrip }
   | { type: 'driver_location'; trip_id: string; lat: number; lng: number; heading?: number | null; eta_sec: number | null }
+  /** Rider: the running meter of their taxi, a few times a minute while the ride is in progress. */
+  | ({ type: 'meter'; trip_id: string } & LiveMeter)
   | { type: 'error'; error: string }
   | { type: 'pong' };
 
@@ -57,6 +64,8 @@ export type LiveClientMessage =
   /** Driver app: offers go by push while the app is in the background. */
   | { type: 'app_state'; state: 'active' | 'background' }
   | { type: 'offer_response'; trip_id: string; accept: boolean }
+  /** Driver app: the running meter, relayed to the rider. */
+  | { type: 'meter'; trip_id: string; distance_m: number; wait_seconds: number; fare_cents: number }
   | { type: 'ping' };
 
 export interface LiveConnection {
@@ -151,6 +160,10 @@ export function applyTripMessage(trips: LiveTrip[], msg: LiveServerMessage): Liv
     return trips.map((t) => (t.id === msg.trip_id
       ? { ...t, driver_location: at, driver_heading: msg.heading ?? t.driver_heading ?? null, driver_trail: appendTrail(t.driver_trail ?? [], at) }
       : t));
+  }
+  if (msg.type === 'meter') {
+    const { type: _t, trip_id, ...meter } = msg;
+    return trips.map((t) => (t.id === trip_id ? { ...t, meter } : t));
   }
   return trips;
 }

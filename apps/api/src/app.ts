@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import pg from 'pg';
 import { z } from 'zod';
-import { mergeTaxRules, meterEstimateRange, meterHoldCents, quote, selectTariff } from '@transpo/pricing';
+import { blendTariff, mergeTaxRules, meterByPeriod, meterEstimateRange, meterHoldCents, partsByTime, periodKeyAt, quote, selectTariff, tariffAt, type TariffProfile } from '@transpo/pricing';
 import { availableCouriers, type LatLng } from '@transpo/dispatch';
 import { demandSurge, parcelTier, MAX_PARCEL_KG, type DemandSnapshot } from '@transpo/pricing';
 import { registerParcels, textSenderFromEnv, type TextSender } from './parcels';
@@ -180,15 +180,48 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   // ---------------------------------------------------------------- payments
   const payCfg = opts.payments === undefined ? paymentsConfigFromEnv() : opts.payments;
   /** Re-prices a finished trip with the tariff and tax rules it was booked under, for the meter actually driven. */
+  /** The taxi tariffs a ride can run under (same jurisdiction, every period), and its time zone. */
+  async function meterTariffs(tariffId: string, chain: Awaited<ReturnType<Repo['jurisdictionChain']>>, at: Date) {
+    const booked = (await repo.tariffById(tariffId))!;
+    const levels = await repo.tariffsForChain(chain, at);
+    // The jurisdiction level the booked tariff belongs to (by id, or by the same window if it has a newer version).
+    const level = (levels.find((l) => l.some((x) => x.id === booked.id)) ?? levels.find((l) => levelHas(l, booked)) ?? [])
+      .filter((x) => x.service_type === 'taxi');
+    return { booked, tariffs: level.length ? level : [booked], timeZone: chain[0]?.timezone ?? 'America/Toronto' };
+  }
+  const levelHas = (l: TariffProfile[], b: TariffProfile) => l.some((x) => x.window_start === b.window_start && x.window_end === b.window_end && x.service_type === b.service_type);
+
+  /**
+   * The tariff a taxi meter is priced with. Like a taximeter, the ride keeps the base fare of the
+   * period it started in, and each stretch is charged at the rate in force when it was driven
+   * (CTQ night rate from 23:00): the per-km and per-minute rates are weighted by the GPS trail.
+   */
+  async function meterTariff(tripId: string, t: { tariff_id: string; requested_at: Date; started_at: Date | null; completed_at: Date | null }, chain: Awaited<ReturnType<Repo['jurisdictionChain']>>) {
+    const startedAt = new Date(t.started_at ?? t.requested_at);
+    const { booked, tariffs, timeZone } = await meterTariffs(t.tariff_id, chain, startedAt);
+    if (tariffs.length < 2) return booked;
+    const start = tariffAt(tariffs, startedAt, timeZone) ?? booked;
+    const ended = new Date(t.completed_at ?? Date.now()).getTime();
+    const trail = (await opts.db.query(
+      `SELECT ST_Y(point::geometry) AS lat, ST_X(point::geometry) AS lng, extract(epoch FROM recorded_at) * 1000 AS at, accuracy_m
+         FROM trip_locations WHERE trip_id = $1 AND recorded_at >= $2 ORDER BY recorded_at`, [tripId, startedAt])).rows
+      .map((r) => ({ lat: r.lat, lng: r.lng, at: Number(r.at), accuracy_m: r.accuracy_m }));
+    let parts = meterByPeriod(trail, startedAt.getTime(), periodKeyAt(tariffs, timeZone, start));
+    if (!Object.values(parts).some((p) => p.distance_m + p.wait_seconds > 0)) parts = partsByTime(tariffs, timeZone, start, startedAt.getTime(), ended);
+    return blendTariff(start, parts, (id) => tariffs.find((x) => x.id === id));
+  }
+
   async function tripPricing(trip: PaymentTripRow, meter: MeterReading | null) {
     const t = (await opts.db.query(
-      `SELECT t.tariff_id, t.operator_type, t.conditions, t.requested_at,
+      `SELECT t.tariff_id, t.operator_type, t.conditions, t.requested_at, t.started_at, t.completed_at,
               ST_Y(t.pickup_point::geometry) AS lat, ST_X(t.pickup_point::geometry) AS lng
          FROM trips t WHERE t.id = $1`, [trip.id])).rows[0];
     const chain = await repo.jurisdictionChain(t.lat, t.lng);
     const tax = mergeTaxRules((await repo.taxRulesForChain(chain, t.requested_at)).rules);
     if (!meter) return { rules: tax, metered: null };
-    const tariff = (await repo.tariffById(t.tariff_id))!;
+    const tariff = trip.service_type === 'taxi'
+      ? await meterTariff(trip.id, t, chain)
+      : (await repo.tariffById(t.tariff_id))!;
     const metered = quote(tariff, tax, {
       service_type: trip.service_type, operator_type: t.operator_type, distance_m: meter.distance_m, wait_seconds: meter.wait_seconds,
       conditions: t.conditions, platform_fee_rate: trip.quote.fare_cents ? trip.quote.driver_payout.platform_fee_cents / trip.quote.fare_cents : 0,
@@ -278,9 +311,14 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     if (!t) return reply.status(404).send({ error: 'trip_not_found' });
     if (t.service_type !== 'taxi') return reply.status(409).send({ error: 'not_metered' });
     const chain = await repo.jurisdictionChain(t.lat, t.lng);
+    const periods = await meterTariffs(t.tariff_id, chain, new Date(t.started_at ?? t.requested_at));
     return {
       trip_id: t.id,
       tariff: await repo.tariffById(t.tariff_id),
+      // Every period's rates (e.g. CTQ day and night) and the local time zone, so the meter can
+      // switch rates mid-ride exactly as the API prices it (blendTariff in @transpo/pricing).
+      tariffs: periods.tariffs,
+      time_zone: periods.timeZone,
       tax_rules: mergeTaxRules((await repo.taxRulesForChain(chain, t.requested_at)).rules),
       operator_type: t.operator_type,
       conditions: t.conditions,
