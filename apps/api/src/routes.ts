@@ -19,7 +19,7 @@ type Priced =
 const point = z.object({ lat: z.number(), lng: z.number() });
 const TripBody = z.object({
   service_type: z.enum(['taxi', 'parcel']),
-  operator_type: z.enum(['taxi', 'ptc']).default('ptc'),
+  operator_type: z.enum(['taxi', 'ptc']).default('taxi'),
   conditions: z.array(z.string()).default([]),
   pickup: point,
   dropoff: point,
@@ -81,7 +81,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
           body.pickup_address ?? null, body.dropoff_address ?? null, body.scheduled_for ?? null, p.q, p.route.distance_m,
           p.q.fare_cents, p.q.fees.reduce((a, f) => a + f.amount_cents, 0),
           Object.fromEntries(p.q.taxes.map((t) => [t.code, t.amount_cents])), p.q.tip_cents, p.q.total_cents,
-          p.q.driver_payout.platform_fee_cents, body.operator_type, body.conditions,
+          p.q.driver_payout.platform_fee_cents, body.service_type === 'taxi' ? 'taxi' : body.operator_type, body.conditions,
         ],
       );
       trip = rows[0];

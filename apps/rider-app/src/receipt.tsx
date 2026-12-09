@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Text } from 'react-native';
 import { Banner, Button, Divider, Row, colors } from '@transpo/ui';
-import { money, type Receipt } from '@transpo/client';
+import { km, money, type Receipt } from '@transpo/client';
 import { useApp } from './app-context';
 
 const TIPS = [200, 500, 1000];
@@ -34,7 +34,10 @@ export function TripReceipt({ tripId }: { tripId: string }) {
       <Text style={{ fontWeight: '700' }}>{s.receiptNumber} {r.receipt_number}</Text>
       {r.lines.map((l) => <Row key={l.code} label={label(l.code, l.label)} value={money(l.amount_cents, locale)} />)}
       <Row label={s.paid} value={money(r.total_cents, locale)} strong />
-      {r.capped_by_meter ? <Text style={{ color: colors.muted }}>{s.cappedByMeter}</Text> : null}
+      {r.fare_basis === 'meter' && r.meter ? (
+        <Text style={{ color: colors.muted }}>{s.metered}: {km(r.meter.distance_m, locale)} · {s.waitingTime} {Math.round(r.meter.wait_seconds / 60)} min · {s.estimateWas} {money(r.estimate_total_cents, locale)}</Text>
+      ) : null}
+      {r.fare_basis === 'estimate' ? <Text style={{ color: colors.muted }}>{s.noMeterReading}</Text> : null}
       {r.tip_after_trip_cents ? <Row label={s.tip} value={money(r.tip_after_trip_cents, locale)} /> : null}
       {r.refunds.map((x, i) => <Row key={i} label={`${s.refunded} · ${x.reason}`} value={`−${money(x.amount_cents, locale)}`} />)}
       {r.refunds.length || r.tip_after_trip_cents ? <Row label={s.netPaid} value={money(r.net_paid_cents, locale)} strong /> : null}

@@ -3,7 +3,7 @@
  * When no API URL is configured, the client runs in demo mode: quotes are computed locally
  * with the real pricing engine and the seed tariffs, so the apps can be tried without a server.
  */
-import { quote as priceQuote, mergeTaxRules, parcelTier, selectTariff, presets, type Quote } from '@transpo/pricing';
+import { quote as priceQuote, mergeTaxRules, meterEstimateRange, meterHoldCents, parcelTier, selectTariff, presets, type Quote, type TariffProfile, type TaxRules } from '@transpo/pricing';
 import type { OnboardingSchema, FieldError, SubmissionValue } from '@transpo/onboarding';
 import { GAZETTEER, haversineM, resolveJurisdiction, type GeoPlace, type LatLng } from '@transpo/geo';
 
@@ -38,7 +38,7 @@ export type ParcelSize = 'small' | 'medium' | 'large';
 
 export interface QuoteRequest {
   service_type: ServiceType;
-  /** 'ptc' = booked in the app with the price shown upfront; 'taxi' = metered. */
+  /** Taxi trips are always metered ('taxi'); the API ignores 'ptc' for them. */
   operator_type?: 'taxi' | 'ptc';
   pickup: LatLng;
   dropoff: LatLng;
@@ -49,13 +49,20 @@ export interface QuoteRequest {
   parcel?: { size: ParcelSize; weight_kg: number; is_express?: boolean };
 }
 
+/** How a trip is priced: taxis pay the meter (the quote is an estimate), parcels the upfront price. */
+export type TripPricing =
+  | { basis: 'meter'; range: { low_cents: number; high_cents: number }; hold_cents: number }
+  | { basis: 'upfront'; hold_cents: number };
+
 /** Tier a parcel is priced at: weight can move it up from the size the sender picked. */
 export interface ParcelTierInfo { tier: ParcelSize; heavy: boolean; upgraded: boolean }
 
 export interface QuoteResponse {
   jurisdiction: string[];
   route: { distance_m: number; duration_s: number };
+  /** Taxi: an estimate of the meter. Parcel: the price. */
   estimate: Quote;
+  pricing: TripPricing;
   parcel_tier?: ParcelTierInfo;
 }
 
@@ -101,6 +108,17 @@ export interface DeliveryProof {
   /** Short-lived; resolve with absoluteUrl(). */
   photo_url: string | null;
   photo_expires_at: string | null;
+}
+
+/** What the driver app needs to run a trip's meter exactly as the API will price it. */
+export interface TripMeterRates {
+  trip_id: string;
+  tariff: TariffProfile;
+  tax_rules: TaxRules;
+  operator_type: 'taxi' | 'ptc';
+  conditions: string[];
+  tip_cents: number;
+  started_at: string | null;
 }
 
 export interface TripRequest extends QuoteRequest {
@@ -163,8 +181,11 @@ export interface Receipt {
   completed_at: string | null;
   lines: ReceiptLine[];
   total_cents: number;
-  upfront_total_cents: number;
-  capped_by_meter: boolean;
+  /** Taxi: the estimate at booking. Parcel: the upfront price. */
+  estimate_total_cents: number;
+  /** 'meter': taxi charged on the meter; 'upfront': parcel; 'estimate': taxi with no meter reading. */
+  fare_basis: 'meter' | 'upfront' | 'estimate';
+  meter: { distance_m: number; wait_seconds: number } | null;
   supplier: { name: string | null; gst_hst_number: string | null; qst_number: string | null };
   platform: { name: string; gst_hst_number: string | null; qst_number: string | null };
   tip_after_trip_cents: number;
@@ -173,8 +194,8 @@ export interface Receipt {
 }
 
 export interface AdminTripPayments {
-  payments: { kind: 'fare' | 'tip'; status: TripPayment['status'] | 'pending'; authorized_cents: number; captured_cents: number; refunded_cents: number; failure_code: string | null; disputed: boolean }[];
-  transfers: { kind: 'fare' | 'tip'; status: 'held' | 'sent' | 'failed'; amount_cents: number; reversed_cents: number; breakdown: Record<string, number> }[];
+  payments: { kind: 'fare' | 'fare_extra' | 'tip'; status: TripPayment['status'] | 'pending'; authorized_cents: number; captured_cents: number; refunded_cents: number; failure_code: string | null; disputed: boolean }[];
+  transfers: { kind: 'fare' | 'fare_extra' | 'tip'; status: 'held' | 'sent' | 'failed'; amount_cents: number; reversed_cents: number; breakdown: Record<string, number> }[];
   refunds: { id: string; amount_cents: number; reversal_cents: number; reason: string; status: string; created_at: string }[];
 }
 
@@ -477,6 +498,14 @@ export function createClient(opts: ClientOptions = {}) {
       }
       return call('/v1/trips', { method: 'POST', body: JSON.stringify(req) });
     },
+    /** Driver: the trip's tariff and taxes, to run its meter (taxi only). */
+    tripMeter(id: string): Promise<TripMeterRates> {
+      if (demo) {
+        const t = presets.OTTAWA_TAXI;
+        return Promise.resolve({ trip_id: id, tariff: t, tax_rules: mergeTaxRules([presets.OTTAWA_TAX, presets.ON_TAX]), operator_type: 'taxi', conditions: [], tip_cents: 0, started_at: null });
+      }
+      return call(`/v1/trips/${id}/meter`);
+    },
     getTrip(id: string): Promise<LiveTrip> {
       return call(`/v1/trips/${id}`);
     },
@@ -487,7 +516,7 @@ export function createClient(opts: ClientOptions = {}) {
     /**
      * Driver: arrived -> in_progress / picked_up -> completed. Parcels need proof to complete:
      * the recipient's PIN, or the storage key of a doorstep photo from uploadProofPhoto().
-     * Taxis may send the meter reading at drop-off; the rider pays it when it is below the upfront price.
+     * Taxis send the phone meter's reading at drop-off; the API checks it against the GPS trail and the rider pays the meter.
      */
     async updateTripStatus(id: string, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', proof?: string | { pin?: string; photo_key?: string }, meter?: { distance_m: number; wait_seconds: number }): Promise<LiveTrip> {
       const p = typeof proof === 'string' ? { pin: proof } : proof ?? {};
@@ -713,14 +742,17 @@ export function demoQuote(req: QuoteRequest): QuoteResponse {
   const tier = req.service_type === 'parcel' && req.parcel ? parcelTier(req.parcel) : null;
   const estimate = priceQuote(tariff, mergeTaxRules(chain.tax), {
     service_type: req.service_type,
-    operator_type: req.operator_type ?? 'ptc',
+    operator_type: req.service_type === 'taxi' ? 'taxi' : (req.operator_type ?? 'ptc'),
     distance_m,
     wait_seconds: 0,
     conditions: [...(req.conditions ?? []).filter((c) => !c.startsWith('parcel_')), ...(tier?.conditions ?? [])],
     tip_rate: req.tip_rate,
   });
+  const pricing: TripPricing = req.service_type === 'taxi'
+    ? { basis: 'meter', range: meterEstimateRange(estimate), hold_cents: meterHoldCents(estimate) }
+    : { basis: 'upfront', hold_cents: estimate.total_cents };
   return {
-    jurisdiction: chain.codes, route: { distance_m, duration_s }, estimate,
+    jurisdiction: chain.codes, route: { distance_m, duration_s }, estimate, pricing,
     ...(tier ? { parcel_tier: { tier: tier.tier, heavy: tier.heavy, upgraded: tier.upgraded } } : {}),
   };
 }

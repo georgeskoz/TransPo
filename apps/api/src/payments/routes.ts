@@ -182,7 +182,7 @@ export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; paym
     if (!me) return reply;
     const { id } = z.object({ id: uuid }).parse(req.params);
     const body = z.object({
-      kind: z.enum(['fare', 'tip']).default('fare'),
+      kind: z.enum(['fare', 'fare_extra', 'tip']).default('fare'),
       /** Omit for a full refund of what is left. */
       amount_cents: z.number().int().positive().optional(),
       reason: z.string().min(3).max(500),

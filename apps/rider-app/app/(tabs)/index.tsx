@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Switch, Text, View } from 'react-native';
-import { Banner, Button, Card, Label, Screen, Segmented, colors } from '@transpo/ui';
+import { Banner, Button, Card, Label, Screen, colors } from '@transpo/ui';
 import { money, type Place, type QuoteResponse } from '@transpo/client';
 import { useApp } from '@/src/app-context';
 import { bookTrip } from '@/src/book';
@@ -12,7 +12,6 @@ export default function RideScreen() {
   const { s, api, addTrip, locale } = useApp();
   const [from, setFrom] = useState<Place>();
   const [to, setTo] = useState<Place>();
-  const [pricing, setPricing] = useState<'ptc' | 'taxi'>('ptc');
   const [tip, setTip] = useState(0.15);
   const [airport, setAirport] = useState(false);
   const [quote, setQuote] = useState<QuoteResponse>();
@@ -22,10 +21,10 @@ export default function RideScreen() {
   const [error, setError] = useState<string>();
 
   useEffect(() => setAirport(!!from?.label.includes('YOW')), [from]);
-  useEffect(() => { setQuote(undefined); setDone(undefined); }, [from, to, pricing, tip, airport]);
+  useEffect(() => { setQuote(undefined); setDone(undefined); }, [from, to, tip, airport]);
 
   const req = from && to ? {
-    service_type: 'taxi' as const, operator_type: pricing, pickup: from, dropoff: to, tip_rate: tip,
+    service_type: 'taxi' as const, operator_type: 'taxi' as const, pickup: from, dropoff: to, tip_rate: tip,
     conditions: airport ? ['airport_pickup'] : [],
   } : undefined;
 
@@ -42,7 +41,7 @@ export default function RideScreen() {
       const trip = await bookTrip(api, s, { ...req, pickup_address: from!.label, dropoff_address: to!.label });
       setTripId(trip.id);
       addTrip({ ...trip, summary: `${from!.label} → ${to!.label}` });
-      setDone(`${s.requested} · ${money(quote.estimate.total_cents, locale)}`);
+      setDone(`${s.requested} · ${s.estimate} ${money(quote.estimate.total_cents, locale)}`);
     } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
   }
 
@@ -54,9 +53,6 @@ export default function RideScreen() {
       </Card>
 
       <Card>
-        <Label>{s.pricingMode}</Label>
-        <Segmented value={pricing} onChange={setPricing} options={[{ value: 'ptc', label: s.upfront }, { value: 'taxi', label: s.meter, accent: colors.taxi }]} />
-        <Text style={{ color: colors.muted }}>{pricing === 'ptc' ? s.upfrontHint : s.meterHint}</Text>
         {from?.side === 'ON' ? (
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
             <Text style={{ fontSize: 15 }}>{s.airportPickup}</Text>

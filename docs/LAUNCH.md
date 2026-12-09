@@ -96,50 +96,50 @@ until the licences in section 3 are granted; the API refuses live keys without `
 
 ## 3. Licences, tax and legal
 
-You decided (2026-12-07) to run **both** an app platform and licensed-taxi dispatch. For the pilot I
-recommend starting with the **app platform only** (upfront prices), and adding metered taxi dispatch
-once the driver app's meter is connected to trips (gap A1). Each item below says which model needs it.
+**Model (decided 2026-12-09):** TransPo dispatches **licensed taxis paid on the meter**. The rider
+app shows an estimate, the driver starts the meter at pickup, and the rider pays the meter at the
+official rate. **Parcels** have an upfront price and may use demand pricing. It is not a
+ride-sharing (PTC / répondant) platform, so the licences below are the taxi-dispatch ones.
 
 ### Ottawa (City of Ottawa, Vehicle-for-Hire By-law 2016-272)
 
-- **PTC licence** (app platform). A Private Transportation Company is anyone offering prearranged
-  rides from a point in Ottawa through an app; it needs a PTC licence, renewed every year
-  ([by-law](https://ottawa.ca/en/vehicle-hire-law-no-2016-272)). The application needs the City's form,
-  corporate documents, and the processing and licence fees in Schedule A. Ask By-law and Regulatory
-  Services (3-1-1) for the current PTC application package and fee schedule: the PTC sections also set
-  driver screening, vehicle and insurance rules and the trip data you must keep, and they decide what
-  the driver onboarding form in the app has to ask for.
-- **Accessibility fee**: $0.10 per PTC trip (already in the seed as `OTT_PTC_ACCESSIBILITY`).
-- **Taxicab broker licence** (only for dispatching licensed taxis): a permanent dispatch office in
-  Ottawa, 24/7 dispatch that takes phone calls, debit and credit cards in every taxi, dispatch records
-  kept 3 years, priority for accessible-taxi requests, and insurance of at least **$2M commercial
-  general liability** (City named as additional insured) and **$2M non-owned automobile**, with
-  30 days' notice of cancellation to the City (by-law s.35, s.68, s.84).
+- **Taxicab broker licence**: needed to dispatch taxis in Ottawa
+  ([by-law](https://ottawa.ca/en/vehicle-hire-law-no-2016-272), s.35, s.68, s.84). It requires a
+  permanent dispatch office in Ottawa, 24/7 dispatch that also takes phone calls, debit and credit
+  cards in every taxi, dispatch records kept 3 years, priority for accessible-taxi requests, and
+  insurance of at least **$2M commercial general liability** (City named as additional insured) and
+  **$2M non-owned automobile**, with 30 days' notice of cancellation to the City. Fees are in
+  Schedule A; ask By-law and Regulatory Services (3-1-1) for the application package.
+- **Drivers and cars**: each driver needs an Ottawa taxi driver licence, and each car a taxi plate
+  (standard or accessible) with its annual inspection. The Ottawa onboarding form asks for them.
+- **The meter** ⚠: Ottawa has allowed tablet "soft meters" since 2019, with discounts allowed and
+  no surge ([report](https://globalnews.ca/news/5830109/committee-supports-letting-ottawa-cabs-install-new-meters-that-offer-flexible-pricing)).
+  Ask the City to confirm that the TransPo driver app's GPS meter is accepted as the taxi's meter,
+  or whether drivers must use the car's approved meter (gap A1).
 - **YOW airport**: picking up at the Ottawa airport needs an agreement with the Ottawa Airport
   Authority ([commercial ground transportation](https://www.yow.ca/business/commercial-ground-transportation)).
   Until you have one, don't offer airport pickups.
 
 ### Gatineau / Quebec (CTQ, SAAQ, Revenu Québec)
 
-- **Répondant authorization from the CTQ** (app platform). A répondant operates a transport system
-  with drivers and vehicles under its responsibility (Uber and Lyft are répondants) and can dispatch
-  its own requests ([Québec.ca](https://www.quebec.ca/transports/routier-passagers/taxi-transport-remunere/repartiteurs-repondants)).
-  What it brings:
-  - CTQ study fees and annual fees, and the **SAAQ insurance contribution for each registered vehicle**;
-  - criminal background checks for the company's directors and officers;
-  - checking each driver's SAAQ authorization and each vehicle's authorization **before** registering
-    them, and sending the driver and vehicle registry to the SAAQ electronically;
-  - with app pricing, an automatic **digital ride registry** (date and time, amount charged, amount
-    paid to the driver), kept 3 years and available at a Quebec office. The `trips`, `payments` and
-    `receipts` tables hold this; an export for the CTQ is not built yet (gap A2);
-  - an annual activity report to the CTQ, quarterly reports to the transport ministry (MTMD), and
-    accessible-vehicle obligations;
-  - a new authorization before changing directors, territory, or dispatch and pricing methods.
-- **Driver side**: each driver needs the SAAQ driver authorization and a qualified vehicle; the
-  Quebec onboarding form already asks for them.
-- **Mandatory billing (Revenu Québec)** for paid passenger transport: receipts must go through
-  Revenu Québec's billing system ([Revenu Québec](https://www.revenuquebec.ca/fr/entreprises/mesures-particulieres/facturation-obligatoire/transport-remunere-de-personnes-facturation-obligatoire/)).
-  Not built (gap A2). Ask Revenu Québec which obligations fall on the répondant and which on drivers.
+- **Répartiteur registration with the CTQ** (dispatcher): a company that receives ride requests and
+  assigns them to authorized drivers must register with the CTQ, verify each driver's SAAQ
+  authorization and each vehicle's authorization (and re-check them periodically), report quarterly
+  (accessible-vehicle requests to the ministry, technology-based requests to the CTQ) and keep its
+  records ([Québec.ca](https://www.quebec.ca/transports/routier-passagers/taxi-transport-remunere/repartiteurs-repondants)).
+  Registration fees are on the CTQ site.
+- **Drivers and cars**: each driver needs the SAAQ authorization to drive a taxi and an authorized
+  vehicle; the Quebec onboarding form already asks for them.
+- **Meter pricing**: rides booked by phone or hailed in the street use the CTQ taximeter rates
+  (base fare, per km, per minute of waiting, night rate from 23:00)
+  ([Québec.ca](https://www.quebec.ca/transports/routier-passagers/taxi-trpa/facturation-tarification)).
+  TransPo meters app rides at the same CTQ rates. Ask the CTQ to confirm the app's GPS meter is
+  acceptable for app bookings (gap A1).
+- **Invoice and mandatory billing (Revenu Québec)**: at the end of each ride the driver must give a
+  paper or digital invoice with the fare, the separate redevance, and the GST and QST numbers; taxi
+  receipts must also go through Revenu Québec's billing system
+  ([Revenu Québec](https://www.revenuquebec.ca/fr/entreprises/mesures-particulieres/facturation-obligatoire/transport-remunere-de-personnes-facturation-obligatoire/particularites-taxi-facturation-obligatoire/)).
+  The receipt is built; the transmission to Revenu Québec is not (gap A2).
 - **Redevance** of $0.90 per ride plus GST/QST (in the seed). Ask your accountant who remits it.
 
 ### Company and tax
@@ -152,9 +152,9 @@ once the driver app's meter is connected to trips (gap A1). Each item below says
 
 ### Insurance
 
-Talk to a commercial broker before the first real ride: ride-share / PTC coverage for the platform
-and the trip period in Ontario, the SAAQ contribution plus private coverage in Quebec, general
-liability, cyber, and goods-in-transit for parcels.
+Talk to a commercial broker before the first real ride: the broker licence's $2M general and
+non-owned auto liability in Ottawa, confirmation that each driver's taxi insurance covers app
+bookings, general liability and cyber for the platform, and goods-in-transit for parcels.
 
 ### Privacy and consumer law
 
@@ -238,7 +238,8 @@ listed in [PAYMENTS.md](PAYMENTS.md), put the `whsec_…` secret in `.env.produc
 2. Driver app: sign in, fill in the onboarding form, upload documents.
 3. Admin portal: approve the documents in **Permis à vérifier**, then approve the driver in **Chauffeurs**.
 4. Driver goes online; rider books with test card `4242 4242 4242 4242`; driver gets the offer
-   (also with the app in the background), drives the trip; rider sees the car move; receipt appears.
+   (also with the app in the background), taps **Start trip** (the meter starts), drives, then
+   completes; rider sees the car move; the receipt shows the metered fare and the estimate.
 5. Refund it from **Paiements**.
 
 **Updating later:** `git pull && $C build && $C run --rm migrate && $C up -d`. The API restarts in a
@@ -301,8 +302,13 @@ for more iPhone testers use TestFlight (`eas build --profile production` then `e
 
 ## 7. Pilot limits and open gaps
 
-### Fixed in this change
+### Done
 
+- **Taxis are paid on the meter** (decided 2026-12-09). The rider app shows the estimate as a range
+  and the card hold; the driver app runs the meter from "Start trip" (GPS, also in the background,
+  priced with the trip's own tariff) and sends it at drop-off; the API checks it against its GPS
+  trail and charges it, with a second charge if it runs above the hold. Parcels keep upfront prices.
+  Details: [PAYMENTS.md](PAYMENTS.md#checking-the-meter).
 - **Prices came from a straight line.** Quotes were priced on straight-line distance × 1.3, and
   drivers were ranked by straight-line time. The API now uses Google's Routes API (traffic-aware
   driving distance and time) for both, refuses to start in production without it, answers
@@ -321,9 +327,9 @@ for more iPhone testers use TestFlight (`eas build --profile production` then `e
 
 | # | Gap | Why it matters | My recommendation |
 |---|---|---|---|
-| A1 | **Metered taxi dispatch isn't ready.** The driver app's meter isn't linked to trips, so every rider pays the upfront price. | Ottawa allows app-booked taxis to charge the meter *or less*, never more; without the meter we can't prove that. | Pilot as an **app platform** (Ottawa PTC + Quebec répondant, upfront prices). Add taxi dispatch after the meter link is built. |
-| A2 | **Quebec reporting isn't built**: Revenu Québec mandatory billing for receipts, and the CTQ / SAAQ registries and reports. | Required to carry paying passengers from Gatineau. | Ask Revenu Québec and the CTQ what applies to a répondant, then I build it. Meanwhile, a phased pilot is possible: **Ottawa rides + parcels on both sides** first, Gatineau rides once this is done. |
-| A3 | ~~Parcel delivery prices~~ **Done in PR 8:** $4.50 minimum (first km), $1.00 per additional km, plus demand pricing up to 2x. See [DELIVERY.md](DELIVERY.md). | Merge PR 8 to offer parcels in the pilot. | Merge PR 8. |
+| A1 | **Is the phone's GPS meter the legal meter?** The app meters every taxi ride, but regulators may require the car's approved taximeter. | If the City or the CTQ says no, the fare must come from the car's meter. | Ask both (section 3). If needed, I add a step where the driver enters the reading of the car's meter at drop-off, checked against the GPS trail the same way. |
+| A2 | **Quebec reporting isn't built**: Revenu Québec mandatory billing for taxi receipts, and the répartiteur's CTQ reports. | Required to carry paying passengers from Gatineau. | Ask Revenu Québec what a répartiteur and its drivers must transmit, then I build it. Meanwhile, a phased pilot is possible: **Ottawa rides + parcels on both sides** first, Gatineau rides once this is done. |
+| A3 | ~~Parcel delivery prices~~ **Done in PR 8 (merged):** $4.50 minimum (first km), $1.00 per additional km, plus demand pricing up to 2x. See [DELIVERY.md](DELIVERY.md). | None. | None. |
 | A4 | **No in-app account deletion.** | Apple and Google reject apps without it. | Build it next: delete the profile, sign-in data and push tokens, keep trips, payments and receipts anonymised for the 3 to 6 years the CTQ, the City and CRA require. Needs your OK on that retention rule. |
 | A5 | **Tax and fee settings unconfirmed** (who remits tax and the redevance, commission rate, Ottawa HST, YOW fee). | Wrong receipts and wrong payouts. | One meeting with an accountant; the settings are already there. |
 | A6 | **Privacy policy, terms, driver agreement, insurance.** | Store listings, licences and the first ride all need them. | Lawyer + insurance broker (section 3). |
@@ -337,4 +343,5 @@ for more iPhone testers use TestFlight (`eas build --profile production` then `e
 | B3 | **The Google key in the rider app can't be locked to the app**, because the app calls Google directly. | Someone could copy the key and run up the bill. Quotas and a budget alert cap the damage. | Route the app's map calls through the API after the pilot. |
 | B4 | **No error tracking** (Sentry or similar); only server logs. | Crashes in the apps are invisible. | Small: add Sentry (free tier) before the pilot if you create an account. |
 | B5 | **No cancellation or no-show fees**, no emailed receipts, no card form in the web rider app. | Riders can cancel late for free. | After the pilot, once you set the fee policy. |
+| B7 | **Meter edge cases**: a trip keeps the tariff it was booked under (no switch to the night rate at 23:00 mid-ride); the rider sees the estimate during the ride, not the running meter. | Small differences on late-evening rides. | After the pilot. |
 | B6 | **No support tools** in the portal beyond refunds by trip id (no trip search, no rider lookup). | Support has to ask riders for the trip id. | Small portal page if support volume needs it. |
