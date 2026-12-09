@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { driverShare, feeTaxCents, finalCharge, mergeTaxRules, quote, reversalFor } from '../src/index';
-import { CTQ_DAY, OTTAWA_TAXI, PARCEL_DAY, QC_TAX, ON_TAX, OTTAWA_TAX } from '../src/presets';
+import { CTQ_DAY, OTTAWA_TAXI, PARCEL_V1_DAY, QC_TAX, ON_TAX, OTTAWA_TAX } from '../src/presets';
 
 const ottawaRules = mergeTaxRules([OTTAWA_TAX, ON_TAX]);
 const ottawa = (distance_m: number, extra: object = {}) =>
@@ -34,8 +34,8 @@ describe('finalCharge: taxi upfront price is a ceiling', () => {
   });
 
   it('keeps the upfront price for parcels', () => {
-    const p = quote(PARCEL_DAY, ottawaRules, { service_type: 'parcel', operator_type: 'ptc', distance_m: 10_000, wait_seconds: 0 });
-    const cheaper = quote(PARCEL_DAY, ottawaRules, { service_type: 'parcel', operator_type: 'ptc', distance_m: 2_000, wait_seconds: 0 });
+    const p = quote(PARCEL_V1_DAY, ottawaRules, { service_type: 'parcel', operator_type: 'ptc', distance_m: 10_000, wait_seconds: 0 });
+    const cheaper = quote(PARCEL_V1_DAY, ottawaRules, { service_type: 'parcel', operator_type: 'ptc', distance_m: 2_000, wait_seconds: 0 });
     expect(finalCharge('parcel', p, cheaper).amount_cents).toBe(p.total_cents);
   });
 });
