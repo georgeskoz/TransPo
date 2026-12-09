@@ -1,4 +1,7 @@
 import { useState } from 'react';
+import { router } from 'expo-router';
+import { LegalLinks } from '@transpo/ui/src/legal';
+import { legalPath } from '@transpo/client';
 import { Banner, Button, Card, DeleteAccount, Field, Label, Row, Screen, Segmented, Title } from '@transpo/ui';
 import { useApp } from '@/src/app-context';
 import { PaymentCards } from '@/src/payment-cards';
@@ -37,6 +40,7 @@ export default function AccountScreen() {
         />
       </Card>
       <Button title={s.signOut} variant="danger" onPress={() => signOut()} />
+      <LegalLinks role="rider" market={process.env.EXPO_PUBLIC_MARKET || 'CA-QC'} locale={locale} onOpen={(id) => router.push(legalPath(id) as never)} />
       <DeleteAccount api={api} s={s} locale={locale} />
     </Screen>
   );

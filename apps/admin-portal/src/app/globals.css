@@ -38,3 +38,12 @@ input[type=number] { padding: 8px 10px; border: 1.5px solid var(--line); border-
 .review .field { margin-bottom: 14px; }
 tr.selected td { background: var(--brand-soft); }
 @media (max-width: 800px) { .review { grid-template-columns: 1fr; } }
+
+/* Public legal documents (/legal) */
+.legal-page { max-width: 760px; margin: 0 auto; line-height: 1.6; }
+.legal h1 { font-size: 1.8rem; margin-bottom: .5rem; }
+.legal h2 { font-size: 1.2rem; margin-top: 1.8rem; }
+.legal-draft { background: #FEF9C3; border-radius: 8px; padding: .75rem 1rem; }
+.legal table, .legal-page table { border-collapse: collapse; width: 100%; margin: 1rem 0; }
+.legal th, .legal td, .legal-page td { border: 1px solid #E2E8F0; padding: .5rem; vertical-align: top; text-align: left; }
+.legal-page td:last-child { white-space: nowrap; }
