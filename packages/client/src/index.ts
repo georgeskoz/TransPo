@@ -113,7 +113,11 @@ export interface DeliveryProof {
 /** What the driver app needs to run a trip's meter exactly as the API will price it. */
 export interface TripMeterRates {
   trip_id: string;
+  /** The tariff booked. */
   tariff: TariffProfile;
+  /** Every period of that tariff (e.g. CTQ day and night): the meter switches rates when the clock crosses into the next. */
+  tariffs?: TariffProfile[];
+  time_zone?: string;
   tax_rules: TaxRules;
   operator_type: 'taxi' | 'ptc';
   conditions: string[];
@@ -418,6 +422,10 @@ export interface DeletionStatus {
 export interface DeletionResult { user_id: string; driver_id: string | null; deleted_at: string; retain_until: string }
 
 export type AppRole = 'rider' | 'driver' | 'admin';
+/** GET /v1/admin/ops: `fail` makes /health/ops answer 503 for the uptime monitor. */
+export type OpsCheckStatus = 'ok' | 'warn' | 'fail';
+export interface OpsCheck { name: string; status: OpsCheckStatus; value: number | string | null; detail?: string }
+export interface OpsReport { ok: boolean; status: OpsCheckStatus; at: string; checks: OpsCheck[] }
 
 export interface Account {
   id: string;
@@ -849,6 +857,10 @@ export function createClient(opts: ClientOptions = {}) {
       },
     },
     admin: {
+      /** Operations checks (database, stuck trips, Quebec billing backlog, background jobs, errors). */
+      ops: (): Promise<OpsReport> => demo
+        ? Promise.resolve({ ok: true, status: 'ok' as const, at: new Date().toISOString(), checks: [{ name: 'database', status: 'ok' as const, value: 3, detail: 'ms for SELECT 1' }] })
+        : call('/v1/admin/ops'),
       tariffs: (): Promise<TariffRow[]> => call('/v1/admin/tariffs'),
       /** Driver accounts, newest first. A driver can go online only once approved. */
       drivers: (status?: DriverAccountStatus): Promise<AdminDriver[]> => call(`/v1/admin/drivers${status ? `?status=${status}` : ''}`),
