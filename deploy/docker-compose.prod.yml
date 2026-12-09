@@ -49,6 +49,29 @@ services:
     depends_on: [api, admin]
     restart: unless-stopped
 
+  # Backup check (scripts/backup-check.sh): an off-provider copy of the database, restored into a
+  # throwaway PostGIS server and compared with the live one. Run nightly from cron:
+  #   docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.production --profile tools run --rm backup
+  restore-db:
+    image: postgis/postgis:16-3.5
+    environment: { POSTGRES_PASSWORD: restore-check }
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD", "pg_isready", "-U", "postgres"], interval: 2s, retries: 30 }
+    profiles: ["tools"]
+
+  backup:
+    image: postgis/postgis:16-3.5
+    env_file: .env.production
+    environment:
+      RESTORE_URL: postgres://postgres:restore-check@restore-db:5432/postgres
+      BACKUP_DIR: /backups
+    entrypoint: ["bash", "/scripts/backup-check.sh"]
+    volumes:
+      - ../scripts:/scripts:ro
+      - ${BACKUP_HOST_DIR:-/var/backups/transpo}:/backups
+    depends_on: { restore-db: { condition: service_healthy } }
+    profiles: ["tools"]
+
 volumes:
   caddy_data:
   caddy_config:
