@@ -221,6 +221,10 @@ $C up -d                 # API, portal, HTTPS
 curl https://api.<domain>/health/ready    # {"ok":true,"routing":"google"}
 ```
 
+Before deploying a new version, run the test suite against a scratch database; it includes the
+end-to-end pilot smoke test (`apps/api/test/smoke.test.ts`), which goes from driver sign-up to a
+refunded ride through the public API: `DATABASE_URL=postgres://... pnpm --filter @transpo/api test`.
+
 If the API stops right away, `$C logs api` names the missing setting (it refuses to start in
 production without sign-in senders, S3, Stripe, Google Routes or `CORS_ORIGIN`).
 
@@ -339,12 +343,20 @@ for more iPhone testers use TestFlight (`eas build --profile production` then `e
 
 ### B. Technical limits that are acceptable for a small pilot
 
-| # | Limit | Effect | When to fix |
-|---|---|---|---|
-| B1 | **One API instance.** Driver positions and offers live in the API's memory. | Can't run two API servers; a restart drops live sockets for a few seconds. Handles a few hundred drivers. | Before scaling past one server: move live state to Redis (already in the design). |
-| B2 | **Rider-facing ETAs** ("driver on the way, 6 min", "almost there") are straight-line estimates. Dispatch ranking now uses real road times. | ETAs shown to riders can be a little optimistic. | With B1, or sooner if riders complain. |
-| B3 | **The Google key in the rider app can't be locked to the app**, because the app calls Google directly. | Someone could copy the key and run up the bill. Quotas and a budget alert cap the damage. | Route the app's map calls through the API after the pilot. |
-| B4 | **No error tracking** (Sentry or similar); only server logs. | Crashes in the apps are invisible. | Small: add Sentry (free tier) before the pilot if you create an account. |
-| B5 | **No cancellation or no-show fees**, no emailed receipts, no card form in the web rider app. | Riders can cancel late for free. | After the pilot, once you set the fee policy. |
-| B7 | **Meter edge cases**: a trip keeps the tariff it was booked under (no switch to the night rate at 23:00 mid-ride); the rider sees the estimate during the ride, not the running meter. | Small differences on late-evening rides. | After the pilot. |
-| B6 | **No support tools** in the portal beyond refunds by trip id (no trip search, no rider lookup). | Support has to ask riders for the trip id. | Small portal page if support volume needs it. |
+Status on 2026-12-09. "PR" = open pull request on GitHub; it closes the gap once merged.
+
+| # | Limit | Status |
+|---|---|---|
+| B1 | **One API instance.** Driver positions and offers lived in the API's memory. | **Fixed in PR #15.** Live state, offers and dispatch locks are in Redis (`REDIS_URL`); several API instances share them and a restart no longer loses who is online. Without `REDIS_URL` it still runs in memory (one instance). |
+| B2 | **Rider-facing ETAs** were straight-line estimates. | **Fixed in PR #16** (stacked on #15, merge after it). Road ETAs from the routing provider, refreshed every minute or when the driver leaves the expected route. |
+| B3 | **The Google key shipped in the rider app.** | **Fixed in PR #21.** Address search, route preview and map images go through the API (`/v1/geo/*`, service area only, rate-limited per IP); the key stays on the server, IP-restricted. Set `EXPO_PUBLIC_MAP_PROVIDER=api` and `GOOGLE_MAPS_API_KEY`. |
+| B4 | **No error tracking** (Sentry or similar); only server logs. | **Open, needs an account.** Crashes in the apps are invisible. Small: add Sentry (free tier) before the pilot if you create an account. Server-side problems are now covered by `/health/ops` (PR #20). |
+| B5 | **No cancellation or no-show fees**, no emailed receipts, no card form in the web rider app. | **Open, needs your fee policy** (and SendGrid for receipts). Riders can cancel late for free. After the pilot. |
+| B6 | **No support tools** in the portal beyond refunds by trip id. | **Fixed in PR #18.** Portal **Trajets** (search by trip id, phone, email, name, date, status; trip timeline, payments, meter check, refund link) and **Personnes** (rider or driver lookup with their trips). |
+| B7 | **Meter edge cases**: no switch to the night rate mid-ride; the rider saw the estimate, not the running meter. | **Fixed in PR #19.** The meter splits distance and waiting by tariff period and blends the rates (server checks it the same way); the rider sees the running meter. |
+| B8 | **Monitoring and backups** were an uptime check on `/health/ready` and the provider's backups only. | **Fixed in PR #20.** `/health/ops` (503 when dispatch stalls, migrations are missing, Quebec sales wait past 24 h, a background job stops, errors spike), the same report on the portal home page, and a nightly backup that is restored and compared with the live database (section 6). |
+| B9 | **No end-to-end test** of the whole pilot flow. | **Fixed in PR #17.** `apps/api/test/smoke.test.ts`: driver sign-up and approval, payouts, rider card, quote, booking, offer, meter ride, charge, receipt, payout and refund, through the public API only. |
+
+Merge order: #15 then #16; the others are independent of each other (small overlaps in
+`apps/api/src/app.ts` and `packages/client/src/index.ts` that git may ask to resolve by keeping
+both sides).
