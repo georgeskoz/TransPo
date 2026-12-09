@@ -57,7 +57,45 @@ export type TripPricing =
 /** Tier a parcel is priced at: weight can move it up from the size the sender picked. */
 export interface ParcelTierInfo { tier: ParcelSize; heavy: boolean; upgraded: boolean }
 
+/**
+ * What riders see at the top of the app, on receipts and in texts: the market's brand. In Quebec
+ * that is Pro Taxi, with "Propulsé par TransPo / Powered by TransPo" under it; elsewhere TransPo.
+ */
+export interface Brand {
+  market: string;
+  name: string;
+  tagline_fr: string | null;
+  tagline_en: string | null;
+  powered_by: boolean;
+  /** null = draw the initials. */
+  logo_url: string | null;
+  color: string | null;
+  powered_by_fr: string | null;
+  powered_by_en: string | null;
+  operator_name: string | null;
+}
+
+/** Brands used in demo mode (no API), mirroring the database seed. */
+export const DEMO_BRANDS: Record<'QC' | 'default', Brand> = {
+  QC: {
+    market: 'CA-QC', name: 'Pro Taxi', tagline_fr: 'Le taxi de Gatineau', tagline_en: 'Gatineau\'s taxi', powered_by: true,
+    logo_url: null, color: '#F2B705', powered_by_fr: 'Propulsé par TransPo', powered_by_en: 'Powered by TransPo', operator_name: 'Pro Taxi',
+  },
+  default: {
+    market: 'default', name: 'TransPo', tagline_fr: 'Taxi et livraison sur demande', tagline_en: 'Taxis and deliveries on demand', powered_by: false,
+    logo_url: null, color: null, powered_by_fr: null, powered_by_en: null, operator_name: null,
+  },
+};
+
+/** The demo brand for a market code ('CA-QC', 'CA-QC-GATINEAU'...) or a point. */
+export function demoBrand(where: { market?: string } | LatLng): Brand {
+  const qc = 'market' in where ? !!where.market?.startsWith('CA-QC') : resolveJurisdiction(where as LatLng)?.side === 'QC';
+  return qc ? DEMO_BRANDS.QC : DEMO_BRANDS.default;
+}
+
 export interface QuoteResponse {
+  /** The brand of the pickup's market (Pro Taxi in Quebec). */
+  brand?: Brand;
   jurisdiction: string[];
   route: { distance_m: number; duration_s: number };
   /** Taxi: an estimate of the meter. Parcel: the price. */
@@ -202,6 +240,10 @@ export interface QcTransaction {
 
 export interface Receipt {
   receipt_number: number;
+  /** Name at the top (Pro Taxi in Quebec), with "Powered by TransPo" under it. */
+  brand?: { name: string; logo_url: string | null; color: string | null; powered_by_fr: string | null; powered_by_en: string | null };
+  /** The licensed taxi company that operates the market, when printed. */
+  operator?: { name: string; ctq_number: string | null; neq: string | null } | null;
   issued_at: string;
   trip_id: string;
   service_type: ServiceType;
@@ -247,6 +289,21 @@ export interface QuebecBillingStatus {
   recorder: string; certified: boolean; rides_enabled: boolean; device_id: string;
   transmitted: number; simulated: number; waiting: number; overdue: number;
   waiting_list: { id: string; sev_number: number; trip_id: string; kind: string; status: string; attempts: number; last_error: string | null; created_at: string; transmit_by: string; total_cents: number }[];
+}
+
+export interface FeeRule { rate: number; flat_cents: number }
+export interface AdminMarket {
+  id: string; market: string; jurisdiction_name: string; version: number; effective_from: string;
+  brand: { name: string; tagline_fr: string | null; tagline_en: string | null; powered_by: boolean; logo_url: string | null; color: string | null };
+  platform_fee: { taxi: FeeRule; parcel: FeeRule; placeholder: boolean };
+  receipt: { show_operator: boolean };
+  operator: { code: string; legal_name: string; display_name: string; gst_hst_number: string | null; qst_number: string | null; neq: string | null; ctq_number: string | null } | null;
+}
+export interface PlatformFeeReport {
+  period: string;
+  summary: { market: string; operator_code: string | null; service_type: ServiceType; trips: number; charged_cents: number; refunded_cents: number; fee_cents: number; fee_net_cents: number; paid_out_cents: number }[];
+  total: { trips: number; charged_cents: number; fee_cents: number; fee_net_cents: number };
+  detail: QuebecReport;
 }
 
 export interface AdminTripPayments {
@@ -476,6 +533,8 @@ export interface ClientOptions {
   fetchImpl?: typeof fetch;
   /** Demo mode only: speeds up the simulated live feed (tests). */
   demoSpeedup?: number;
+  /** The app's market (e.g. 'CA-QC'): sign-in texts then carry that market's brand name. */
+  market?: string;
 }
 
 /** Code accepted by demo mode. */
@@ -555,7 +614,7 @@ export function createClient(opts: ClientOptions = {}) {
       /** Sends a 6-digit code by SMS (phone) or email. */
       async start(dest: { phone: string } | { email: string }, locale: 'fr-CA' | 'en-CA' = 'fr-CA'): Promise<OtpChallenge> {
         if (demo) return { challenge_id: '00000000-0000-4000-8000-000000000000', channel: 'phone' in dest ? 'sms' : 'email', expires_in: 600, dev_code: DEMO_CODE };
-        const { res, body } = await raw<OtpChallenge>('/v1/auth/otp/start', { method: 'POST', body: JSON.stringify({ ...dest, role, locale }) });
+        const { res, body } = await raw<OtpChallenge>('/v1/auth/otp/start', { method: 'POST', body: JSON.stringify({ ...dest, role, locale, ...(opts.market ? { market: opts.market } : {}) }) });
         if (!res.ok) throw new ApiError(res.status, body.error ?? 'request_failed', body.detail);
         return body;
       },
@@ -633,6 +692,15 @@ export function createClient(opts: ClientOptions = {}) {
         if (s) await store.save({ ...s, user: r.user });
         return r;
       },
+    },
+    /** The brand to show for a market ('CA-QC') or a place. Public: works before sign-in. */
+    brand(where: { market: string } | LatLng): Promise<Brand> {
+      if (demo) return Promise.resolve(demoBrand(where));
+      const qs = 'market' in where ? `market=${encodeURIComponent(where.market)}` : `lat=${where.lat}&lng=${where.lng}`;
+      return raw<Brand>(`/v1/brand?${qs}`).then(({ res, body }) => {
+        if (!res.ok) throw new ApiError(res.status, body.error ?? 'request_failed', body.detail);
+        return body;
+      });
     },
     quote(req: QuoteRequest): Promise<QuoteResponse> {
       return demo ? Promise.resolve().then(() => demoQuote(req)) : call('/v1/quotes', { method: 'POST', body: JSON.stringify(req) });
@@ -902,6 +970,13 @@ export function createClient(opts: ClientOptions = {}) {
         call<QuebecReport>(`/v1/admin/quebec/reports/${kind}${period ? `?period=${encodeURIComponent(period)}` : ''}`),
       quebecBilling: () => call<QuebecBillingStatus>('/v1/admin/quebec/billing'),
       retryQuebecBilling: () => call<{ retried: number }>('/v1/admin/quebec/billing/retry', { method: 'POST', body: '{}' }),
+      /** Each market's brand, operator and TransPo fee in force. */
+      markets: () => call<{ markets: AdminMarket[]; default_fee_rate: number }>('/v1/admin/markets'),
+      /** New fee amounts for a market (rate is a fraction, e.g. 0.10). Trips already booked keep theirs. */
+      setMarketFees: (market: string, fees: { taxi: FeeRule; parcel: FeeRule }) =>
+        call<{ id: string; version: number }>(`/v1/admin/markets/${encodeURIComponent(market)}/fees`, { method: 'PUT', body: JSON.stringify(fees) }),
+      /** TransPo's fee on paid trips in a period ('2026-12' or '2026-Q4'). */
+      platformFees: (period: string) => call<PlatformFeeReport>(`/v1/admin/reports/platform-fees?period=${encodeURIComponent(period)}`),
       /** Resolves a document URL from permitDocument for use in <img>/<a>. */
       absoluteUrl: (url: string) => (url.startsWith('/') ? `${base}${url}` : url),
     },
@@ -945,6 +1020,7 @@ export function demoQuote(req: QuoteRequest): QuoteResponse {
     ? { basis: 'meter', range: meterEstimateRange(estimate), hold_cents: meterHoldCents(estimate) }
     : { basis: 'upfront', hold_cents: estimate.total_cents };
   return {
+    brand: side === 'QC' ? DEMO_BRANDS.QC : DEMO_BRANDS.default,
     jurisdiction: chain.codes, route: { distance_m, duration_s }, estimate, pricing,
     ...(tier ? { parcel_tier: { tier: tier.tier, heavy: tier.heavy, upgraded: tier.upgraded } } : {}),
   };

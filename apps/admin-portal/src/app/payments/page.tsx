@@ -84,7 +84,8 @@ function Payments() {
             <h2>Versements au chauffeur</h2>
             {data.transfers.map((t, i) => (
               <p key={i}>{t.kind === "fare" ? "Course" : t.kind === "fare_extra" ? "Course (complément)" : "Pourboire"} · {STATUS[t.status] ?? t.status} · {$(t.amount_cents - t.reversed_cents)}
-                {t.reversed_cents ? ` (repris ${$(t.reversed_cents)})` : ""}</p>
+                {t.reversed_cents ? ` (repris ${$(t.reversed_cents)})` : ""}
+                {t.breakdown?.platform_fee_cents ? ` · frais TransPo retenus ${$(t.breakdown.platform_fee_cents)}` : ""}</p>
             ))}
           </div>
           <div className="card">

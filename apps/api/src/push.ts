@@ -129,9 +129,9 @@ export const PUSH_TEXT = {
   pickedUp: (l: Lang): Text => (l === 'fr'
     ? { title: 'Colis ramassé', body: 'Votre colis est en route vers sa destination.' }
     : { title: 'Parcel picked up', body: 'Your parcel is on its way.' }),
-  completed: (l: Lang, kind: TripKind): Text => (l === 'fr'
-    ? { title: kind === 'taxi' ? 'Course terminée' : 'Colis livré', body: 'Merci d’avoir choisi TransPo.' }
-    : { title: kind === 'taxi' ? 'Trip complete' : 'Parcel delivered', body: 'Thanks for choosing TransPo.' }),
+  completed: (l: Lang, kind: TripKind, brand = 'TransPo'): Text => (l === 'fr'
+    ? { title: kind === 'taxi' ? 'Course terminée' : 'Colis livré', body: `Merci d’avoir choisi ${brand}.` }
+    : { title: kind === 'taxi' ? 'Trip complete' : 'Parcel delivered', body: `Thanks for choosing ${brand}.` }),
   unfulfilled: (l: Lang, kind: TripKind): Text => (l === 'fr'
     ? { title: 'Aucun chauffeur disponible', body: kind === 'taxi' ? 'Aucun taxi n’a accepté. Réessayez dans quelques minutes.' : 'Aucun coursier n’a accepté. Réessayez dans quelques minutes.' }
     : { title: 'No drivers available', body: kind === 'taxi' ? 'No taxi accepted your request. Please try again in a few minutes.' : 'No courier accepted your request. Please try again in a few minutes.' }),
@@ -258,7 +258,13 @@ export class Notifier {
         case 'matched': await rider((l) => PUSH_TEXT.matched(l, k, mins)); break;
         case 'arrived': await rider((l) => PUSH_TEXT.arrived(l, k), true); break;
         case 'picked_up': await rider((l) => PUSH_TEXT.pickedUp(l)); break;
-        case 'completed': await rider((l) => PUSH_TEXT.completed(l, k)); break;
+        case 'completed': {
+          // Thank the rider with the name they booked under (Pro Taxi in Quebec).
+          const brand = (await this.db.query(
+            `SELECT m.brand->>'name' AS name FROM trips t JOIN market_settings m ON m.id = t.market_setting_id WHERE t.id = $1`, [trip.id])).rows[0]?.name;
+          await rider((l) => PUSH_TEXT.completed(l, k, brand ?? undefined));
+          break;
+        }
         case 'unfulfilled': await rider((l) => PUSH_TEXT.unfulfilled(l, k)); break;
         case 'cancelled': {
           // The rider cancelled it themselves; tell the driver who was on the way.

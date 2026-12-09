@@ -28,7 +28,11 @@ declare module 'fastify' {
   interface FastifyRequest { auth?: AuthContext }
 }
 
-export interface OtpMessage { channel: 'sms' | 'email'; destination: string; code: string; locale: 'fr-CA' | 'en-CA' }
+export interface OtpMessage {
+  channel: 'sms' | 'email'; destination: string; code: string; locale: 'fr-CA' | 'en-CA';
+  /** Name riders know the app by in their market (e.g. "Pro Taxi" in Quebec). Default TransPo. */
+  brand?: string;
+}
 
 /** Delivers one-time codes. Plug in Twilio, SendGrid, etc. */
 export interface OtpSender { send(msg: OtpMessage): Promise<void> }
@@ -80,6 +84,14 @@ export const logSender = (log: (msg: string) => void = console.log): OtpSender =
   async send(m) { log(`[otp] ${m.channel} ${m.destination}: ${m.code}`); },
 });
 
+/** The sign-in text, in the rider's language and with their market's brand name. */
+export function otpText(m: Pick<OtpMessage, 'code' | 'locale' | 'brand'>): string {
+  const brand = m.brand || 'TransPo';
+  return m.locale === 'en-CA'
+    ? `Your ${brand} code is ${m.code}. It expires in 10 minutes.`
+    : `Votre code ${brand} est ${m.code}. Il expire dans 10 minutes.`;
+}
+
 /** SMS through Twilio Programmable Messaging (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM). */
 export function twilioSmsSender(env = process.env, fetchImpl: typeof fetch = fetch): OtpSender | null {
   const sid = env.TWILIO_ACCOUNT_SID, token = env.TWILIO_AUTH_TOKEN, from = env.TWILIO_FROM;
@@ -87,9 +99,7 @@ export function twilioSmsSender(env = process.env, fetchImpl: typeof fetch = fet
   return {
     async send(m) {
       if (m.channel !== 'sms') throw new Error('email delivery is not configured');
-      const body = m.locale === 'en-CA'
-        ? `Your TransPo code is ${m.code}. It expires in 10 minutes.`
-        : `Votre code TransPo est ${m.code}. Il expire dans 10 minutes.`;
+      const body = otpText(m);
       const res = await fetchImpl(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
         method: 'POST',
         headers: { authorization: `Basic ${Buffer.from(`${sid}:${token}`).toString('base64')}`, 'content-type': 'application/x-www-form-urlencoded' },
@@ -160,6 +170,8 @@ const StartBody = z.object({
   email: z.string().max(254).optional(),
   role: Role,
   locale: z.enum(['fr-CA', 'en-CA']).default('fr-CA'),
+  /** Rider app's market (e.g. CA-QC): the text then carries that market's brand name. */
+  market: z.string().max(40).optional(),
 }).refine((b) => !!b.phone !== !!b.email, { message: 'Give either phone or email' });
 const VerifyBody = z.object({ challenge_id: z.string().uuid(), code: z.string().regex(/^\d{6}$/) });
 const RefreshBody = z.object({ refresh_token: z.string().min(10).max(200) });
@@ -244,7 +256,7 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
    * Creates a challenge and sends its code. Shared by sign-in and by confirmations that need a fresh
    * code (account deletion). Rate-limited per destination.
    */
-  async function startChallenge(channel: 'sms' | 'email', destination: string, role: AppRole, locale: 'fr-CA' | 'en-CA', ip: string | null):
+  async function startChallenge(channel: 'sms' | 'email', destination: string, role: AppRole, locale: 'fr-CA' | 'en-CA', ip: string | null, brand?: string):
     Promise<{ ok: true; id: string; code: string } | { ok: false; status: number; body: Record<string, string> }> {
     const recent = await db.query(
       `SELECT count(*)::int AS n FROM otp_challenges WHERE destination = $1 AND created_at > $2`,
@@ -260,12 +272,23 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
     const id = rows[0].id as string;
     await db.query(`UPDATE otp_challenges SET code_hash = $2 WHERE id = $1`, [id, codeHash(id, code)]);
     try {
-      await opts.sender.send({ channel, destination, code, locale });
+      await opts.sender.send({ channel, destination, code, locale, ...(brand ? { brand } : {}) });
     } catch (e) {
       app.log.error(e, 'otp delivery failed');
       return { ok: false, status: 502, body: { error: 'code_not_sent' } };
     }
     return { ok: true, id, code };
+  }
+
+  /** The brand name of a market (the jurisdiction itself or its nearest parent with market settings). */
+  async function brandName(market: string): Promise<string | undefined> {
+    const { rows } = await db.query(
+      `WITH RECURSIVE up AS (
+         SELECT id, parent_id, 0 AS depth FROM jurisdictions WHERE code = $1
+         UNION ALL SELECT j.id, j.parent_id, up.depth + 1 FROM jurisdictions j JOIN up ON j.id = up.parent_id)
+       SELECT m.brand->>'name' AS name FROM up JOIN market_settings m ON m.jurisdiction_id = up.id AND m.effective_from <= now()
+        ORDER BY up.depth, m.version DESC LIMIT 1`, [market]);
+    return rows[0]?.name ?? undefined;
   }
 
   /** Counts an attempt and, if the code is right, consumes the challenge. */
@@ -292,7 +315,8 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
     const destination = body.phone ? normalizePhone(body.phone) : normalizeEmail(body.email!);
     if (!destination) return reply.status(400).send({ error: body.phone ? 'invalid_phone' : 'invalid_email' });
     // Same answer whether or not an account exists, so the endpoint can't be used to look people up.
-    const r = await startChallenge(channel, destination, body.role, body.locale, req.ip);
+    const brand = body.role === 'rider' && body.market ? await brandName(body.market) : undefined;
+    const r = await startChallenge(channel, destination, body.role, body.locale, req.ip, brand);
     if (!r.ok) return reply.status(r.status).send(r.body);
     return reply.status(201).send({ challenge_id: r.id, channel, expires_in: CODE_TTL_S, ...(opts.exposeCodes ? { dev_code: r.code } : {}) });
   });

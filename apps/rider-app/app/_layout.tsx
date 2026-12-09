@@ -3,12 +3,13 @@ import { StatusBar } from 'expo-status-bar';
 import { ActivityIndicator, View } from 'react-native';
 import { Segmented, SignInScreen, colors } from '@transpo/ui';
 import { AppProvider, useApp } from '@/src/app-context';
+import { BrandHeader } from '@/src/brand';
 
 export { ErrorBoundary } from 'expo-router';
 
 /** Shows sign-in until there is a session, then the tabs. */
 function Gate() {
-  const { account, api, s, locale, setLocale, reloadAccount } = useApp();
+  const { account, api, s, locale, setLocale, reloadAccount, brand } = useApp();
   const segments = useSegments();
   // The parcel tracking page is public: recipients open it without an account.
   if (segments[0] === 'track') return <Stack screenOptions={{ headerShown: false }}><Stack.Screen name="track/[token]" /></Stack>;
@@ -19,7 +20,10 @@ function Gate() {
     return (
       <SignInScreen
         api={api} s={s} subtitle={s.riderSignInSub} locale={locale === 'en' ? 'en-CA' : 'fr-CA'} onSignedIn={reloadAccount}
-        header={<Segmented value={locale} onChange={setLocale} options={[{ value: 'fr', label: 'Français' }, { value: 'en', label: 'English' }]} />}
+        header={<>
+          <BrandHeader brand={brand} locale={locale} large />
+          <Segmented value={locale} onChange={setLocale} options={[{ value: 'fr', label: 'Français' }, { value: 'en', label: 'English' }]} />
+        </>}
       />
     );
   }

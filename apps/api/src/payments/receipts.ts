@@ -1,4 +1,4 @@
-import { isQuebec, QC_PRICING_TYPES, qcPricingType, type Quote, type TaxRemitter } from '@transpo/pricing';
+import { isQuebec, poweredByLine, QC_PRICING_TYPES, qcPricingType, TRANSPO_BRAND, type MarketSettings, type Quote, type TaxRemitter } from '@transpo/pricing';
 
 export interface ReceiptLine { code: string; label: string; label_fr: string; label_en: string; amount_cents: number }
 
@@ -38,7 +38,11 @@ export function buildReceipt(
     charged_cents: number | null; jurisdiction_code: string; driver_name: string | null;
     driver_gst_hst_number: string | null; driver_qst_number: string | null;
   },
-  opts: { remitter: TaxRemitter; platform: { name: string; gst_hst_number: string | null; qst_number: string | null } },
+  opts: {
+    remitter: TaxRemitter; platform: { name: string; gst_hst_number: string | null; qst_number: string | null };
+    /** The market the trip was booked under: brand at the top, operator line. null = TransPo. */
+    market?: MarketSettings | null;
+  },
 ) {
   const q = t.final_quote ?? t.quote;
   const lines: ReceiptLine[] = [
@@ -53,11 +57,20 @@ export function buildReceipt(
   const supplier = opts.remitter !== 'platform'
     ? { name: t.driver_name, gst_hst_number: t.driver_gst_hst_number, qst_number: t.driver_qst_number }
     : { name: opts.platform.name, gst_hst_number: opts.platform.gst_hst_number, qst_number: opts.platform.qst_number };
+  const brand = opts.market?.brand ?? TRANSPO_BRAND;
+  const op = opts.market?.receipt.show_operator ? opts.market.operator : null;
   const quebec = isQuebec(t.jurisdiction_code);
   const passenger = t.service_type === 'taxi';
   const pricingType = qcPricingType(q, t.service_type);
   return {
     trip_id: t.id,
+    /** Name at the top of the receipt (Pro Taxi in Quebec), with "Powered by TransPo" under it. */
+    brand: {
+      name: brand.name, logo_url: brand.logo_url, color: brand.color,
+      powered_by_fr: poweredByLine(brand, 'fr'), powered_by_en: poweredByLine(brand, 'en'),
+    },
+    /** The licensed taxi company operating the market, when the market prints it. */
+    operator: op ? { name: op.legal_name, ctq_number: op.ctq_number, neq: op.neq } : null,
     service_type: t.service_type,
     jurisdiction_code: t.jurisdiction_code,
     /** Language to print first. Quebec receipts are French first; elsewhere the reader's language. */
@@ -83,7 +96,7 @@ export function buildReceipt(
     meter: t.meter ? { distance_m: t.meter.distance_m, wait_seconds: t.meter.wait_seconds } : null,
     supplier,
     tax_remitter: opts.remitter,
-    /** Regulatory fees are collected and remitted by the platform. */
+    /** The platform that takes the payment in the app; regulatory fees are collected and remitted by it. */
     platform: opts.platform,
     /**
      * Quebec passenger rides: the mentions Revenu Québec's mandatory billing asks for. The

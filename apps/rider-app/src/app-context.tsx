@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { applyTripMessage, createClient, mergeTrail, t, type Account, type LiveTrip, type Locale, type Strings, type Trip, type TransPoClient } from '@transpo/client';
+import { applyTripMessage, createClient, demoBrand, mergeTrail, t, type Account, type Brand, type LiveTrip, type Locale, type Strings, type Trip, type TransPoClient } from '@transpo/client';
 import { router } from 'expo-router';
 import { deviceStore } from './session-store';
 import { usePush, type PushState } from './push';
@@ -29,6 +29,11 @@ interface Ctx {
   /** Load the driver's path so far (after opening the app mid-trip). */
   loadTrail: (id: string) => Promise<void>;
   pushState: PushState | undefined;
+  /** The market's brand: Pro Taxi (powered by TransPo) in Quebec, TransPo elsewhere. */
+  brand: Brand;
+  /** Switch the brand to the market of a pickup point (or a quote's brand). */
+  setBrand: (b: Brand) => void;
+  brandAt: (at: { lat: number; lng: number }) => void;
 }
 
 const AppContext = createContext<Ctx | null>(null);
@@ -37,16 +42,22 @@ const AppContext = createContext<Ctx | null>(null);
  * EXPO_PUBLIC_API_URL points at the TransPo API; leave it unset for demo mode.
  * Maps: EXPO_PUBLIC_MAP_PROVIDER = google | mapbox, with EXPO_PUBLIC_GOOGLE_MAPS_KEY or EXPO_PUBLIC_MAPBOX_TOKEN.
  * Without a key the app uses the built-in demo places and a schematic map.
+ * EXPO_PUBLIC_MARKET: the market shown before a pickup is chosen (default CA-QC, the launch market:
+ * Pro Taxi). The brand then follows the pickup's market.
  */
+const MARKET = process.env.EXPO_PUBLIC_MARKET || 'CA-QC';
+
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [locale, setLocale] = useState<Locale>('fr');
   const [trips, setTrips] = useState<SavedTrip[]>([]);
   const [account, setAccount] = useState<Account | null>();
   const [live, setLive] = useState<Ctx['live']>({});
   const [liveConnected, setLiveConnected] = useState(false);
+  const [brand, setBrand] = useState<Brand>(() => demoBrand({ market: MARKET }));
   const api = useMemo(() => createClient({
     baseUrl: process.env.EXPO_PUBLIC_API_URL,
     role: 'rider',
+    market: MARKET,
     store: deviceStore('transpo.rider.session'),
     onSignedOut: () => { setAccount(null); setTrips([]); setLive({}); },
   }), []);
@@ -59,6 +70,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     googleKey: process.env.EXPO_PUBLIC_GOOGLE_MAPS_KEY,
     mapboxToken: process.env.EXPO_PUBLIC_MAPBOX_TOKEN,
   }), []);
+
+  // The brand of the app's market, from the API (the demo brand shows meanwhile).
+  useEffect(() => { api.brand({ market: MARKET }).then(setBrand).catch(() => undefined); }, [api]);
+  const brandAt = useCallback((at: { lat: number; lng: number }) => {
+    api.brand(at).then(setBrand).catch(() => undefined);
+  }, [api]);
 
   const reloadAccount = useCallback(async () => {
     const session = await api.auth.restore();
@@ -106,8 +123,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       locale, setLocale, s: t(locale), api, geo, account, setAccount, reloadAccount,
       signOut: () => api.auth.signOut(),
       trips, addTrip: (x) => setTrips((prev) => [x, ...prev]), live, liveConnected, cancelTrip, loadTrail, pushState,
+      brand, setBrand, brandAt,
     }),
-    [locale, api, geo, account, reloadAccount, trips, live, liveConnected, cancelTrip, loadTrail, pushState],
+    [locale, api, geo, account, reloadAccount, trips, live, liveConnected, cancelTrip, loadTrail, pushState, brand, brandAt],
   );
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }
