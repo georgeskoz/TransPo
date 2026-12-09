@@ -1,0 +1,159 @@
+import type { FastifyInstance } from 'fastify';
+import type pg from 'pg';
+import { z } from 'zod';
+
+/**
+ * Support tools for staff (behind the /v1/admin/ staff check in routes.ts):
+ * find a trip by id, phone, email or name; see one trip in full; look up a rider and their trips;
+ * list card disputes (chargebacks) waiting for an answer.
+ */
+
+const TripQuery = z.object({
+  /** Trip id (whole or its first 8+ characters), phone, email or name of the rider or driver. */
+  q: z.string().trim().max(100).optional(),
+  status: z.enum(['active', 'requested', 'matched', 'arrived', 'in_progress', 'picked_up', 'completed', 'cancelled', 'unfulfilled']).optional(),
+  service_type: z.enum(['taxi', 'parcel']).optional(),
+  /** Only trips with a card dispute. */
+  disputed: z.enum(['1', 'true']).optional(),
+  /** Only trips with a refund. */
+  refunded: z.enum(['1', 'true']).optional(),
+  rider_id: z.string().uuid().optional(),
+  driver_id: z.string().uuid().optional(),
+  from: z.string().date().optional(),
+  to: z.string().date().optional(),
+  /** Paging: requested_at of the last row of the previous page. */
+  before: z.string().datetime({ offset: true }).optional(),
+  limit: z.coerce.number().int().min(1).max(200).default(50),
+});
+
+const ACTIVE = ['requested', 'matched', 'arrived', 'in_progress', 'picked_up'];
+
+/** "613 555-0101", "+1 (613) 555 0101", "6135550101" -> "+16135550101"; null if it isn't a phone number. */
+export function phoneQuery(q: string): string | null {
+  const digits = q.replace(/[\s().+-]/g, '');
+  if (!/^\d{7,15}$/.test(digits)) return null;
+  return digits.length === 10 ? `+1${digits}` : `+${digits}`;
+}
+
+const TRIP_ROW = `
+  SELECT t.id, t.service_type, t.operator_type, t.status, t.requested_at, t.started_at, t.completed_at, t.cancelled_at, t.scheduled_for,
+         t.pickup_address, t.dropoff_address, t.total_cents AS estimate_cents, t.charged_cents,
+         t.customer_id AS rider_id, ru.full_name AS rider_name, ru.phone_e164 AS rider_phone,
+         t.driver_id, du.full_name AS driver_name, du.phone_e164 AS driver_phone,
+         COALESCE(pay.disputed, false) AS disputed, COALESCE(pay.refunded_cents, 0)::int AS refunded_cents,
+         pay.status AS payment_status
+    FROM trips t
+    JOIN users ru ON ru.id = t.customer_id
+    LEFT JOIN drivers d ON d.id = t.driver_id
+    LEFT JOIN users du ON du.id = d.user_id
+    LEFT JOIN LATERAL (
+      SELECT bool_or(p.disputed) AS disputed, sum(p.refunded_cents) AS refunded_cents,
+             (array_agg(p.status ORDER BY p.kind = 'fare' DESC))[1] AS status
+        FROM payments p WHERE p.trip_id = t.id
+    ) pay ON true`;
+
+export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
+  const { db } = deps;
+
+  app.get('/v1/admin/trips', async (req) => {
+    const f = TripQuery.parse(req.query);
+    const where: string[] = [];
+    const args: unknown[] = [];
+    const arg = (v: unknown) => { args.push(v); return `$${args.length}`; };
+
+    if (f.q) {
+      const q = f.q;
+      const phone = phoneQuery(q);
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q)) where.push(`t.id = ${arg(q)}`);
+      else if (/^[0-9a-f]{8}(-[0-9a-f]{0,4})?$/i.test(q)) {
+        // The start of a trip id, as shown in the apps. All digits could also be a phone number.
+        const byId = `t.id::text LIKE ${arg(`${q.toLowerCase()}%`)}`;
+        where.push(phone ? `(${byId} OR ru.phone_e164 = ${arg(phone)} OR du.phone_e164 = ${arg(phone)})` : byId);
+      } else if (phone) where.push(`(ru.phone_e164 = ${arg(phone)} OR du.phone_e164 = ${arg(phone)})`);
+      else if (q.includes('@')) where.push(`(lower(ru.email) = ${arg(q.toLowerCase())} OR lower(du.email) = ${arg(q.toLowerCase())})`);
+      else {
+        const like = arg(`%${q.replace(/[%_\\]/g, (c) => `\\${c}`)}%`);
+        where.push(`(ru.full_name ILIKE ${like} OR du.full_name ILIKE ${like} OR t.pickup_address ILIKE ${like} OR t.dropoff_address ILIKE ${like})`);
+      }
+    }
+    if (f.status === 'active') where.push(`t.status = ANY(${arg(ACTIVE)})`);
+    else if (f.status) where.push(`t.status = ${arg(f.status)}`);
+    if (f.service_type) where.push(`t.service_type = ${arg(f.service_type)}`);
+    if (f.disputed) where.push(`pay.disputed`);
+    if (f.refunded) where.push(`pay.refunded_cents > 0`);
+    if (f.rider_id) where.push(`t.customer_id = ${arg(f.rider_id)}`);
+    if (f.driver_id) where.push(`t.driver_id = ${arg(f.driver_id)}`);
+    // Dates are local (Ottawa/Gatineau share a time zone).
+    if (f.from) where.push(`t.requested_at >= (${arg(f.from)}::date::timestamp AT TIME ZONE 'America/Toronto')`);
+    if (f.to) where.push(`t.requested_at < ((${arg(f.to)}::date + 1)::timestamp AT TIME ZONE 'America/Toronto')`);
+    if (f.before) where.push(`t.requested_at < ${arg(f.before)}`);
+
+    const { rows } = await db.query(
+      `${TRIP_ROW} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY t.requested_at DESC LIMIT ${arg(f.limit + 1)}`, args);
+    const more = rows.length > f.limit;
+    const trips = rows.slice(0, f.limit);
+    return { trips, next_before: more ? new Date(trips[trips.length - 1].requested_at).toISOString() : null };
+  });
+
+  app.get('/v1/admin/trips/:id', async (req, reply) => {
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const trip = (await db.query(`${TRIP_ROW} WHERE t.id = $1`, [id])).rows[0];
+    if (!trip) return reply.status(404).send({ error: 'trip_not_found' });
+    const extra = (await db.query(
+      `SELECT t.quote, t.final_quote, t.meter, t.distance_m, t.wait_seconds, t.conditions,
+              ST_Y(t.pickup_point::geometry) AS pickup_lat, ST_X(t.pickup_point::geometry) AS pickup_lng,
+              ST_Y(t.dropoff_point::geometry) AS dropoff_lat, ST_X(t.dropoff_point::geometry) AS dropoff_lng,
+              v.plate, v.make, v.model,
+              p.tier AS parcel_tier, p.recipient_name, p.pod_method, p.picked_up_at, p.delivered_at,
+              r.receipt_number
+         FROM trips t
+         LEFT JOIN vehicles v ON v.id = t.vehicle_id
+         LEFT JOIN parcels p ON p.trip_id = t.id
+         LEFT JOIN receipts r ON r.trip_id = t.id
+        WHERE t.id = $1`, [id])).rows[0];
+    const trail = (await db.query(
+      `SELECT count(*)::int AS points, min(recorded_at) AS first_at, max(recorded_at) AS last_at FROM trip_locations WHERE trip_id = $1`, [id])).rows[0];
+    return {
+      ...trip,
+      pickup: { lat: extra.pickup_lat, lng: extra.pickup_lng },
+      dropoff: { lat: extra.dropoff_lat, lng: extra.dropoff_lng },
+      vehicle: extra.plate ? { plate: extra.plate, make: extra.make, model: extra.model } : null,
+      parcel: extra.parcel_tier ? { tier: extra.parcel_tier, recipient_name: extra.recipient_name, pod_method: extra.pod_method, picked_up_at: extra.picked_up_at, delivered_at: extra.delivered_at } : null,
+      meter: extra.meter, distance_m: extra.distance_m, wait_seconds: extra.wait_seconds,
+      estimate: extra.quote, final: extra.final_quote, conditions: extra.conditions,
+      receipt_number: extra.receipt_number ?? null,
+      trail,
+    };
+  });
+
+  app.get('/v1/admin/riders', async (req) => {
+    const { q } = z.object({ q: z.string().trim().min(2).max(100) }).parse(req.query);
+    const phone = phoneQuery(q);
+    const args: unknown[] = [];
+    let cond: string;
+    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q)) { args.push(q); cond = 'u.id = $1'; }
+    else if (phone) { args.push(phone); cond = 'u.phone_e164 = $1'; }
+    else if (q.includes('@')) { args.push(q.toLowerCase()); cond = 'lower(u.email) = $1'; }
+    else { args.push(`%${q.replace(/[%_\\]/g, (c) => `\\${c}`)}%`); cond = 'u.full_name ILIKE $1'; }
+    const { rows } = await db.query(
+      `SELECT u.id, u.full_name, u.phone_e164 AS phone, u.email, u.locale, u.created_at, u.disabled_at, u.deleted_at,
+              d.id AS driver_id, s.staff_role,
+              count(t.*)::int AS trips, max(t.requested_at) AS last_trip_at,
+              COALESCE(sum(t.charged_cents), 0)::int AS charged_cents,
+              count(t.*) FILTER (WHERE t.status = 'cancelled')::int AS cancelled
+         FROM users u
+         LEFT JOIN drivers d ON d.user_id = u.id
+         LEFT JOIN staff_members s ON s.user_id = u.id
+         LEFT JOIN trips t ON t.customer_id = u.id
+        WHERE ${cond}
+        GROUP BY u.id, d.id, s.staff_role ORDER BY max(t.requested_at) DESC NULLS LAST, u.created_at DESC LIMIT 50`, args);
+    return rows;
+  });
+
+  /** Card disputes (chargebacks): Stripe gives a few days to answer with evidence. */
+  app.get('/v1/admin/disputes', async () => {
+    const { rows } = await db.query(
+      `${TRIP_ROW} WHERE pay.disputed ORDER BY t.requested_at DESC LIMIT 200`);
+    return rows;
+  });
+}

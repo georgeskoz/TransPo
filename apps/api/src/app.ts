@@ -11,6 +11,7 @@ import { registerV2 } from './routes';
 import { registerLive, type LiveOptions } from './live/routes';
 import { authOptionsFromEnv, registerAuth, requireDriver, requireRole, type AuthOptions } from './auth';
 import { registerDocuments } from './documents';
+import { registerSupport } from './support';
 import { purgeExpiredAccounts, registerAccountDeletion, retryPendingExternal } from './account-deletion';
 import { storeFromEnv, type ObjectStore } from './storage';
 import { PaymentsService, type MeterReading, type PaymentsConfig, type TripRow as PaymentTripRow } from './payments/service';
@@ -270,6 +271,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   });
 
   registerDocuments(app, { db: opts.db, store });
+  registerSupport(app, { db: opts.db });
   const deletionDeps = {
     db: opts.db, auth, store, hub: live.hub, gateway: () => payments?.gateway ?? null,
     log: (m: string, e?: unknown) => app.log.warn(e ?? {}, m),
