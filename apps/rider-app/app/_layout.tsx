@@ -1,4 +1,4 @@
-import { Stack } from 'expo-router';
+import { Stack, useSegments } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { ActivityIndicator, View } from 'react-native';
 import { Segmented, SignInScreen, colors } from '@transpo/ui';
@@ -9,6 +9,9 @@ export { ErrorBoundary } from 'expo-router';
 /** Shows sign-in until there is a session, then the tabs. */
 function Gate() {
   const { account, api, s, locale, setLocale, reloadAccount } = useApp();
+  const segments = useSegments();
+  // The parcel tracking page is public: recipients open it without an account.
+  if (segments[0] === 'track') return <Stack screenOptions={{ headerShown: false }}><Stack.Screen name="track/[token]" /></Stack>;
   if (account === undefined) {
     return <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.bg }}><ActivityIndicator color={colors.brand} /></View>;
   }
@@ -23,6 +26,7 @@ function Gate() {
   return (
     <Stack screenOptions={{ headerShown: false }}>
       <Stack.Screen name="(tabs)" />
+      <Stack.Screen name="track/[token]" />
     </Stack>
   );
 }

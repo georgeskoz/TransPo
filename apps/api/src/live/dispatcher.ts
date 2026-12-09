@@ -24,6 +24,8 @@ export interface TripRow {
   pickup_lat: number; pickup_lng: number; dropoff_lat: number; dropoff_lng: number;
   pickup_address: string | null; dropoff_address: string | null; total_cents: number; payout_cents: number | null;
   parcel_size: 'small' | 'medium' | 'large' | null; is_express: boolean | null; recipient_name: string | null; instructions: string | null;
+  pickup_instructions: string | null; proof_required: 'pin' | 'photo' | 'pin_or_photo' | null; is_heavy: boolean | null;
+  pod_method: 'pin' | 'photo' | null; delivered_at: Date | null;
 }
 
 const TRIP_SQL = `
@@ -32,7 +34,8 @@ const TRIP_SQL = `
          ST_Y(t.dropoff_point::geometry) AS dropoff_lat, ST_X(t.dropoff_point::geometry) AS dropoff_lng,
          t.pickup_address, t.dropoff_address, t.total_cents,
          (t.quote->'driver_payout'->>'net_to_driver_cents')::int AS payout_cents,
-         p.size AS parcel_size, p.is_express, p.recipient_name, p.instructions
+         COALESCE(p.tier, p.size) AS parcel_size, p.is_express, p.recipient_name, p.instructions,
+         p.pickup_instructions, p.proof_required, p.is_heavy, p.pod_method, p.delivered_at
     FROM trips t LEFT JOIN parcels p ON p.trip_id = t.id`;
 
 export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', hub?: LiveHub): LiveTrip {
@@ -42,8 +45,14 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', hub?: LiveH
     pickup_address: r.pickup_address, dropoff_address: r.dropoff_address, total_cents: r.total_cents,
   };
   if (r.parcel_size) {
-    t.parcel = { size: r.parcel_size, is_express: !!r.is_express };
-    if (audience === 'driver') Object.assign(t.parcel, { recipient_name: r.recipient_name, instructions: r.instructions });
+    t.parcel = { size: r.parcel_size, is_express: !!r.is_express, heavy: !!r.is_heavy, proof_required: r.proof_required ?? 'pin' };
+    if (r.delivered_at) Object.assign(t.parcel, { pod_method: r.pod_method, delivered_at: new Date(r.delivered_at).toISOString() });
+    if (audience === 'driver') {
+      Object.assign(t.parcel, {
+        recipient_name: r.recipient_name, instructions: r.instructions,
+        pickup_instructions: r.pickup_instructions, dropoff_instructions: r.instructions,
+      });
+    }
   }
   if (audience === 'driver') t.payout_cents = r.payout_cents ?? undefined;
   if (audience === 'rider' && r.driver_id && hub) t.driver_location = hub.location(r.driver_id);

@@ -66,3 +66,13 @@ ON CONFLICT DO NOTHING;
 -- Backdate seed rows so historical quotes in tests resolve (CTQ rates in force since 2022-09-12).
 UPDATE tariff_profiles SET effective_from = '2022-09-12' WHERE version = 1 AND created_by IS NULL AND effective_from > '2022-09-12';
 UPDATE tax_profiles    SET effective_from = '2022-09-12' WHERE version = 1 AND created_by IS NULL AND effective_from > '2022-09-12';
+
+-- Parcel tariff v2 (2026-12, Georges): $4.50 minimum, which covers the first km, then $1.00 per
+-- additional km, same day and night, no waiting charge, no size or express fees, plus demand
+-- pricing up to 2.0x. Stored as base $3.50 + $1.00/km with a $4.50 minimum, which is the same price.
+INSERT INTO tariff_profiles (jurisdiction_id, service_type, period, window_start, window_end, base_fare_cents, per_km_cents, per_min_wait_cents,
+                             min_fare_cents, multiplier, max_surge_multiplier, surcharges, version, effective_from)
+SELECT id, 'parcel', p.period, p.ws::time, p.we::time, 350, 100, 0, 450, 1.0, 2.0, '[]', 2, '2026-12-01'
+FROM jurisdictions, (VALUES ('day', '05:00', '22:59'), ('night', '23:00', '04:59')) AS p(period, ws, we)
+WHERE code = 'CA'
+ON CONFLICT DO NOTHING;

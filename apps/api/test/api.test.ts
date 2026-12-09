@@ -86,7 +86,7 @@ describe.skipIf(!url)('API (PostGIS)', () => {
       const body = res.json();
       expect(body.estimate.fees).toEqual([]);
       expect(body.estimate.taxes.map((t: any) => t.code)).toEqual(['GST', 'QST']);
-      expect(body.estimate.fare_cents).toBe(450 + 1450);
+      expect(body.estimate.fare_cents).toBe(450 + 9 * 100); // $4.50 for the first km, $1 for each of the next 9
     });
 
     it('uses the official city limits: Aylmer and Hull are Quebec, ByWard and downtown Ottawa are Ontario', async () => {

@@ -119,4 +119,41 @@ describe('demo live feed', () => {
     await api.setMode('offline');
     vi.useRealTimers();
   });
+
+  it('lets a demo courier deliver with a doorstep photo instead of the PIN', async () => {
+    vi.useFakeTimers();
+    const api = createClient();
+    let offer: LiveTrip | undefined;
+    const conn = api.live('driver', { onMessage: (m) => { if (m.type === 'offer') offer = m.trip; } });
+    await api.setMode('parcel');
+    await vi.advanceTimersByTimeAsync(3100);
+    expect(offer?.parcel).toMatchObject({ proof_required: 'pin_or_photo', pickup_instructions: expect.any(String), dropoff_instructions: expect.any(String) });
+    conn.send({ type: 'offer_response', trip_id: offer!.id, accept: true });
+    await api.updateTripStatus(offer!.id, 'arrived');
+    await api.updateTripStatus(offer!.id, 'picked_up');
+    await expect(api.updateTripStatus(offer!.id, 'completed')).rejects.toThrow('delivery_pin_required');
+    const { storage_key } = await api.uploadProofPhoto(offer!.id, { uri: 'file:///door.jpg', content_type: 'image/jpeg' });
+    const done = await api.updateTripStatus(offer!.id, 'completed', { photo_key: storage_key });
+    expect(done.parcel).toMatchObject({ pod_method: 'photo' });
+    await api.setMode('offline');
+    vi.useRealTimers();
+  });
+
+  it('gives a demo sender a tracking link that follows the parcel to delivery', async () => {
+    vi.useFakeTimers();
+    const api = createClient({ demoSpeedup: 10 });
+    const trip = await api.createTrip({
+      service_type: 'parcel', pickup: { lat: 45.4255, lng: -75.6925 }, dropoff: { lat: 45.4019, lng: -75.6835 }, dropoff_address: 'Lansdowne Park',
+      parcel: { size: 'small', weight_kg: 12, recipient_name: 'Marie Tremblay', recipient_phone: '8195550100', proof_required: 'photo' },
+    });
+    expect(trip.delivery_pin).toBeUndefined();
+    expect(trip.parcel).toMatchObject({ tier: 'medium', upgraded: true, proof_required: 'photo' });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await api.track(trip.tracking_token!)).toMatchObject({ status: 'finding_courier', recipient_first_name: 'Marie', needs_pin: false });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(await api.track(trip.tracking_token!)).toMatchObject({ status: 'delivered', proof_method: 'photo' });
+    expect(await api.deliveryProof(trip.id)).toMatchObject({ method: 'photo' });
+    await expect(api.track('nope')).rejects.toMatchObject({ status: 404 });
+    vi.useRealTimers();
+  });
 });
