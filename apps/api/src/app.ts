@@ -11,6 +11,7 @@ import { registerV2 } from './routes';
 import { registerLive, type LiveOptions } from './live/routes';
 import { authOptionsFromEnv, registerAuth, requireDriver, requireRole, type AuthOptions } from './auth';
 import { registerDocuments } from './documents';
+import { purgeExpiredAccounts, registerAccountDeletion, retryPendingExternal } from './account-deletion';
 import { storeFromEnv, type ObjectStore } from './storage';
 import { PaymentsService, type MeterReading, type PaymentsConfig, type TripRow as PaymentTripRow } from './payments/service';
 import { paymentsConfigFromEnv, platformFeeRate } from './payments/config';
@@ -116,7 +117,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     }
   });
 
-  registerAuth(app, opts.db, opts.auth ?? authOptionsFromEnv(process.env, (m) => app.log.info(m)));
+  const auth = registerAuth(app, opts.db, opts.auth ?? authOptionsFromEnv(process.env, (m) => app.log.info(m)));
 
   // ---------------------------------------------------------------- quotes
   type QuoteInput = z.infer<typeof QuoteBody>;
@@ -240,6 +241,21 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   });
 
   registerDocuments(app, { db: opts.db, store });
+  const deletionDeps = {
+    db: opts.db, auth, store, hub: live.hub, gateway: () => payments?.gateway ?? null,
+    log: (m: string, e?: unknown) => app.log.warn(e ?? {}, m),
+  };
+  registerAccountDeletion(app, deletionDeps);
+  // Daily: retry failed Stripe/file clean-up of deleted accounts, and purge records past their retention date.
+  if (process.env.NODE_ENV !== 'test' && process.env.ACCOUNT_PURGE !== 'off') {
+    const purge = () => retryPendingExternal(deletionDeps)
+      .then(() => purgeExpiredAccounts(opts.db))
+      .then((r) => { if (r.purged) app.log.info(r, 'purged expired deleted accounts'); })
+      .catch((e) => app.log.error(e, 'account purge'));
+    const first = setTimeout(purge, 60_000); first.unref();
+    const daily = setInterval(purge, 24 * 3_600_000); daily.unref();
+    app.addHook('onClose', async () => { clearTimeout(first); clearInterval(daily); });
+  }
 
   // ---------------------------------------------------------------- driver mode
   app.post('/v1/drivers/me/mode', async (req, reply) => {

@@ -277,8 +277,9 @@ for more iPhone testers use TestFlight (`eas build --profile production` then `e
 **Store review: allow time for these**
 - *Background location (driver app).* Apple asks why; the permission text explains it. Google Play
   needs the **background location declaration** in Play Console with a short video of the feature.
-- *Account deletion.* Both stores require that users can delete their account from inside the app.
-  Not built yet (gap A4).
+- *Account deletion.* Built (see [ACCOUNT-DELETION.md](ACCOUNT-DELETION.md)): in both apps' Account tab,
+  plus the public web page `https://<admin domain>/delete-account` that Google Play asks for in the
+  Data safety form.
 - *Google Play, new personal developer accounts* must run a closed test with at least 12 testers for
   14 days before production; an organisation account avoids this.
 - Privacy policy URL, support contact, and data-safety / privacy "nutrition" forms in both stores.
@@ -330,7 +331,7 @@ for more iPhone testers use TestFlight (`eas build --profile production` then `e
 | A1 | **Is the phone's GPS meter the legal meter?** The app meters every taxi ride, but regulators may require the car's approved taximeter. | If the City or the CTQ says no, the fare must come from the car's meter. | Ask both (section 3). If needed, I add a step where the driver enters the reading of the car's meter at drop-off, checked against the GPS trail the same way. |
 | A2 | **Quebec reporting isn't built**: Revenu Québec mandatory billing for taxi receipts, and the répartiteur's CTQ reports. | Required to carry paying passengers from Gatineau. | Ask Revenu Québec what a répartiteur and its drivers must transmit, then I build it. Meanwhile, a phased pilot is possible: **Ottawa rides + parcels on both sides** first, Gatineau rides once this is done. |
 | A3 | ~~Parcel delivery prices~~ **Done in PR 8 (merged):** $4.50 minimum (first km), $1.00 per additional km, plus demand pricing up to 2x. See [DELIVERY.md](DELIVERY.md). | None. | None. |
-| A4 | **No in-app account deletion.** | Apple and Google reject apps without it. | Build it next: delete the profile, sign-in data and push tokens, keep trips, payments and receipts anonymised for the 3 to 6 years the CTQ, the City and CRA require. Needs your OK on that retention rule. |
+| A4 | ~~No in-app account deletion.~~ **Done**: in both apps and on the web, keeping trip and payment records anonymised for 6 years after the tax year (CRA, Revenu Québec). | | See [ACCOUNT-DELETION.md](ACCOUNT-DELETION.md). Ask the accountant/lawyer to confirm no rule needs longer. |
 | A5 | **Tax and fee settings unconfirmed** (who remits tax and the redevance, commission rate, Ottawa HST, YOW fee). | Wrong receipts and wrong payouts. | One meeting with an accountant; the settings are already there. |
 | A6 | **Privacy policy, terms, driver agreement, insurance.** | Store listings, licences and the first ride all need them. | Lawyer + insurance broker (section 3). |
 

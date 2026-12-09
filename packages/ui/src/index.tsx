@@ -190,3 +190,4 @@ const s = StyleSheet.create({
 });
 
 export { SignInScreen, type SignInProps } from './sign-in';
+export { DeleteAccount, type DeleteAccountProps } from './delete-account';

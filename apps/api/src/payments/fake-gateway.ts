@@ -50,6 +50,12 @@ export class FakeGateway implements PaymentGateway {
     this.cards.set(customerId, list.filter((c) => c.id !== paymentMethodId));
   }
 
+  readonly deletedCustomers = new Set<string>();
+  async deleteCustomer(customerId: string) {
+    this.cards.delete(customerId);
+    this.deletedCustomers.add(customerId);
+  }
+
   async authorize(input: Parameters<PaymentGateway['authorize']>[0]): Promise<IntentResult> {
     return this.once(input.idempotency_key, () => {
       const id = `pi_fake_${randomUUID().slice(0, 12)}`;

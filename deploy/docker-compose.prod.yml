@@ -31,7 +31,7 @@ services:
     build:
       context: ..
       dockerfile: deploy/admin.Dockerfile
-      args: { NEXT_PUBLIC_API_URL: "https://${API_DOMAIN:?set API_DOMAIN}" }
+      args: { NEXT_PUBLIC_API_URL: "https://${API_DOMAIN:?set API_DOMAIN}", NEXT_PUBLIC_SUPPORT_EMAIL: "${SUPPORT_EMAIL:-}" }
     image: transpo-admin
     restart: unless-stopped
 
