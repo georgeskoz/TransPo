@@ -53,7 +53,7 @@ ops email (for example `ops@<domain>`), not a personal one.
 | 1 | **Domain name** | `api.` and `admin.` sub-domains, email sender | `API_DOMAIN`, `ADMIN_DOMAIN`, DNS | Minutes |
 | 2 | **DigitalOcean** (or AWS) | Server + managed PostgreSQL in Toronto | `DATABASE_URL` | Minutes |
 | 3 | **AWS** | Private S3 bucket for driver documents (ca-central-1), an IAM user limited to that bucket | `S3_*`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Minutes |
-| 4 | **Twilio** ⏳ | Sign-in codes by SMS (riders, drivers), parcel recipient texts | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` | Days to weeks (toll-free verification) |
+| 4 | **Twilio** ⏳ | Sign-in codes by SMS (riders, drivers), parcel recipient texts | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` | Days to weeks (Canada 10DLC or toll-free verification) |
 | 5 | **SendGrid** | Sign-in codes by email (staff) | `SENDGRID_API_KEY`, `EMAIL_FROM` | Hours (DNS) |
 | 6 | **Stripe** ⏳ | Card holds, charges, receipts, driver payouts (Connect) | `STRIPE_*`, see [PAYMENTS.md](PAYMENTS.md) | Test mode now; live needs business verification |
 | 7 | **Google Cloud** | Maps: address search in the rider app, road routes for prices and dispatch | `GOOGLE_ROUTES_API_KEY`, `GOOGLE_MAPS_API_KEY` (both on the server; no key in the apps) | Minutes |
@@ -72,7 +72,11 @@ Buy a Canadian toll-free number, then submit **toll-free verification**
 ([how](https://twilio.com/docs/sms/a2p-tollfree-verification-on-the-console)): use case "account
 verification / one-time passcodes and trip notifications", sample messages in French and English,
 and how users opt in (they type their number to sign in). A short code takes 12–16 weeks, so skip it
-for the pilot. Use an API key instead of the main auth token once things work.
+for the pilot.
+**Chosen 2026-12-09: a local Quebec number (579) instead of toll-free.** Canadian local numbers
+sending app traffic need the **Canada 10DLC registration** (Console → the number → Compliance
+registration: a compliance profile, then the registration, same use case and samples as above)
+([how](https://help.twilio.com/articles/55716116667675)). `TWILIO_FROM` is then that local number. Use an API key instead of the main auth token once things work.
 
 **SendGrid (email).** Authenticate your domain (Settings → Sender Authentication: three CNAME
 records), then create an API key with **Mail Send** permission only. `EMAIL_FROM` must use that
