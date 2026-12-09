@@ -53,7 +53,7 @@ ops email (for example `ops@<domain>`), not a personal one.
 | 1 | **Domain name** | `api.` and `admin.` sub-domains, email sender | `API_DOMAIN`, `ADMIN_DOMAIN`, DNS | Minutes |
 | 2 | **DigitalOcean** (or AWS) | Server + managed PostgreSQL in Toronto | `DATABASE_URL` | Minutes |
 | 3 | **AWS** | Private S3 bucket for driver documents (ca-central-1), an IAM user limited to that bucket | `S3_*`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Minutes |
-| 4 | **Twilio** ⏳ | Sign-in codes by SMS (riders, drivers), parcel recipient texts | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` | Days to weeks (toll-free verification) |
+| 4 | **Twilio** ⏳ | Sign-in codes by SMS (riders, drivers), parcel recipient texts | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` | Days to weeks (Canada 10DLC or toll-free verification) |
 | 5 | **SendGrid** | Sign-in codes by email (staff) | `SENDGRID_API_KEY`, `EMAIL_FROM` | Hours (DNS) |
 | 6 | **Stripe** ⏳ | Card holds, charges, receipts, driver payouts (Connect) | `STRIPE_*`, see [PAYMENTS.md](PAYMENTS.md) | Test mode now; live needs business verification |
 | 7 | **Google Cloud** | Maps: address search in the rider app, road routes for prices and dispatch | `GOOGLE_ROUTES_API_KEY`, `GOOGLE_MAPS_API_KEY` (both on the server; no key in the apps) | Minutes |
@@ -72,7 +72,11 @@ Buy a Canadian toll-free number, then submit **toll-free verification**
 ([how](https://twilio.com/docs/sms/a2p-tollfree-verification-on-the-console)): use case "account
 verification / one-time passcodes and trip notifications", sample messages in French and English,
 and how users opt in (they type their number to sign in). A short code takes 12–16 weeks, so skip it
-for the pilot. Use an API key instead of the main auth token once things work.
+for the pilot.
+**Chosen 2026-12-09: a local Quebec number (579) instead of toll-free.** Canadian local numbers
+sending app traffic need the **Canada 10DLC registration** (Console → the number → Compliance
+registration: a compliance profile, then the registration, same use case and samples as above)
+([how](https://help.twilio.com/articles/55716116667675)). `TWILIO_FROM` is then that local number. Use an API key instead of the main auth token once things work.
 
 **SendGrid (email).** Authenticate your domain (Settings → Sender Authentication: three CNAME
 records), then create an API key with **Mail Send** permission only. `EMAIL_FROM` must use that
@@ -104,7 +108,19 @@ app shows an estimate, the driver starts the meter at pickup, and the rider pays
 official rate. **Parcels** have an upfront price and may use demand pricing. It is not a
 ride-sharing (PTC / répondant) platform, so the licences below are the taxi-dispatch ones.
 
-### Ottawa (City of Ottawa, Vehicle-for-Hire By-law 2016-272)
+**Operator and launch area (decided 2026-12-09):** TransPo is built for **Pro Taxi**, which already
+holds its Quebec licences. The launch is **Gatineau only**. Ottawa taxis are built but switched off
+in production (`TAXI_CLOSED_AREAS=CA-ON-OTTAWA` in `deploy/.env.production`): the apps refuse taxi
+pickups in Ottawa with a clear message, while Gatineau taxis may still drop off in Ottawa and parcels
+work on both sides. The Ottawa section below is kept for later; to open Ottawa, get the broker
+licence, then empty `TAXI_CLOSED_AREAS` and restart the API.
+
+**To confirm with Pro Taxi before launch:** that its CTQ répartiteur registration covers ride
+requests received through an app; which certified sales-recording system (SEV) its drivers already
+use for Revenu Québec (gap A2); and which company's Stripe and Twilio accounts collect fares and send
+texts (the receipts and the toll-free verification carry that company's legal name).
+
+### Ottawa (City of Ottawa, Vehicle-for-Hire By-law 2016-272): on hold, for later
 
 - **Taxicab broker licence**: needed to dispatch taxis in Ottawa
   ([by-law](https://ottawa.ca/en/vehicle-hire-law-no-2016-272), s.35, s.68, s.84). It requires a
@@ -355,7 +371,7 @@ for more iPhone testers use TestFlight (`eas build --profile production` then `e
 | # | Gap | Why it matters | My recommendation |
 |---|---|---|---|
 | A1 | **Is the phone's GPS meter the legal meter?** The app meters every taxi ride, but regulators may require the car's approved taximeter. | If the City or the CTQ says no, the fare must come from the car's meter. | Ask both (section 3). If needed, I add a step where the driver enters the reading of the car's meter at drop-off, checked against the GPS trail the same way. |
-| A2 | **Quebec: one piece left.** Registers, CTQ reports, French-first invoices, GST/QST handling and drivers' statements are built ([QUEBEC.md](QUEBEC.md)). Sending invoices to Revenu Québec (MEV-WEB) needs a sales-recording system Revenu Québec certifies. | Production keeps Gatineau rides closed until then (`QC_PILOT_WITHOUT_BILLING=1` for a closed test-card pilot). | Ask Revenu Québec (partners) whether TransPo should be certified or use a certified commercial system; the open questions are in QUEBEC.md §5. Pilot **Ottawa rides + parcels on both sides** first. |
+| A2 | **Quebec: one piece left.** Registers, CTQ reports, French-first invoices, GST/QST handling and drivers' statements are built ([QUEBEC.md](QUEBEC.md)). Sending invoices to Revenu Québec (MEV-WEB) needs a sales-recording system Revenu Québec certifies. | Production keeps Gatineau rides closed until then (`QC_PILOT_WITHOUT_BILLING=1` for a closed test-card pilot). | Ask Revenu Québec (partners) whether TransPo should be certified or use a certified commercial system; the open questions are in QUEBEC.md §5. Ask Pro Taxi which certified system its drivers already use: connecting to it may be quicker than certifying TransPo. Ottawa is on hold, so a paid launch waits for this; a closed Gatineau pilot with test cards can run now. |
 | A3 | ~~Parcel delivery prices~~ **Done in PR 8 (merged):** $4.50 minimum (first km), $1.00 per additional km, plus demand pricing up to 2x. See [DELIVERY.md](DELIVERY.md). | None. | None. |
 | A4 | ~~No in-app account deletion.~~ **Done**: in both apps and on the web, keeping trip and payment records anonymised for 6 years after the tax year (CRA, Revenu Québec). | | See [ACCOUNT-DELETION.md](ACCOUNT-DELETION.md). Ask the accountant/lawyer to confirm no rule needs longer. |
 | A5 | **Tax and fee settings unconfirmed** (who remits tax and the redevance, commission rate, Ottawa HST, YOW fee). | Wrong receipts and wrong payouts. | One meeting with an accountant; the settings are already there. |
@@ -371,7 +387,7 @@ Status on 2026-12-09. "PR" = open pull request on GitHub; it closes the gap once
 | B2 | **Rider-facing ETAs** were straight-line estimates. | **Fixed in PR #16** (stacked on #15, merge after it). Road ETAs from the routing provider, refreshed every minute or when the driver leaves the expected route. |
 | B3 | **The Google key shipped in the rider app.** | **Fixed in PR #21.** Address search, route preview and map images go through the API (`/v1/geo/*`, service area only, rate-limited per IP); the key stays on the server, IP-restricted. Set `EXPO_PUBLIC_MAP_PROVIDER=api` and `GOOGLE_MAPS_API_KEY`. |
 | B4 | **No error tracking** (Sentry or similar); only server logs. | **Open, needs an account.** Crashes in the apps are invisible. Small: add Sentry (free tier) before the pilot if you create an account. Server-side problems are now covered by `/health/ops` (PR #20). |
-| B5 | **No cancellation or no-show fees**, no emailed receipts, no card form in the web rider app. | **Open, needs your fee policy** (and SendGrid for receipts). Riders can cancel late for free. After the pilot. |
+| B5 | **No cancellation or no-show fees**, no emailed receipts, no card form in the web rider app. | **Cancellation and no-show fees: not needed** (decided 2026-12-09: taxis in Ottawa and Gatineau don't charge them, so riders cancel for free by design). **Still open:** emailed receipts (needs SendGrid) and a card form in the web rider app; receipts are in the app meanwhile. After the pilot. |
 | B6 | **No support tools** in the portal beyond refunds by trip id. | **Fixed in PR #18.** Portal **Trajets** (search by trip id, phone, email, name, date, status; trip timeline, payments, meter check, refund link) and **Personnes** (rider or driver lookup with their trips). |
 | B7 | **Meter edge cases**: no switch to the night rate mid-ride; the rider saw the estimate, not the running meter. | **Fixed in PR #19.** The meter splits distance and waiting by tariff period and blends the rates (server checks it the same way); the rider sees the running meter. |
 | B8 | **Monitoring and backups** were an uptime check on `/health/ready` and the provider's backups only. | **Fixed in PR #20.** `/health/ops` (503 when dispatch stalls, migrations are missing, Quebec sales wait past 24 h, a background job stops, errors spike), the same report on the portal home page, and a nightly backup that is restored and compared with the live database (section 6). |

@@ -78,6 +78,12 @@ export interface BuildOptions {
   platformFeeRate?: number;
   /** Revenu Québec mandatory billing. Default: from the environment (QC_BILLING_PROVIDER...). */
   quebec?: QcBillingConfig;
+  /**
+   * Jurisdiction codes where taxi pickups are switched off (for example CA-ON-OTTAWA until the
+   * Ottawa broker licence is in place). Parcels and drop-offs there are not affected.
+   * Default: TAXI_CLOSED_AREAS, comma-separated. Tests may change the array in place.
+   */
+  taxiClosedAreas?: string[];
   /** Maps for the apps (/v1/geo/*). Default: from the environment (GEO_PROVIDER, GOOGLE_MAPS_API_KEY). */
   geo?: GeoOptions;
   /** Operations checks (/health/ops). Default: from the environment (OPS_TOKEN). */
@@ -153,11 +159,15 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
 
   // ---------------------------------------------------------------- quotes
   type QuoteInput = z.infer<typeof QuoteBody>;
+  const taxiClosedAreas = opts.taxiClosedAreas ?? taxiClosedAreasFromEnv(process.env);
   /** Resolves jurisdiction, tariff and taxes for a trip and prices it. */
   async function price(body: QuoteInput) {
     const at = body.requested_at ? new Date(body.requested_at) : new Date();
     const chain = await repo.jurisdictionChain(body.pickup.lat, body.pickup.lng);
     if (chain.length === 0) return { error: { status: 422, body: { error: 'outside_service_area' } } } as const;
+    if (body.service_type === 'taxi' && chain.some((c) => taxiClosedAreas.includes(c.code))) {
+      return { error: { status: 422, body: { error: 'taxi_area_unavailable', detail: 'Taxi pas encore offert dans cette ville. / Taxi rides from this city are not offered yet.' } } } as const;
+    }
     const [tariffs, tax] = await Promise.all([repo.tariffsForChain(chain, at), repo.taxRulesForChain(chain, at)]);
     let tariff;
     try {
@@ -479,4 +489,9 @@ export function corsOrigins(env: Record<string, string | undefined>): string[] |
 
 export function createPool(url = process.env.DATABASE_URL) {
   return new pg.Pool({ connectionString: url });
+}
+
+/** TAXI_CLOSED_AREAS=CA-ON-OTTAWA,... : jurisdictions where taxi pickups are switched off. */
+export function taxiClosedAreasFromEnv(env: NodeJS.ProcessEnv = process.env): string[] {
+  return (env.TAXI_CLOSED_AREAS ?? '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
 }

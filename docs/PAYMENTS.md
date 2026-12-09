@@ -15,7 +15,7 @@ ids, statuses and amounts in cents.
 | Booking | The API puts a **hold** on the rider's default card. **Parcels:** the upfront total (fare, fees, tax and the tip chosen at booking). **Taxis:** the trip is paid on the meter, so the quote is only an estimate; the hold is the estimate plus room for traffic and detours (25%, at least $10, rounded up to the dollar; `meterHoldCents`). The rider app shows the estimate as a range and the hold amount. No driver gets an offer until the hold succeeds. If the bank asks for 3-D Secure, the app runs it and calls `POST /v1/trips/:id/payment/confirm`. A declined card cancels the booking (402 `payment_declined`). |
 | Drop-off | The API **captures** the final price, and the rest of the hold is released. **Taxi:** the rider pays the **meter**. The driver app's meter starts at "Start trip", runs on GPS (also in the background), and its reading is sent with the drop-off. The API checks it against the GPS trail it recorded since the start (see below) and charges the checked reading at the trip's tariff, plus the tip chosen at booking. If the meter ends **above the hold**, the hold is captured in full and the difference is charged right away to the same card as a second payment (`fare_extra`). **Parcels:** the upfront price is final. |
 | Right after capture | An immutable **receipt** is stored (sequential number, itemised lines, taxes, the tax numbers of whoever files the tax). Then the driver's share is **transferred** to their Stripe account. |
-| Cancellation / nobody took it | The hold is released in full. Cancellation fees are not charged yet. |
+| Cancellation / nobody took it | The hold is released in full. No cancellation fee, by design (taxis don't charge one). |
 | Tip after the trip | `POST /v1/trips/:id/tip` charges the card right away. All of the tip goes to the driver (voluntary tips are not taxable). |
 | Refund (staff) | Admin portal → Paiements, or `POST /v1/admin/trips/:id/refunds`. Full or partial. By default the same share is taken back from the driver's transfer. Untick it and the platform absorbs the refund. Refunds appear next to the receipt and never change it. |
 
@@ -146,7 +146,6 @@ stand-in. The rider app then shows "Ajouter une carte de test" instead of Stripe
 - **Refunding a `fare_extra` charge from the portal.** The API accepts `kind: "fare_extra"`; the portal refunds the main fare only.
 - **Scheduled rides more than 7 days ahead.** A card hold lasts about 7 days. Those trips will need a
   new hold closer to pickup when the scheduler is built.
-- **Cancellation and no-show fees.** Holds are released in full.
 - **A card form in the web build of the rider app.** Cards are added in the iOS and Android apps (Stripe's native sheet).
 - **Emailed receipts.** Receipts are in the app and the API. Sending them by email (SendGrid) is a small follow-up.
 - **Revenu Québec receipt transmission** (`receipts.transmitted_at`) for Quebec taxi trips.

@@ -12,6 +12,10 @@ Revenu Québec (MEV-WEB) by a sales-recording system that Revenu Québec certifi
 gets that certification, production keeps Gatineau rides closed (a closed pilot with test cards
 can open them with `QC_PILOT_WITHOUT_BILLING=1`). Ottawa rides and parcels on both sides aren't affected.
 
+**Operator (2026-12-09):** Pro Taxi, which holds the Quebec licences, runs TransPo, and Gatineau is the
+launch area (Ottawa taxis are switched off for now). Ask Pro Taxi which certified SEV its drivers use
+today: plugging TransPo into that system may answer Q1 faster than certifying TransPo itself.
+
 ---
 
 ## 1. Taxes on Quebec rides

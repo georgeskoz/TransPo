@@ -90,6 +90,7 @@ describe.skipIf(!url)('Quebec compliance (PostGIS + fake Stripe + fake MEV-WEB)'
   const db = createPool(url);
   const mev = new FakeMevWeb();
   const quebec: QcBillingConfig = { recorder: mev, deviceId: 'TEST-SRV', ridesEnabled: true };
+  const taxiClosedAreas: string[] = [];
   const app = buildApp({
     db, routes: fixedRoute,
     auth: { secret: 'test-secret-test-secret-test-secret-1234', sender: { async send() {} }, exposeCodes: true },
@@ -101,6 +102,7 @@ describe.skipIf(!url)('Quebec compliance (PostGIS + fake Stripe + fake MEV-WEB)'
       platform: { name: 'TransPo Inc.', gst_hst_number: '111111111RT0001', qst_number: '1111111111TQ0001' },
     },
     quebec,
+    taxiClosedAreas,
   });
   let base = '';
   const open: WebSocket[] = [];
@@ -290,6 +292,23 @@ describe.skipIf(!url)('Quebec compliance (PostGIS + fake Stripe + fake MEV-WEB)'
       expect(res.json().error).toBe('quebec_rides_unavailable');
     } finally {
       quebec.ridesEnabled = true;
+    }
+  });
+
+  it('can switch off taxi pickups in Ottawa while Gatineau and parcels stay open', async () => {
+    const OTTAWA_DOWNTOWN = { lat: 45.4215, lng: -75.6972 };
+    taxiClosedAreas.push('CA-ON-OTTAWA');
+    try {
+      const ott = await post('/v1/trips', { service_type: 'taxi', pickup: OTTAWA_DOWNTOWN, dropoff: HULL }, h.rider);
+      expect(ott.statusCode).toBe(422);
+      expect(ott.json().error).toBe('taxi_area_unavailable');
+      // A Gatineau pickup may still drop off in Ottawa.
+      const gat = await post('/v1/quotes', { service_type: 'taxi', pickup: HULL, dropoff: OTTAWA_DOWNTOWN }, h.rider);
+      expect(gat.statusCode).toBe(200);
+      const parcel = await post('/v1/quotes', { service_type: 'parcel', pickup: OTTAWA_DOWNTOWN, dropoff: HULL }, h.rider);
+      expect(parcel.json().error).not.toBe('taxi_area_unavailable');
+    } finally {
+      taxiClosedAreas.length = 0;
     }
   });
 
