@@ -4,9 +4,9 @@ import type { DriverVehicle, QuebecBillingStatus, QuebecReport, QuebecReportKind
 import { adminClient } from "../api";
 
 const REPORTS: { kind: QuebecReportKind; label: string; who: string; period: boolean }[] = [
-  { kind: "ctq-trips", label: "Rapport trimestriel des courses (art. 35)", who: "CTQ, tous les 3 mois", period: true },
-  { kind: "trip-register", label: "Registre des courses (art. 29)", who: "À conserver 3 ans", period: true },
-  { kind: "adapted-requests", label: "Demandes en automobile adaptée (art. 37)", who: "Ministère des Transports, tous les 3 mois", period: true },
+  { kind: "ctq-trips", label: "Rapport trimestriel des courses (art. 51 / 35)", who: "CTQ, tous les 3 mois", period: true },
+  { kind: "trip-register", label: "Registre des courses (art. 49 / 29)", who: "À conserver 3 ans", period: true },
+  { kind: "adapted-requests", label: "Demandes en automobile adaptée (art. 53 / 37)", who: "Ministère des Transports, tous les 3 mois", period: true },
   { kind: "vehicles", label: "Registre des automobiles (art. 26)", who: "SAAQ, chaque jour", period: false },
   { kind: "drivers", label: "Registre des chauffeurs (art. 27)", who: "SAAQ, chaque jour", period: false },
   { kind: "driver-tax", label: "Relevés TPS/TVQ des chauffeurs", who: "Revenu Québec (entente), chaque période", period: true },
@@ -82,7 +82,7 @@ export default function QuebecPage() {
   return (
     <>
       <h1>Québec</h1>
-      <p className="sub">Obligations du répondant : registres des automobiles et des chauffeurs, rapports à la CTQ et au ministère des Transports, facturation obligatoire et relevés pour Revenu Québec.</p>
+      <p className="sub">Obligations du répartiteur (ou répondant) : automobiles et chauffeurs autorisés, rapports à la CTQ et au ministère des Transports, facturation obligatoire et relevés pour Revenu Québec.</p>
       {error ? <div className="banner danger">API : {error}</div> : null}
       {notice ? <div className="banner">{notice}</div> : null}
 

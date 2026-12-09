@@ -7,7 +7,7 @@ import { useDriver } from './driver-context';
 const T = {
   fr: {
     title: 'Mon automobile (courses au Québec)',
-    hint: "Au Québec, chaque course se fait dans une automobile inscrite au registre du répondant. TransPo vérifie ces renseignements avant vos premières courses à Gatineau.",
+    hint: "Au Québec, TransPo doit garder l'autorisation de chaque automobile qui fait des courses. TransPo vérifie ces renseignements avant vos premières courses à Gatineau.",
     licence: 'Numéro de dossier du permis de conduire', owner: 'Propriétaire (nom)', ownerId: 'No de client SAAQ ou NEQ du propriétaire',
     record: "No de dossier du certificat d'immatriculation", plate: 'Plaque', vin: 'NIV (17 caractères)', make: 'Marque', model: 'Modèle',
     year: 'Année', odometer: 'Odomètre (km)', engine: 'Motorisation', save: 'Envoyer pour vérification',
@@ -17,7 +17,7 @@ const T = {
   },
   en: {
     title: 'My car (Quebec rides)',
-    hint: "In Quebec every ride is made in a car on the operator's register. TransPo checks these details before your first Gatineau rides.",
+    hint: "In Quebec TransPo must keep the authorization of every car that takes rides. TransPo checks these details before your first Gatineau rides.",
     licence: "Driver's licence file number", owner: 'Owner (name)', ownerId: "Owner's SAAQ client number or NEQ",
     record: 'Registration certificate record number', plate: 'Plate', vin: 'VIN (17 characters)', make: 'Make', model: 'Model',
     year: 'Year', odometer: 'Odometer (km)', engine: 'Engine', save: 'Send for verification',

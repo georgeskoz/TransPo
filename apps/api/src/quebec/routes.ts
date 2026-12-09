@@ -30,7 +30,7 @@ const REPORTS = ['ctq-trips', 'trip-register', 'adapted-requests', 'vehicles', '
 const lowEmission = (engine: string) => engine === 'electric' || engine === 'plug_in_hybrid';
 
 /**
- * Quebec répondant duties: the vehicle register (drivers declare, staff verify), registers and
+ * Quebec répartiteur / répondant duties: the vehicle register (drivers declare, staff verify), registers and
  * reports for the CTQ / SAAQ / transport ministry, Revenu Québec statements and billing status.
  */
 export function registerQuebec(app: FastifyInstance, deps: { db: pg.Pool; billing: QcBilling; reports: QuebecReports }) {

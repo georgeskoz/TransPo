@@ -386,7 +386,7 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
   });
 
   it('marks disputed payments from the webhook', async () => {
-    const pay = (await db.query(`SELECT p.* FROM payments p JOIN trips t ON t.id = p.trip_id WHERE t.customer_id = $1 AND p.status = 'captured' LIMIT 1`, [RIDER])).rows[0];
+    const pay = (await db.query(`SELECT p.* FROM payments p JOIN trips t ON t.id = p.trip_id WHERE t.customer_id = $1 AND p.status = 'captured' AND p.kind = 'fare' LIMIT 1`, [RIDER])).rows[0];
     await webhook({ id: 'evt_test_dispute_1', type: 'dispute.created', payment_intent_id: pay.stripe_payment_intent_id, charge_id: pay.stripe_charge_id });
     expect((await paymentRow(pay.trip_id)).disputed).toBe(true);
   });

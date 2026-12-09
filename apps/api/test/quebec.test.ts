@@ -20,7 +20,7 @@ const RIDER = '10000000-0000-0000-0000-0000000000f1';
 const DRIVER_USER = '10000000-0000-0000-0000-0000000000f2';
 const STAFF = '10000000-0000-0000-0000-0000000000f3';
 const DRIVER = '20000000-0000-0000-0000-0000000000f1';
-const PHONES = { rider: '+18195550701', driver: '+18195550702' };
+const PHONES = { rider: '+18195550721', driver: '+18195550722' };
 const STAFF_EMAIL = 'quebec-staff@transpo.test';
 const VIN = '2T1BURHE5JC000001';
 
@@ -304,7 +304,7 @@ describe.skipIf(!url)('Quebec compliance (PostGIS + fake Stripe + fake MEV-WEB)'
     expect(mine[0][col('faibles_emissions_ou_motorisation')]).toBe('hybride');
     expect(mine[0][col('point_depart')]).toContain('100 rue Laurier, Gatineau');
     expect(Number(mine[0][col('montant_facture_client')])).toBeGreaterThan(0);
-    expect(report.warnings).toContain("CTQ_OPERATOR_ID n'est pas défini : l'identifiant du répondant est vide.");
+    expect(report.warnings).toContain("CTQ_OPERATOR_ID n'est pas défini : l'identifiant attribué par la CTQ est vide.");
 
     const csv = await get(`/v1/admin/quebec/reports/ctq-trips?period=${quarter}&format=csv`, h.staff);
     expect(csv.headers['content-type']).toContain('text/csv');

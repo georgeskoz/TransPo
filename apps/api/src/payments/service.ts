@@ -28,8 +28,8 @@ export interface PaymentsConfig {
   /** Who files the sales tax on fares; see TaxRemitter. */
   taxRemitter: TaxRemitter;
   /**
-   * The same for trips that start in Quebec. Default 'agent': a répondant that collects fares
-   * electronically must have an agreement with Revenu Québec to collect and remit GST/QST for its drivers.
+   * The same for trips that start in Quebec. Default 'driver' (licensed taxis dispatched by a
+   * répartiteur file their own GST/QST); 'agent' for a répondant under agreement with Revenu Québec.
    */
   quebecTaxRemitter?: TaxRemitter;
   /** Where Stripe sends drivers back to after onboarding (deep link or web page). */
@@ -418,7 +418,7 @@ export class PaymentsService {
 
   /** Who remits the tax on a trip's fare: Quebec trips follow quebecTaxRemitter. */
   remitterForCode(jurisdictionCode: string): TaxRemitter {
-    return isQuebec(jurisdictionCode) ? (this.cfg.quebecTaxRemitter ?? 'agent') : this.cfg.taxRemitter;
+    return isQuebec(jurisdictionCode) ? (this.cfg.quebecTaxRemitter ?? 'driver') : this.cfg.taxRemitter;
   }
 
   private async remitterFor(tripId: string): Promise<TaxRemitter> {

@@ -2,8 +2,8 @@ import type pg from 'pg';
 import { DEFAULT_QC_QUICK_METHOD, quickMethodAmounts, roundCents, type QuickMethodRates } from '@transpo/pricing';
 
 /**
- * Reports a Quebec répondant (transportation system operator) owes, built from the database.
- * Section numbers are those of the Regulation respecting remunerated passenger transportation by
+ * Reports Quebec asks of a registered répartiteur (dispatcher) or a répondant (transportation system
+ * operator), built from the database. Section numbers are those of the Regulation respecting remunerated passenger transportation by
  * automobile (chapter T-11.2, r. 4). The CTQ asks that reports follow "the model provided by the
  * Commission on its website": column names below follow the regulation's wording until that model
  * is obtained from the CTQ (docs/QUEBEC.md).
@@ -89,7 +89,7 @@ export class QuebecReports {
           AND t.completed_at >= ($1::timestamp AT TIME ZONE '${TZ}') AND t.completed_at < ($2::timestamp AT TIME ZONE '${TZ}')
         ORDER BY t.completed_at`, this.range(p));
     const warnings: string[] = [];
-    if (!this.opts.operatorId) warnings.push("CTQ_OPERATOR_ID n'est pas défini : l'identifiant du répondant est vide.");
+    if (!this.opts.operatorId) warnings.push("CTQ_OPERATOR_ID n'est pas défini : l'identifiant attribué par la CTQ est vide.");
     const place = (lat: number, lng: number, addr: string | null) => `${addr ? `${addr} ` : ''}(${lat.toFixed(5)}, ${lng.toFixed(5)})`;
     const out = rows.map((r) => {
       if (!r.licence_file_number) warnings.push(`Course ${r.id} : numéro de dossier du permis du chauffeur manquant.`);
@@ -105,10 +105,10 @@ export class QuebecReports {
       ];
     });
     return {
-      title: 'Rapport des courses demandées par un moyen technologique (RTRPPA, art. 35)',
+      title: 'Rapport des courses demandées par un moyen technologique (RTRPPA, art. 51 répartiteur / art. 35 répondant)',
       period: p.label,
       columns: [
-        'mois', 'identifiant_repondant', 'date_heure_demande', 'mode_transport', 'numero_dossier_permis_chauffeur',
+        'mois', 'identifiant_ctq', 'date_heure_demande', 'mode_transport', 'numero_dossier_permis_chauffeur',
         'date_heure_debut', 'point_depart', 'date_heure_fin', 'destination', 'montant_facture_client', 'montant_verse_chauffeur',
         'plaque', 'nid', 'identifiant_proprietaire', 'marque', 'modele', 'annee_modele', 'type_automobile', 'taximetre', 'lanternon',
         'faibles_emissions_ou_motorisation',
@@ -130,7 +130,7 @@ export class QuebecReports {
           AND t.completed_at >= ($1::timestamp AT TIME ZONE '${TZ}') AND t.completed_at < ($2::timestamp AT TIME ZONE '${TZ}')
         ORDER BY t.completed_at`, this.range(p));
     return {
-      title: 'Registre des courses (RTRPPA, art. 29)',
+      title: 'Registre des courses (RTRPPA, art. 49 répartiteur / art. 29 répondant)',
       period: p.label,
       columns: ['course', 'date_heure', 'montant_facture_client', 'montant_verse_chauffeur', 'numero_recu'],
       rows: rows.map((r) => [r.id, r.at, money(r.billed), money(r.paid), r.receipt_number ?? '']),
@@ -155,7 +155,7 @@ export class QuebecReports {
         ORDER BY t.requested_at`, this.range(p));
     const why = (s: string) => (s === 'cancelled' ? 'annulée par le client' : s === 'unfulfilled' ? 'aucune automobile adaptée disponible' : s === 'completed' ? '' : 'en cours');
     return {
-      title: 'Demandes de courses en automobile adaptée (RTRPPA, art. 37)',
+      title: 'Demandes de courses en automobile adaptée (RTRPPA, art. 53 répartiteur / art. 37 répondant)',
       period: p.label,
       columns: ['course', 'date_heure_demande', 'date_heure_course_demandee', 'date_heure_debut', 'date_heure_fin', 'raison_course_non_effectuee'],
       rows: rows.map((r) => [r.id, r.requested, r.wanted, r.started ?? '', r.ended ?? '', why(r.status)]),
