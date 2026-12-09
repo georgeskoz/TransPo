@@ -330,10 +330,39 @@ export class LiveHub {
     return d ? { lat: d.lat, lng: d.lng } : null;
   }
 
-  /** Rough seconds to the next stop for the rider's banner (straight line at 30 km/h). */
+  /**
+   * Seconds to the next stop for the rider's banner and "almost there", on real roads.
+   *
+   * A road ETA (the dispatch EtaProvider: Google Routes with traffic in production) is asked at
+   * most once per ETA_REFRESH_MS per driver and stop, or sooner when the driver has strayed more
+   * than ETA_REROUTE_M from where it was computed. Between two road answers it is scaled by the
+   * straight-line distance left, so it counts down smoothly with each GPS fix. If the road ETA
+   * fails, the straight-line estimate is used.
+   */
   async etaTo(driverId: string, to: { lat: number; lng: number }): Promise<number | null> {
     const at = await this.location(driverId);
-    return at ? Math.round((haversineM(at, to) * 1.3) / 1000 / 30 * 3600) : null;
+    if (!at) return null;
+    const straight = straightSec(at, to);
+    const key = this.k(`eta:${driverId}:${to.lat.toFixed(5)},${to.lng.toFixed(5)}`);
+    const raw = await this.kv.get(key);
+    const cached = raw ? (JSON.parse(raw) as RoadEta) : null;
+    const now = Date.now();
+    const fresh = cached && now - cached.at < ETA_REFRESH_MS && haversineM(cached.from, at) < ETA_REROUTE_M;
+    if (fresh) return scaleEta(cached, at, to, straight);
+    // One instance asks the road provider; the others keep scaling the last answer meanwhile.
+    if (!(await this.kv.set(`${key}:lock`, '1', { nx: true, px: 10_000 }))) return cached ? scaleEta(cached, at, to, straight) : straight;
+    try {
+      const sec = (await this.eta.matrix([at], [to]))[0]?.[0];
+      if (sec == null || !Number.isFinite(sec)) return straight;
+      const road: RoadEta = { sec: Math.round(sec), at: now, from: at };
+      await this.kv.set(key, JSON.stringify(road), { px: 2 * 3600_000 });
+      return road.sec;
+    } catch (e) {
+      this.log('rider ETA: road time failed, using straight line', e);
+      return cached ? scaleEta(cached, at, to, straight) : straight;
+    } finally {
+      await this.kv.del(`${key}:lock`);
+    }
   }
 
   /** Called once a trip is matched (or restored after a restart). */
@@ -378,6 +407,24 @@ export class LiveHub {
   private async syncLoad(driverId: string) {
     await this.store.patch(driverId, loadOf(await this.activeTrips(driverId)));
   }
+}
+
+/** Road ETAs are refreshed this often per driver and stop (Google Routes costs per call). */
+export const ETA_REFRESH_MS = 60_000;
+/** ...or sooner, once the driver is this far from where the last road ETA was computed. */
+export const ETA_REROUTE_M = 800;
+type RoadEta = { sec: number; at: number; from: { lat: number; lng: number } };
+
+/** Straight line x 1.3 at 30 km/h: the old estimate, now only the fallback. */
+function straightSec(a: { lat: number; lng: number }, b: { lat: number; lng: number }) {
+  return Math.round((haversineM(a, b) * 1.3) / 1000 / 30 * 3600);
+}
+
+/** The last road ETA, shrunk in proportion to the straight-line distance still to go. */
+function scaleEta(c: RoadEta, at: { lat: number; lng: number }, to: { lat: number; lng: number }, straightNow: number): number {
+  const then = straightSec(c.from, to);
+  if (then <= 0) return 0;
+  return Math.max(0, Math.round(c.sec * Math.min(1.5, straightNow / then)));
 }
 
 /** Remaining stops in the order the trips were accepted. Good enough for the insertion heuristic. */
