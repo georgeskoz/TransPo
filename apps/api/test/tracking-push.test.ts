@@ -117,8 +117,8 @@ describe.skipIf(!url)('live GPS and push notifications', () => {
     await app.live.dispatcher.settle();
     await settle();
     await db.query(`UPDATE trips SET status = 'cancelled' WHERE customer_id = $1 AND status NOT IN ('completed', 'cancelled', 'unfulfilled')`, [RIDER]);
-    app.live.hub.resetTrips(DRIVER);
-    app.live.hub.store.remove(DRIVER);
+    await app.live.hub.resetTrips(DRIVER);
+    await app.live.hub.store.remove(DRIVER);
     await db.query(`DELETE FROM push_tokens WHERE user_id = ANY($1)`, [USERS]);
     app.live.notifier!.forgetReachable(DRIVER);
     push.sent = [];
@@ -217,9 +217,9 @@ describe.skipIf(!url)('live GPS and push notifications', () => {
     await connect(DRIVER_USER);
     const old = Date.now() - 10 * 60_000;
     await post('/v1/drivers/me/location', { locations: [{ ...RIDEAU_CENTRE, timestamp: old }] }, DRIVER_USER);
-    expect(app.live.hub.location(DRIVER)).toBeNull();
+    expect(await app.live.hub.location(DRIVER)).toBeNull();
     await post('/v1/drivers/me/location', { ...RIDEAU_CENTRE, timestamp: Date.now() }, DRIVER_USER);
-    expect(app.live.hub.location(DRIVER)).toEqual(RIDEAU_CENTRE);
+    expect(await app.live.hub.location(DRIVER)).toEqual(RIDEAU_CENTRE);
   });
 
   it('pushes an offer to a driver whose app is in the background, and shows it again when they open the app', async () => {

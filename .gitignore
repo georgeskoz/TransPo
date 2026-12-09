@@ -6,3 +6,4 @@ coverage
 .env.production
 .env.local
 .ci-ca.crt
+dump.rdb

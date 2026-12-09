@@ -155,7 +155,7 @@ describe.skipIf(!url)('package delivery (PostGIS + websockets)', () => {
     await new Promise((r) => setTimeout(r, 50));
     await app.live.dispatcher.settle();
     await db.query(`UPDATE trips SET status = 'cancelled' WHERE customer_id = ANY($1) AND status NOT IN ('completed', 'cancelled', 'unfulfilled')`, [[SENDER, OTHER]]);
-    for (const id of Object.values(C)) app.live.hub.store.remove(id);
+    for (const id of Object.values(C)) await app.live.hub.store.remove(id);
     texts.length = 0;
     demand = { open_requests: 0, available_couriers: 3 };
   });
@@ -217,7 +217,7 @@ describe.skipIf(!url)('package delivery (PostGIS + websockets)', () => {
     expect(offer.trip.parcel.recipient_phone).toBeUndefined();
 
     // On the way: the public page shows the courier and an ETA, nothing about the sender's address.
-    app.live.hub.updateLocation(C.car, PARLIAMENT.lat, PARLIAMENT.lng);
+    await app.live.hub.updateLocation(C.car, PARLIAMENT.lat, PARLIAMENT.lng);
     const moving = (await track(trip.tracking_token)).json();
     expect(moving).toMatchObject({ status: 'on_the_way', sender_first_name: 'Sam', recipient_first_name: 'Marie', courier_location: PARLIAMENT, needs_pin: true });
     expect(moving.eta_sec).toBeGreaterThan(0);

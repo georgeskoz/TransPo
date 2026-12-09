@@ -130,7 +130,7 @@ describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
     await app.live.dispatcher.settle();
     await db.query(`UPDATE trips SET status = 'cancelled' WHERE customer_id = $1 AND status NOT IN ('completed', 'cancelled', 'unfulfilled')`, [RIDER]);
     await db.query(`UPDATE drivers SET active_mode = CASE WHEN driver_class = 'delivery_only' THEN 'parcel' ELSE 'taxi' END WHERE id = ANY($1)`, [Object.values(D)]);
-    for (const id of Object.values(D)) app.live.hub.store.remove(id);
+    for (const id of Object.values(D)) await app.live.hub.store.remove(id);
   });
 
   afterAll(async () => {
@@ -257,7 +257,7 @@ describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
     const ok = await post(`/v1/trips/${trip.id}/status`, { status: 'completed', pin: trip.delivery_pin }, hdr);
     expect(ok.json().status).toBe('completed');
     await rider.next((m) => m.type === 'trip' && m.trip.status === 'completed');
-    expect(app.live.hub.store.get(D.courier)).toMatchObject({ active_trip_type: 'none', load_units: 0, waypoints: [] });
+    expect(await app.live.hub.store.get(D.courier)).toMatchObject({ active_trip_type: 'none', load_units: 0, waypoints: [] });
   });
 
   it('withdraws the live offer when the rider cancels', async () => {

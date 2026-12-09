@@ -145,7 +145,7 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     await app.live.dispatcher.settle();
     await db.query(`UPDATE trips SET status = 'cancelled' WHERE customer_id = $1 AND status NOT IN ('completed', 'cancelled', 'unfulfilled')`, [RIDER]);
     await db.query(`UPDATE drivers SET active_mode = 'taxi' WHERE id = $1`, [DRIVER]);
-    app.live.hub.store.remove(DRIVER);
+    await app.live.hub.store.remove(DRIVER);
   });
 
   afterAll(async () => {
