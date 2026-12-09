@@ -11,6 +11,7 @@ import { registerV2 } from './routes';
 import { registerLive, type LiveOptions } from './live/routes';
 import { authOptionsFromEnv, registerAuth, requireDriver, requireRole, type AuthOptions } from './auth';
 import { registerDocuments } from './documents';
+import { geoOptionsFromEnv, registerGeo, type GeoOptions } from './geo';
 import { purgeExpiredAccounts, registerAccountDeletion, retryPendingExternal } from './account-deletion';
 import { storeFromEnv, type ObjectStore } from './storage';
 import { PaymentsService, type MeterReading, type PaymentsConfig, type TripRow as PaymentTripRow } from './payments/service';
@@ -72,6 +73,8 @@ export interface BuildOptions {
   platformFeeRate?: number;
   /** Revenu Québec mandatory billing. Default: from the environment (QC_BILLING_PROVIDER...). */
   quebec?: QcBillingConfig;
+  /** Maps for the apps (/v1/geo/*). Default: from the environment (GEO_PROVIDER, GOOGLE_MAPS_API_KEY). */
+  geo?: GeoOptions;
   texts?: TextSender;
   /** Override demand measurement (tests). */
   demand?: (pickup: LatLng) => Promise<DemandSnapshot>;
@@ -123,6 +126,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   });
 
   const auth = registerAuth(app, opts.db, opts.auth ?? authOptionsFromEnv(process.env, (m) => app.log.info(m)));
+  registerGeo(app, opts.geo ?? geoOptionsFromEnv(process.env));
 
   // ---------------------------------------------------------------- quotes
   type QuoteInput = z.infer<typeof QuoteBody>;

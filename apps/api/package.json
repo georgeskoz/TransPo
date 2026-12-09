@@ -14,6 +14,7 @@
     "@aws-sdk/s3-request-presigner": "^3.1186.0",
     "@fastify/websocket": "^11",
     "@transpo/dispatch": "workspace:*",
+    "@transpo/geo": "workspace:*",
     "@transpo/onboarding": "workspace:*",
     "@transpo/pricing": "workspace:*",
     "fastify": "^5.1.0",

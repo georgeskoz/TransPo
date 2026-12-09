@@ -6,12 +6,25 @@ call a vendor API directly, so switching vendors is a config change.
 
 | `EXPO_PUBLIC_MAP_PROVIDER` | Key variable | What it uses |
 |---|---|---|
+| `api` (production) | none in the app; `GOOGLE_MAPS_API_KEY` on the server | The TransPo API's `/v1/geo/*`, which calls Google with a server key |
 | `google` | `EXPO_PUBLIC_GOOGLE_MAPS_KEY` | Places API (New) autocomplete + details, Geocoding (reverse), Routes API, Static Maps |
 | `mapbox` | `EXPO_PUBLIC_MAPBOX_TOKEN` | Search Box API (suggest/retrieve/reverse), Directions v5, Static Images |
 | unset / no key | — | Demo: built-in list of Gatineau/Ottawa places, straight-line route, schematic map |
 
 Both vendors bill autocomplete per *session* (typing + one pick). The provider keeps one
 session token per search and renews it once a suggestion is resolved.
+
+### Through the API (production)
+
+With `EXPO_PUBLIC_MAP_PROVIDER=api` the app calls `/v1/geo/search`, `/place/:id`, `/reverse`,
+`/route` and `/map` on the TransPo API (`apps/api/src/geo.ts`). The API runs the same Google
+provider with a server key restricted to the server's IP, so nothing in the app can be copied
+and reused. The endpoints are public (riders pick addresses before signing in) but only answer
+for the service area (Ottawa–Gatineau plus a margin) and allow 120 requests per minute per IP
+(`GEO_RATE_PER_MINUTE`). The app keeps one autocomplete session per search and passes its token,
+so Google still bills per session, not per keystroke. Map images are fetched by the API and
+returned with Google's own cache headers. Server settings: `GEO_PROVIDER` (google | mapbox | demo,
+default google when `GOOGLE_MAPS_API_KEY` is set) and `GOOGLE_MAPS_API_KEY` / `MAPBOX_TOKEN`.
 
 Restrict keys before shipping: Google keys to the app bundle ids and the four APIs above;
 Mapbox public tokens (`pk.`) to the app's URLs.
