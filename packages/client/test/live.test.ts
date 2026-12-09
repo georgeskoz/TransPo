@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { applyTripMessage, connectLive, createClient, nextStep, type LiveServerMessage, type LiveTrip } from '../src/index';
+import { appendTrail, applyTripMessage, connectLive, mergeTrail, createClient, nextStep, type LiveServerMessage, type LiveTrip } from '../src/index';
 
 const trip = (over: Partial<LiveTrip> = {}): LiveTrip => ({
   id: 't1', service_type: 'taxi', status: 'requested', driver_id: null, pickup: { lat: 45.42, lng: -75.7 }, dropoff: { lat: 45.4, lng: -75.68 },
@@ -12,6 +12,28 @@ describe('applyTripMessage', () => {
     list = applyTripMessage(list, { type: 'trip', trip: trip({ status: 'matched', driver_id: 'd1' }) });
     list = applyTripMessage(list, { type: 'driver_location', trip_id: 't1', lat: 1, lng: 2, eta_sec: 60 });
     expect(list).toEqual([expect.objectContaining({ status: 'matched', driver_id: 'd1', driver_location: { lat: 1, lng: 2 } })]);
+  });
+});
+
+describe('driver trail', () => {
+  it('builds a trail and heading from live positions, and keeps it across a reconnect', () => {
+    let list = applyTripMessage([], { type: 'trip', trip: trip({ status: 'matched', driver_id: 'd1' }) });
+    list = applyTripMessage(list, { type: 'driver_location', trip_id: 't1', lat: 45.42, lng: -75.69, heading: 90, eta_sec: 120 });
+    list = applyTripMessage(list, { type: 'driver_location', trip_id: 't1', lat: 45.42001, lng: -75.69, eta_sec: 120 }); // 1 m: jitter
+    list = applyTripMessage(list, { type: 'driver_location', trip_id: 't1', lat: 45.421, lng: -75.69, eta_sec: 100 });
+    expect(list[0]!.driver_trail).toEqual([{ lat: 45.42, lng: -75.69 }, { lat: 45.421, lng: -75.69 }]);
+    expect(list[0]!.driver_heading).toBe(90); // kept when a fix has no heading
+    list = applyTripMessage(list, { type: 'hello', role: 'rider', trips: [trip({ status: 'arrived', driver_id: 'd1' })] });
+    expect(list[0]).toMatchObject({ status: 'arrived', driver_trail: [{ lat: 45.42, lng: -75.69 }, { lat: 45.421, lng: -75.69 }] });
+  });
+
+  it('caps the trail and merges the server copy with live points', () => {
+    let t: { lat: number; lng: number }[] = [];
+    for (let i = 0; i < 20; i++) t = appendTrail(t, { lat: 45 + i * 0.001, lng: -75 }, 10, 5);
+    expect(t).toHaveLength(5);
+    expect(t[4]!.lat).toBeCloseTo(45.019);
+    expect(mergeTrail([{ lat: 45, lng: -75 }, { lat: 45.001, lng: -75 }], [{ lat: 45.001, lng: -75 }, { lat: 45.002, lng: -75 }]))
+      .toEqual([{ lat: 45, lng: -75 }, { lat: 45.001, lng: -75 }, { lat: 45.002, lng: -75 }]);
   });
 });
 

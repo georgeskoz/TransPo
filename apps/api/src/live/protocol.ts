@@ -44,12 +44,17 @@ export type ServerMessage =
   | { type: 'offer'; trip: LiveTrip; eta_sec: number; batched: boolean; expires_at: number; timeout_sec: number }
   | { type: 'offer_withdrawn'; trip_id: string; reason: 'timeout' | 'trip_cancelled' | 'disconnected' }
   | { type: 'trip'; trip: LiveTrip }
-  | { type: 'driver_location'; trip_id: string; lat: number; lng: number; eta_sec: number | null }
+  | { type: 'driver_location'; trip_id: string; lat: number; lng: number; heading: number | null; eta_sec: number | null }
   | { type: 'error'; error: string }
   | { type: 'pong' };
 
 export const ClientMessage = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('location'), lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180), heading: z.number().optional(), speed_kmh: z.number().optional() }),
+  z.object({
+    type: z.literal('location'), lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180),
+    heading: z.number().min(0).max(360).nullish(), speed_kmh: z.number().min(0).max(300).nullish(), accuracy_m: z.number().min(0).nullish(),
+  }),
+  /** The driver app went to the background or came back: offers go by push while it is away. */
+  z.object({ type: z.literal('app_state'), state: z.enum(['active', 'background']) }),
   z.object({ type: z.literal('offer_response'), trip_id: z.string(), accept: z.boolean() }),
   z.object({ type: z.literal('ping') }),
 ]);

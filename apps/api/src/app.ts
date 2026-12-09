@@ -12,6 +12,10 @@ import { registerLive, type LiveOptions } from './live/routes';
 import { authOptionsFromEnv, registerAuth, requireDriver, type AuthOptions } from './auth';
 import { registerDocuments } from './documents';
 import { storeFromEnv, type ObjectStore } from './storage';
+import { PaymentsService, type MeterReading, type PaymentsConfig, type TripRow as PaymentTripRow } from './payments/service';
+import { paymentsConfigFromEnv, platformFeeRate } from './payments/config';
+import { paymentErrorResponse, registerPayments } from './payments/routes';
+import { Notifier, pushSenderFromEnv, type PushSender } from './push';
 
 /** Road distance/duration between two points. Swap for OSRM/Valhalla/Google Routes. */
 export interface RouteProvider {
@@ -56,13 +60,23 @@ const OnboardingQuery = z.object({
 
 export { QuoteBody };
 
-export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; store?: ObjectStore; logger?: boolean; auth?: AuthOptions; live?: LiveOptions; texts?: TextSender;
+export interface BuildOptions {
+  db: pg.Pool; routes?: RouteProvider; store?: ObjectStore; logger?: boolean; auth?: AuthOptions; live?: LiveOptions; push?: PushSender | null;
+  /** null = payments off. Default: from the environment (PAYMENTS_PROVIDER, STRIPE_*). */
+  payments?: Omit<PaymentsConfig, 'log'> | null;
+  /** Platform commission as a fraction of the pre-tax fare. Default: PLATFORM_FEE_RATE. */
+  platformFeeRate?: number;
+  texts?: TextSender;
   /** Override demand measurement (tests). */
-  demand?: (pickup: LatLng) => Promise<DemandSnapshot> }): FastifyInstance & { live: ReturnType<typeof registerLive> } {
+  demand?: (pickup: LatLng) => Promise<DemandSnapshot>;
+}
+
+export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnType<typeof registerLive>; payments: PaymentsService | null } {
   const app = Fastify({ logger: opts.logger ?? false, trustProxy: process.env.TRUST_PROXY === '1' });
   const repo = new Repo(opts.db);
   const routes = opts.routes ?? roughRoute;
   const store = opts.store ?? storeFromEnv();
+  const feeRate = opts.platformFeeRate ?? platformFeeRate();
 
   // CORS for the web builds of the apps and the admin portal. Tighten origins in production.
   app.addHook('onRequest', async (req, reply) => {
@@ -73,6 +87,8 @@ export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; store?: Ob
   });
 
   app.setErrorHandler((err, _req, reply) => {
+    const pay = paymentErrorResponse(err);
+    if (pay) return reply.status(pay.status).send(pay.body);
     if (err instanceof z.ZodError) return reply.status(400).send({ error: 'invalid_request', issues: err.issues });
     app.log.error(err);
     return reply.status(500).send({ error: 'internal_error' });
@@ -111,9 +127,30 @@ export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; store?: Ob
       conditions: [...body.conditions.filter((c) => !c.startsWith('parcel_')), ...(tier?.conditions ?? [])],
       tip_rate: body.tip_rate,
       surge_multiplier: surge,
+      platform_fee_rate: feeRate,
     });
     return { chain, tariff, tax, route: r, q, tier } as const;
   }
+
+  // ---------------------------------------------------------------- payments
+  const payCfg = opts.payments === undefined ? paymentsConfigFromEnv() : opts.payments;
+  /** Re-prices a finished trip with the tariff and tax rules it was booked under, for the meter actually driven. */
+  async function tripPricing(trip: PaymentTripRow, meter: MeterReading | null) {
+    const t = (await opts.db.query(
+      `SELECT t.tariff_id, t.operator_type, t.conditions, t.requested_at,
+              ST_Y(t.pickup_point::geometry) AS lat, ST_X(t.pickup_point::geometry) AS lng
+         FROM trips t WHERE t.id = $1`, [trip.id])).rows[0];
+    const chain = await repo.jurisdictionChain(t.lat, t.lng);
+    const tax = mergeTaxRules((await repo.taxRulesForChain(chain, t.requested_at)).rules);
+    if (!meter) return { rules: tax, metered: null };
+    const tariff = (await repo.tariffById(t.tariff_id))!;
+    const metered = quote(tariff, tax, {
+      service_type: trip.service_type, operator_type: t.operator_type, distance_m: meter.distance_m, wait_seconds: meter.wait_seconds,
+      conditions: t.conditions, platform_fee_rate: trip.quote.fare_cents ? trip.quote.driver_payout.platform_fee_cents / trip.quote.fare_cents : 0,
+    });
+    return { rules: tax, metered };
+  }
+  const payments = payCfg ? new PaymentsService(opts.db, { ...payCfg, log: (m, x) => app.log.warn(x ?? {}, m) }, tripPricing) : null;
 
   app.post('/v1/quotes', async (req, reply) => {
     const p = await price(QuoteBody.parse(req.body));
@@ -138,9 +175,19 @@ export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; store?: Ob
   }
   const demand = opts.demand ?? measureDemand;
 
-  const live = registerLive(app, { db: opts.db, repo, store, options: opts.live });
+  // Push notifications: PUSH_PROVIDER=expo|log|off (see push.ts). Tests pass a MemoryPushSender.
+  const pushSender = opts.push !== undefined ? opts.push : pushSenderFromEnv(process.env, (m) => app.log.info(m));
+  const notifier = pushSender ? new Notifier(opts.db, pushSender, (m, e) => app.log.error(e, m)) : null;
+  if (notifier && pushSender?.receipts) {
+    const timer = setInterval(() => { notifier.checkReceipts().catch((e) => app.log.error(e, 'push receipts')); }, 15 * 60_000);
+    timer.unref();
+    app.addHook('onClose', async () => clearInterval(timer));
+  }
+  const release = (id: string) => { payments?.releaseTrip(id).catch((e) => app.log.error(e)); };
+  const live = registerLive(app, { db: opts.db, repo, store, options: { ...opts.live, onUnfulfilled: release }, notifier, payments });
   const texts = opts.texts ?? textSenderFromEnv(process.env, (m) => app.log.info(m));
-  registerV2(app, { db: opts.db, repo, store, texts, price: (b) => price(QuoteBody.parse(b)), onTripCreated: (id) => live.dispatcher.start(id) });
+  registerV2(app, { db: opts.db, repo, store, texts, price: (b) => price(QuoteBody.parse(b)), onTripCreated: (id) => live.dispatcher.start(id), payments });
+  registerPayments(app, { db: opts.db, payments, onAuthorized: (id) => live.dispatcher.start(id) });
   registerParcels(app, { db: opts.db, store, hub: live.hub, dispatcher: live.dispatcher });
 
   registerDocuments(app, { db: opts.db, store });
@@ -179,7 +226,7 @@ export function buildApp(opts: { db: pg.Pool; routes?: RouteProvider; store?: Ob
     return schema;
   });
 
-  return Object.assign(app, { live });
+  return Object.assign(app, { live, payments });
 }
 
 export function createPool(url = process.env.DATABASE_URL) {

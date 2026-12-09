@@ -1,0 +1,373 @@
+// Payments end to end against PostgreSQL + PostGIS (migrated + seeded), with the in-memory
+// FakeGateway standing in for Stripe. Run with DATABASE_URL set; skipped otherwise.
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import WebSocket from 'ws';
+import { permitFieldKeys } from '@transpo/onboarding';
+import { buildApp, createPool, type RouteProvider } from '../src/app';
+import { bundledSchema } from '../src/schemas';
+import { FakeGateway } from '../src/payments/fake-gateway';
+import { paymentsConfigFromEnv } from '../src/payments/config';
+
+const url = process.env.DATABASE_URL;
+const fixedRoute: RouteProvider = { async route() { return { distance_m: 5_000, duration_s: 600 }; } };
+
+const PARLIAMENT = { lat: 45.4236, lng: -75.7009 };
+const RIDEAU_CENTRE = { lat: 45.4255, lng: -75.6925 };
+const LANSDOWNE = { lat: 45.4019, lng: -75.6835 };
+
+const RIDER = '10000000-0000-0000-0000-0000000000e1';
+const DRIVER_USER = '10000000-0000-0000-0000-0000000000e2';
+const STAFF = '10000000-0000-0000-0000-0000000000e3';
+const DRIVER = '20000000-0000-0000-0000-0000000000e1';
+const PHONES = { rider: '+18195550601', driver: '+16135550602' };
+const STAFF_EMAIL = 'payments-staff@transpo.test';
+
+type Msg = Record<string, any>;
+class Client {
+  msgs: Msg[] = [];
+  private waiters: { pred: (m: Msg) => boolean; resolve: (m: Msg) => void }[] = [];
+  constructor(public ws: WebSocket) {
+    ws.on('message', (d) => {
+      const m = JSON.parse(d.toString());
+      this.msgs.push(m);
+      this.waiters = this.waiters.filter((w) => (w.pred(m) ? (w.resolve(m), false) : true));
+    });
+  }
+  next(pred: (m: Msg) => boolean, ms = 4000): Promise<Msg> {
+    const hit = this.msgs.find(pred);
+    if (hit) { this.msgs.splice(this.msgs.indexOf(hit), 1); return Promise.resolve(hit); }
+    return new Promise((resolve, reject) => {
+      const t = setTimeout(() => reject(new Error(`timed out; got ${JSON.stringify(this.msgs.map((x) => x.type))}`)), ms);
+      this.waiters.push({ pred, resolve: (m) => { clearTimeout(t); this.msgs.splice(this.msgs.indexOf(m), 1); resolve(m); } });
+    });
+  }
+  send(m: Msg) { this.ws.send(JSON.stringify(m)); }
+}
+
+describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
+  const db = createPool(url);
+  const gateway = new FakeGateway();
+  const app = buildApp({
+    db, routes: fixedRoute,
+    auth: { secret: 'test-secret-test-secret-test-secret-1234', sender: { async send() {} }, exposeCodes: true },
+    live: { rounds: 1, retryDelayMs: 0, config: { offer_timeout_sec: 2 } },
+    platformFeeRate: 0.2,
+    payments: {
+      gateway, taxRemitter: 'driver', driverReturnUrl: 'transpodriver://payouts', driverRefreshUrl: 'transpodriver://payouts',
+      platform: { name: 'TransPo Inc.', gst_hst_number: '111111111RT0001', qst_number: '1111111111TQ0001' },
+    },
+  });
+  let base = '';
+  const open: WebSocket[] = [];
+  const h: Record<'rider' | 'driver' | 'staff', Record<string, string>> = { rider: {}, driver: {}, staff: {} };
+
+  async function signIn(dest: { phone?: string; email?: string }, role: 'rider' | 'driver' | 'admin') {
+    const start = await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { ...dest, role } });
+    const { challenge_id, dev_code } = start.json();
+    const res = await app.inject({ method: 'POST', url: '/v1/auth/otp/verify', payload: { challenge_id, code: dev_code } });
+    return { authorization: `Bearer ${res.json().access_token}` };
+  }
+  const post = (path: string, payload: object, headers: Record<string, string>) => app.inject({ method: 'POST', url: path, payload, headers });
+  const get = (path: string, headers: Record<string, string>) => app.inject({ method: 'GET', url: path, headers });
+  const webhook = (event: object, signature = 'fake') =>
+    app.inject({ method: 'POST', url: '/v1/payments/webhook', payload: JSON.stringify(event), headers: { 'content-type': 'application/json', 'stripe-signature': signature } });
+
+  async function driverOnline() {
+    const ws = new WebSocket(`${base.replace('http', 'ws')}/v1/live`, ['transpo.v1', `bearer.${h.driver.authorization!.slice(7)}`]);
+    open.push(ws);
+    const c = new Client(ws);
+    await c.next((m) => m.type === 'hello');
+    c.send({ type: 'location', ...RIDEAU_CENTRE });
+    await new Promise((r) => setTimeout(r, 50));
+    return c;
+  }
+
+  /** Books a ride, has the driver accept it and drive it to the given status. */
+  async function ride(until: 'matched' | 'in_progress' = 'in_progress') {
+    const driver = await driverOnline();
+    const res = await post('/v1/trips', { service_type: 'taxi', operator_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE, tip_rate: 0.1 }, h.rider);
+    expect(res.statusCode).toBe(201);
+    const trip = res.json();
+    const offer = await driver.next((m) => m.type === 'offer');
+    driver.send({ type: 'offer_response', trip_id: offer.trip.id, accept: true });
+    await driver.next((m) => m.type === 'trip' && m.trip.status === 'matched');
+    if (until === 'in_progress') {
+      for (const status of ['arrived', 'in_progress']) expect((await post(`/v1/trips/${trip.id}/status`, { status }, h.driver)).statusCode).toBe(200);
+    }
+    return trip;
+  }
+  const paymentRow = async (tripId: string, kind = 'fare') => (await db.query(`SELECT * FROM payments WHERE trip_id = $1 AND kind = $2`, [tripId, kind])).rows[0];
+  const transferRow = async (tripId: string, kind = 'fare') => (await db.query(
+    `SELECT t.* FROM driver_transfers t JOIN payments p ON p.id = t.payment_id WHERE t.trip_id = $1 AND p.kind = $2`, [tripId, kind])).rows[0];
+
+  async function cleanup() {
+    const trips = `SELECT id FROM trips WHERE customer_id = '${RIDER}'`;
+    await db.query(`DELETE FROM refunds WHERE trip_id IN (${trips})`);
+    await db.query(`DELETE FROM driver_transfers WHERE trip_id IN (${trips})`);
+    await db.query(`DELETE FROM payments WHERE trip_id IN (${trips})`);
+    await db.query(`DELETE FROM receipts WHERE trip_id IN (${trips})`);
+    await db.query(`DELETE FROM trips WHERE customer_id = $1`, [RIDER]);
+    await db.query(`DELETE FROM driver_payout_accounts WHERE driver_id = $1`, [DRIVER]);
+    await db.query(`DELETE FROM payment_customers WHERE user_id = $1`, [RIDER]);
+    await db.query(`DELETE FROM drivers WHERE id = $1`, [DRIVER]);
+  }
+
+  beforeAll(async () => {
+    await app.listen({ port: 0, host: '127.0.0.1' });
+    const addr = app.server.address();
+    base = `http://127.0.0.1:${typeof addr === 'object' && addr ? addr.port : 0}`;
+    await cleanup();
+    await db.query(`DELETE FROM payment_events WHERE stripe_event_id LIKE 'evt_test_%'`);
+    await db.query(`DELETE FROM otp_challenges WHERE destination = ANY($1)`, [[PHONES.rider, PHONES.driver, STAFF_EMAIL]]);
+    // Free these contact details if an older run left them on other test users.
+    await db.query(`UPDATE users SET phone_e164 = NULL WHERE phone_e164 = ANY($1) AND NOT id = ANY($2)`, [[PHONES.rider, PHONES.driver], [RIDER, DRIVER_USER]]);
+    await db.query(`UPDATE users SET email = NULL WHERE lower(email) = $1 AND id <> $2`, [STAFF_EMAIL, STAFF]);
+    await db.query(`INSERT INTO users (id, phone_e164, email) VALUES ($1, $4, NULL), ($2, $5, NULL), ($3, NULL, $6)
+      ON CONFLICT (id) DO UPDATE SET phone_e164 = EXCLUDED.phone_e164, email = EXCLUDED.email`,
+      [RIDER, DRIVER_USER, STAFF, PHONES.rider, PHONES.driver, STAFF_EMAIL]);
+    await db.query(`UPDATE users SET full_name = 'Dana Driver' WHERE id = $1`, [DRIVER_USER]);
+    await db.query(`INSERT INTO staff_members (user_id) VALUES ($1) ON CONFLICT DO NOTHING`, [STAFF]);
+    await db.query(`INSERT INTO drivers (id, user_id, driver_class, taxi_approved, status, active_mode) VALUES ($1, $2, 'taxi_and_delivery', true, 'approved', 'taxi')`, [DRIVER, DRIVER_USER]);
+    const schema = bundledSchema(['CA-ON-OTTAWA'], 'taxi_and_delivery')!;
+    const j = (await db.query(`SELECT id FROM jurisdictions WHERE code = 'CA-ON-OTTAWA'`)).rows[0];
+    for (const key of permitFieldKeys(schema)) {
+      await db.query(`INSERT INTO driver_permits (driver_id, jurisdiction_id, permit_type, verified_status) VALUES ($1, $2, $3, 'verified')`, [DRIVER, j.id, key]);
+    }
+    h.rider = await signIn({ phone: PHONES.rider }, 'rider');
+    h.driver = await signIn({ phone: PHONES.driver }, 'driver');
+    h.staff = await signIn({ email: STAFF_EMAIL }, 'admin');
+  });
+
+  beforeEach(async () => {
+    open.splice(0).forEach((ws) => ws.close());
+    await new Promise((r) => setTimeout(r, 50));
+    await app.live.dispatcher.settle();
+    await db.query(`UPDATE trips SET status = 'cancelled' WHERE customer_id = $1 AND status NOT IN ('completed', 'cancelled', 'unfulfilled')`, [RIDER]);
+    await db.query(`UPDATE drivers SET active_mode = 'taxi' WHERE id = $1`, [DRIVER]);
+    app.live.hub.store.remove(DRIVER);
+  });
+
+  afterAll(async () => {
+    open.forEach((ws) => ws.close());
+    await app.live.dispatcher.settle();
+    await cleanup();
+    await db.query(`DELETE FROM auth_sessions WHERE user_id = ANY($1)`, [[RIDER, DRIVER_USER, STAFF]]);
+    await app.close();
+    await db.end();
+  });
+
+  // ---------------------------------------------------------------- cards
+  it('needs a saved card to book, and lets the rider add, list and pick cards', async () => {
+    expect((await get('/v1/payments/config', {})).json()).toEqual({ enabled: true, provider: 'fake', publishable_key: null });
+    const none = await post('/v1/trips', { service_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE }, h.rider);
+    expect(none.statusCode).toBe(402);
+    expect(none.json().error).toBe('no_payment_method');
+
+    const setup = await post('/v1/payments/setup', {}, h.rider);
+    expect(setup.statusCode).toBe(200);
+    expect(setup.json()).toMatchObject({ provider: 'fake', customer_id: expect.stringMatching(/^cus_fake_/), setup_intent_client_secret: expect.any(String) });
+    expect((await post('/v1/payments/setup', {}, h.driver)).statusCode).toBe(403); // riders only
+
+    await post('/v1/payments/methods/test-card', { payment_method: 'pm_card_mastercard' }, h.rider);
+    const cards = (await post('/v1/payments/methods/test-card', {}, h.rider)).json();
+    expect(cards).toHaveLength(2);
+    expect(cards.filter((c: any) => c.is_default)).toEqual([expect.objectContaining({ last4: '4242', brand: 'visa' })]);
+
+    const mc = cards.find((c: any) => c.brand === 'mastercard');
+    const picked = (await post(`/v1/payments/methods/${mc.id}/default`, {}, h.rider)).json();
+    expect(picked.find((c: any) => c.is_default).id).toBe(mc.id);
+    const del = await app.inject({ method: 'DELETE', url: `/v1/payments/methods/${mc.id}`, headers: h.rider });
+    expect(del.json()).toEqual([expect.objectContaining({ brand: 'visa', is_default: true })]);
+  });
+
+  // ---------------------------------------------------------------- booking, meter cap, receipt
+  it('holds the upfront price at booking and charges the meter when it comes in lower', async () => {
+    await app.inject({ method: 'PUT', url: '/v1/drivers/me/tax-numbers', payload: { gst_hst_number: '123456789 RT 0001' }, headers: h.driver });
+    const trip = await ride();
+    expect(trip.payment).toEqual({ status: 'authorized', amount_cents: trip.total_cents });
+    expect((await paymentRow(trip.id)).authorized_cents).toBe(trip.total_cents);
+
+    const done = await post(`/v1/trips/${trip.id}/status`, { status: 'completed', meter: { distance_m: 2_000, wait_seconds: 0 } }, h.driver);
+    expect(done.statusCode).toBe(200);
+    const charged = done.json().payment.charged_cents;
+    expect(done.json().payment.status).toBe('captured');
+    expect(charged).toBeLessThan(trip.total_cents);
+
+    const pay = await paymentRow(trip.id);
+    expect(pay).toMatchObject({ status: 'captured', captured_cents: charged });
+    expect(gateway.intents.get(pay.stripe_payment_intent_id)!.captured_cents).toBe(charged);
+
+    const receipt = (await get(`/v1/trips/${trip.id}/receipt`, h.rider)).json();
+    expect(receipt).toMatchObject({ total_cents: charged, upfront_total_cents: trip.total_cents, capped_by_meter: true, currency: 'CAD' });
+    expect(receipt.receipt_number).toBeGreaterThan(0);
+    expect(receipt.lines.map((l: any) => l.code)).toEqual(['FARE', 'HST', 'TIP']);
+    expect(receipt.lines.reduce((s: number, l: any) => s + l.amount_cents, 0)).toBe(charged);
+    expect(receipt.supplier).toEqual({ name: 'Dana Driver', gst_hst_number: '123456789RT0001', qst_number: null });
+    expect((await get(`/v1/trips/${trip.id}/receipt`, h.driver)).statusCode).toBe(200);
+    expect((await get(`/v1/trips/${trip.id}/receipt`, h.staff)).statusCode).toBe(200);
+
+    // The driver has no payout account yet: their share waits.
+    const t = await transferRow(trip.id);
+    expect(t.status).toBe('held');
+    const final = (await db.query(`SELECT final_quote FROM trips WHERE id = $1`, [trip.id])).rows[0].final_quote;
+    expect(t.amount_cents).toBe(final.fare_cents - final.driver_payout.platform_fee_cents + final.tax_total_cents + final.tip_cents);
+    expect(final.driver_payout.platform_fee_cents).toBe(Math.round(final.fare_cents * 0.2));
+  });
+
+  it('never charges above the upfront price when the meter ran higher', async () => {
+    const trip = await ride();
+    const done = await post(`/v1/trips/${trip.id}/status`, { status: 'completed', meter: { distance_m: 25_000, wait_seconds: 900 } }, h.driver);
+    expect(done.json().payment).toEqual({ status: 'captured', charged_cents: trip.total_cents });
+    expect((await get(`/v1/trips/${trip.id}/receipt`, h.rider)).json().capped_by_meter).toBe(false);
+  });
+
+  // ---------------------------------------------------------------- payouts
+  it('pays held earnings once the driver finishes Stripe onboarding', async () => {
+    const before = (await get('/v1/drivers/me/payouts', h.driver)).json();
+    expect(before).toMatchObject({ account: null, ready: false, sent_cents: 0 });
+    expect(before.held_cents).toBeGreaterThan(0);
+
+    const link = (await post('/v1/drivers/me/payouts/onboarding', {}, h.driver)).json();
+    expect(link.url).toContain('connect.stripe.test/setup/acct_fake_');
+    expect((await post('/v1/drivers/me/payouts/dashboard', {}, h.driver)).statusCode).toBe(409); // not finished yet
+
+    const acct = (await db.query(`SELECT stripe_account_id FROM driver_payout_accounts WHERE driver_id = $1`, [DRIVER])).rows[0].stripe_account_id;
+    const status = gateway.completeOnboarding(acct);
+    const res = await webhook({ id: 'evt_test_account_1', type: 'account.updated', account: status });
+    expect(res.json()).toEqual({ received: true, duplicate: false });
+    expect((await webhook({ id: 'evt_test_account_1', type: 'account.updated', account: status })).json().duplicate).toBe(true);
+
+    const after = (await get('/v1/drivers/me/payouts', h.driver)).json();
+    expect(after).toMatchObject({ ready: true, held_cents: 0, sent_cents: before.held_cents });
+    const sent = (await db.query(`SELECT * FROM driver_transfers WHERE driver_id = $1`, [DRIVER])).rows;
+    for (const t of sent) {
+      const ft = gateway.transfers.get(t.stripe_transfer_id)!;
+      expect(ft).toMatchObject({ account_id: acct, amount_cents: t.amount_cents });
+      expect(ft.source_charge_id).toMatch(/^ch_fake_/);
+    }
+    expect((await post('/v1/drivers/me/payouts/dashboard', {}, h.driver)).json().url).toContain('/express/');
+  });
+
+  it('rejects webhooks with a bad signature', async () => {
+    expect((await webhook({ id: 'evt_test_x', type: 'ignored', raw_type: 'x' }, 'forged')).statusCode).toBe(400);
+  });
+
+  // ---------------------------------------------------------------- tips and refunds
+  it('takes a tip after the trip and passes all of it to the driver', async () => {
+    const trip = await ride();
+    await post(`/v1/trips/${trip.id}/status`, { status: 'completed' }, h.driver);
+    const tip = await post(`/v1/trips/${trip.id}/tip`, { amount_cents: 500 }, h.rider);
+    expect(tip.statusCode).toBe(201);
+    expect(tip.json()).toMatchObject({ status: 'captured', amount_cents: 500 });
+    expect((await post(`/v1/trips/${trip.id}/tip`, { amount_cents: 500 }, h.rider)).json().error).toBe('already_tipped');
+    expect(await transferRow(trip.id, 'tip')).toMatchObject({ amount_cents: 500, status: 'sent' });
+    expect((await get(`/v1/trips/${trip.id}/receipt`, h.rider)).json().tip_after_trip_cents).toBe(500);
+  });
+
+  it('refunds part of a fare and takes the same share back from the driver', async () => {
+    const trip = await ride();
+    await post(`/v1/trips/${trip.id}/status`, { status: 'completed' }, h.driver);
+    const pay = await paymentRow(trip.id);
+    const tr = await transferRow(trip.id);
+    expect(tr.status).toBe('sent');
+
+    expect((await post(`/v1/admin/trips/${trip.id}/refunds`, { reason: 'test' }, h.rider)).statusCode).toBe(403);
+    const half = Math.floor(pay.captured_cents / 2);
+    const r = await post(`/v1/admin/trips/${trip.id}/refunds`, { amount_cents: half, reason: 'Driver took a longer route' }, h.staff);
+    expect(r.statusCode).toBe(201);
+    const expected = Math.round((tr.amount_cents * half) / pay.captured_cents);
+    expect(r.json()).toMatchObject({ amount_cents: half, reversal_cents: expected, status: 'succeeded' });
+    expect(gateway.transfers.get(tr.stripe_transfer_id)!.reversed_cents).toBe(expected);
+
+    const tooMuch = await post(`/v1/admin/trips/${trip.id}/refunds`, { amount_cents: pay.captured_cents, reason: 'again' }, h.staff);
+    expect(tooMuch.statusCode).toBe(400);
+    expect(tooMuch.json()).toEqual({ error: 'refund_exceeds_charge', refundable_cents: pay.captured_cents - half });
+
+    // Rest refunded, platform absorbs it this time.
+    const rest = (await post(`/v1/admin/trips/${trip.id}/refunds`, { reason: 'Goodwill', reverse_driver: false }, h.staff)).json();
+    expect(rest).toMatchObject({ amount_cents: pay.captured_cents - half, reversal_cents: 0 });
+
+    const receipt = (await get(`/v1/trips/${trip.id}/receipt`, h.rider)).json();
+    expect(receipt.refunds).toHaveLength(2);
+    expect(receipt.net_paid_cents).toBe(0);
+    const summary = (await get(`/v1/admin/trips/${trip.id}/payments`, h.staff)).json();
+    expect(summary.payments[0]).toMatchObject({ kind: 'fare', refunded_cents: pay.captured_cents });
+  });
+
+  // ---------------------------------------------------------------- holds released, declines, 3-D Secure
+  it('releases the hold when the rider cancels', async () => {
+    const trip = await ride('matched');
+    expect((await post(`/v1/trips/${trip.id}/cancel`, {}, h.rider)).statusCode).toBe(200);
+    expect((await paymentRow(trip.id)).status).toBe('cancelled');
+  });
+
+  it('releases the hold when no driver takes the trip', async () => {
+    const res = await post('/v1/trips', { service_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE }, h.rider);
+    await app.live.dispatcher.settle();
+    expect((await db.query(`SELECT status FROM trips WHERE id = $1`, [res.json().id])).rows[0].status).toBe('unfulfilled');
+    await new Promise((r) => setTimeout(r, 50));
+    expect((await paymentRow(res.json().id)).status).toBe('cancelled');
+  });
+
+  it('cancels the booking when the card is declined', async () => {
+    const declined = (await post('/v1/payments/methods/test-card', { payment_method: 'pm_card_chargeDeclined' }, h.rider)).json().find((c: any) => c.last4 === '0002');
+    await post(`/v1/payments/methods/${declined.id}/default`, {}, h.rider);
+    const res = await post('/v1/trips', { service_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE }, h.rider);
+    expect(res.statusCode).toBe(402);
+    expect(res.json()).toMatchObject({ error: 'payment_declined', status: 'failed', failure_code: 'generic_decline' });
+    expect((await db.query(`SELECT status FROM trips WHERE id = $1`, [res.json().trip_id])).rows[0].status).toBe('cancelled');
+    await app.inject({ method: 'DELETE', url: `/v1/payments/methods/${declined.id}`, headers: h.rider });
+  });
+
+  it('waits for 3-D Secure before offering the trip to drivers', async () => {
+    const card = (await post('/v1/payments/methods/test-card', { payment_method: 'pm_card_threeDSecure2Required' }, h.rider)).json().find((c: any) => c.last4 === '3155');
+    await post(`/v1/payments/methods/${card.id}/default`, {}, h.rider);
+    const driver = await driverOnline();
+    const res = await post('/v1/trips', { service_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE }, h.rider);
+    expect(res.statusCode).toBe(201);
+    const trip = res.json();
+    expect(trip.payment).toMatchObject({ status: 'requires_action', client_secret: expect.stringContaining('_secret') });
+    await new Promise((r) => setTimeout(r, 200));
+    expect(driver.msgs.filter((m) => m.type === 'offer')).toHaveLength(0);
+
+    // The app runs 3-D Secure with the client secret, then confirms.
+    gateway.completeAction((await paymentRow(trip.id)).stripe_payment_intent_id);
+    const ok = await post(`/v1/trips/${trip.id}/payment/confirm`, {}, h.rider);
+    expect(ok.json()).toMatchObject({ status: 'authorized' });
+    const offer = await driver.next((m) => m.type === 'offer');
+    expect(offer.trip.id).toBe(trip.id);
+    await app.inject({ method: 'DELETE', url: `/v1/payments/methods/${card.id}`, headers: h.rider });
+  });
+
+  it('marks disputed payments from the webhook', async () => {
+    const pay = (await db.query(`SELECT p.* FROM payments p JOIN trips t ON t.id = p.trip_id WHERE t.customer_id = $1 AND p.status = 'captured' LIMIT 1`, [RIDER])).rows[0];
+    await webhook({ id: 'evt_test_dispute_1', type: 'dispute.created', payment_intent_id: pay.stripe_payment_intent_id, charge_id: pay.stripe_charge_id });
+    expect((await paymentRow(pay.trip_id)).disputed).toBe(true);
+  });
+
+  it('validates driver tax numbers', async () => {
+    const bad = await app.inject({ method: 'PUT', url: '/v1/drivers/me/tax-numbers', payload: { gst_hst_number: '12345' }, headers: h.driver });
+    expect(bad.statusCode).toBe(400);
+    const ok = await app.inject({ method: 'PUT', url: '/v1/drivers/me/tax-numbers', payload: { qst_number: '1234567890tq0001' }, headers: h.driver });
+    expect(ok.json()).toEqual({ gst_hst_number: '123456789RT0001', qst_number: '1234567890TQ0001' });
+  });
+
+  it('answers 503 on payment routes when payments are off', async () => {
+    const off = buildApp({ db: createPool(url), payments: null, auth: { secret: 'test-secret-test-secret-test-secret-1234', sender: { async send() {} } } });
+    expect((await off.inject({ method: 'GET', url: '/v1/payments/config' })).json()).toEqual({ enabled: false, provider: null, publishable_key: null });
+    expect((await off.inject({ method: 'GET', url: '/v1/payments/methods' })).statusCode).toBe(503);
+    await off.close();
+  });
+});
+
+describe('payments config', () => {
+  it('is off without a Stripe key, and refuses live keys unless allowed', () => {
+    expect(paymentsConfigFromEnv({})).toBeNull();
+    expect(paymentsConfigFromEnv({ STRIPE_SECRET_KEY: 'sk_test_123' })!.gateway.name).toBe('stripe');
+    expect(() => paymentsConfigFromEnv({ STRIPE_SECRET_KEY: 'sk_live_123' })).toThrow(/live key/);
+    expect(paymentsConfigFromEnv({ STRIPE_SECRET_KEY: 'sk_live_123', STRIPE_ALLOW_LIVE: '1' })!.gateway.name).toBe('stripe');
+    expect(() => paymentsConfigFromEnv({ NODE_ENV: 'production' })).toThrow(/PAYMENTS_PROVIDER=stripe/);
+    expect(() => paymentsConfigFromEnv({ NODE_ENV: 'production', STRIPE_SECRET_KEY: 'sk_test_1' })).toThrow(/STRIPE_WEBHOOK_SECRET/);
+    expect(paymentsConfigFromEnv({ PAYMENTS_PROVIDER: 'fake' })!.gateway.name).toBe('fake');
+  });
+});

@@ -8,7 +8,7 @@ export interface OfferSink {
   withdrawOffer(driverId: string, tripId: string, reason: 'timeout' | 'trip_cancelled' | 'disconnected'): void;
 }
 
-interface Pending { driverId: string; tripId: string; resolve: (r: OfferResult) => void; timer: ReturnType<typeof setTimeout> }
+interface Pending { driverId: string; tripId: string; resolve: (r: OfferResult) => void; timer: ReturnType<typeof setTimeout>; offer: OfferPayload & { expires_at: number; timeout_sec: number } }
 
 /**
  * Live OfferChannel: sends the offer over the driver's socket and resolves when the driver
@@ -24,7 +24,8 @@ export class OfferBroker implements OfferChannel {
   offer(driverId: string, payload: OfferPayload, timeoutSec: number): Promise<OfferResult> {
     if (this.cancelled.has(payload.trip_id)) return Promise.resolve('declined');
     this.settle(payload.trip_id, 'timeout'); // defensive: never two live offers for one trip
-    const delivered = this.sink.sendOffer(driverId, { ...payload, timeout_sec: timeoutSec, expires_at: this.now() + timeoutSec * 1000 });
+    const offer = { ...payload, timeout_sec: timeoutSec, expires_at: this.now() + timeoutSec * 1000 };
+    const delivered = this.sink.sendOffer(driverId, offer);
     if (!delivered) return Promise.resolve('declined');
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
@@ -33,7 +34,7 @@ export class OfferBroker implements OfferChannel {
         this.sink.withdrawOffer(driverId, payload.trip_id, 'timeout');
         resolve('timeout');
       }, timeoutSec * 1000);
-      this.pending.set(payload.trip_id, { driverId, tripId: payload.trip_id, resolve, timer });
+      this.pending.set(payload.trip_id, { driverId, tripId: payload.trip_id, resolve, timer, offer });
     });
   }
 
@@ -65,6 +66,11 @@ export class OfferBroker implements OfferChannel {
 
   pendingFor(driverId: string): string[] {
     return [...this.pending.values()].filter((p) => p.driverId === driverId).map((p) => p.tripId);
+  }
+
+  /** Live offers for a driver, e.g. to re-send when they reopen the app from a push notification. */
+  liveOffers(driverId: string): (OfferPayload & { expires_at: number; timeout_sec: number })[] {
+    return [...this.pending.values()].filter((p) => p.driverId === driverId && p.offer.expires_at > this.now()).map((p) => p.offer);
   }
 
   private settle(tripId: string, r: OfferResult) {

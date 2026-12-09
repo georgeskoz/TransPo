@@ -53,6 +53,11 @@ export class Repo {
     return null;
   }
 
+  async tariffById(id: string): Promise<TariffProfile | null> {
+    const { rows } = await this.db.query('SELECT * FROM tariff_profiles WHERE id = $1', [id]);
+    return rows[0] ? toTariff(rows[0]) : null;
+  }
+
   async getDriver(id: string) {
     const { rows } = await this.db.query('SELECT * FROM drivers WHERE id = $1', [id]);
     return rows[0] ?? null;

@@ -1,6 +1,8 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { applyTripMessage, createClient, t, type Account, type LiveTrip, type Locale, type Strings, type Trip, type TransPoClient } from '@transpo/client';
+import { applyTripMessage, createClient, mergeTrail, t, type Account, type LiveTrip, type Locale, type Strings, type Trip, type TransPoClient } from '@transpo/client';
+import { router } from 'expo-router';
 import { deviceStore } from './session-store';
+import { usePush, type PushState } from './push';
 import { createGeoProvider, type GeoProvider } from '@transpo/geo';
 
 type SavedTrip = Trip & { summary: string };
@@ -24,6 +26,9 @@ interface Ctx {
   live: Record<string, LiveTrip & { eta_sec?: number | null }>;
   liveConnected: boolean;
   cancelTrip: (id: string) => Promise<void>;
+  /** Load the driver's path so far (after opening the app mid-trip). */
+  loadTrail: (id: string) => Promise<void>;
+  pushState: PushState | undefined;
 }
 
 const AppContext = createContext<Ctx | null>(null);
@@ -78,6 +83,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => conn.close();
   }, [api, signedIn]);
 
+  // Push: "driver on the way", "driver is here", "delivered". Tapping one opens My trips.
+  const pushState = usePush(api, t(locale), !!account, () => { try { router.navigate('/trips'); } catch { /* not mounted yet */ } });
+
+  const loadTrail = useCallback(async (id: string) => {
+    const { points } = await api.tripPath(id);
+    if (!points.length) return;
+    setLive((prev) => (prev[id] ? { ...prev, [id]: { ...prev[id]!, driver_trail: mergeTrail(points, prev[id]!.driver_trail) } } : prev));
+  }, [api]);
+
   const cancelTrip = useCallback(async (id: string) => {
     const tr = await api.cancelTrip(id);
     setLive((prev) => ({ ...prev, [id]: { ...prev[id], ...tr } }));
@@ -88,9 +102,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     () => ({
       locale, setLocale, s: t(locale), api, geo, account, setAccount, reloadAccount,
       signOut: () => api.auth.signOut(),
-      trips, addTrip: (x) => setTrips((prev) => [x, ...prev]), live, liveConnected, cancelTrip,
+      trips, addTrip: (x) => setTrips((prev) => [x, ...prev]), live, liveConnected, cancelTrip, loadTrail, pushState,
     }),
-    [locale, api, geo, account, reloadAccount, trips, live, liveConnected, cancelTrip],
+    [locale, api, geo, account, reloadAccount, trips, live, liveConnected, cancelTrip, loadTrail, pushState],
   );
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }

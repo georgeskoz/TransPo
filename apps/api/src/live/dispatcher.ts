@@ -15,6 +15,8 @@ export interface DispatcherOptions {
   rounds?: number;
   /** Pause between rounds, so drivers coming online or finishing a trip get a chance. */
   retryDelayMs?: number;
+  /** Called when nobody took the trip (e.g. to release the rider's card hold). */
+  onUnfulfilled?: (tripId: string) => void;
 }
 
 export interface TripRow {
@@ -133,7 +135,7 @@ export class Dispatcher {
     this.running.add(tripId);
     const run = this.run(tripId)
       .catch((e) => console.error('dispatch failed', tripId, e))
-      .finally(() => { this.running.delete(tripId); this.hub.broker.forget(tripId); this.hub.offerTrips.delete(tripId); });
+      .finally(() => { this.running.delete(tripId); this.hub.broker.forget(tripId); this.hub.offerDone(tripId); });
     this.idle.push(run);
   }
 
@@ -202,7 +204,10 @@ export class Dispatcher {
 
   private async finishUnfulfilled(row: TripRow) {
     const { rows } = await this.db.query(`UPDATE trips SET status = 'unfulfilled' WHERE id = $1 AND status = 'requested' RETURNING id`, [row.id]);
-    if (rows.length) this.publish({ ...row, status: 'unfulfilled' });
+    if (rows.length) {
+      this.publish({ ...row, status: 'unfulfilled' });
+      this.opts.onUnfulfilled?.(row.id);
+    }
     return { status: 'no_drivers_nearby' } as const;
   }
 
@@ -210,6 +215,9 @@ export class Dispatcher {
   publish(row: TripRow) {
     this.hub.toRider(row.customer_id, { type: 'trip', trip: toLiveTrip(row, 'rider', this.hub) });
     if (row.driver_id) this.hub.toDriver(row.driver_id, { type: 'trip', trip: toLiveTrip(row, 'driver') });
+    // Push for the moments that matter when the app is closed (matched, arrived, delivered...).
+    const etaSec = row.status === 'matched' && row.driver_id ? this.hub.etaTo(row.driver_id, { lat: row.pickup_lat, lng: row.pickup_lng }) : null;
+    this.hub.notifier?.tripStatus(row, { etaSec });
   }
 }
 

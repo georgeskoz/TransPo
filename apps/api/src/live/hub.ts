@@ -4,6 +4,7 @@ import {
   type DriverState, type EtaProvider, type Stop,
 } from '@transpo/dispatch';
 import type { LiveTrip, ServerMessage } from './protocol';
+import type { Notifier } from '../push';
 
 /** Driver fields that come from the database (everything but position and live trip load). */
 export type DriverProfileState = Pick<DriverState,
@@ -29,6 +30,12 @@ export class LiveHub {
   private trips = new Map<string, Map<string, ActiveTrip>>(); // driver -> trip -> info
   /** Trip snapshots for offers, filled by the dispatcher before offering. */
   readonly offerTrips = new Map<string, LiveTrip>();
+  /** Push notifications, when configured. Offers go by push to drivers whose app is in the background. */
+  notifier?: Notifier;
+  /** Drivers whose app said it went to the background (socket may linger, nobody is looking). */
+  private backgrounded = new Set<string>();
+  /** `${driver}:${trip}` offers already sent by push, so a closing socket does not send them twice. */
+  private pushedOffers = new Set<string>();
 
   constructor(opts: { staleAfterMs?: number; eta?: EtaProvider } = {}) {
     this.store = new MemoryDriverStore(8, opts.staleAfterMs ?? 60_000);
@@ -37,9 +44,16 @@ export class LiveHub {
       sendOffer: (driverId, o) => {
         const trip = this.offerTrips.get(o.trip_id);
         if (!trip) return false;
-        return this.toDriver(driverId, { type: 'offer', trip, eta_sec: Math.round(o.eta_sec), batched: !!o.batched, expires_at: o.expires_at, timeout_sec: o.timeout_sec });
+        const onSocket = this.toDriver(driverId, { type: 'offer', trip, eta_sec: Math.round(o.eta_sec), batched: !!o.batched, expires_at: o.expires_at, timeout_sec: o.timeout_sec });
+        // App closed or in the background: the offer goes by push, and is answered once the
+        // driver opens the app from the notification (the socket re-sends live offers).
+        if ((!onSocket || this.backgrounded.has(driverId)) && this.pushOffer(driverId, o.trip_id, o.eta_sec, o.expires_at)) return true;
+        return onSocket;
       },
-      withdrawOffer: (driverId, trip_id, reason) => { this.toDriver(driverId, { type: 'offer_withdrawn', trip_id, reason }); },
+      withdrawOffer: (driverId, trip_id, reason) => {
+        this.pushedOffers.delete(`${driverId}:${trip_id}`);
+        this.toDriver(driverId, { type: 'offer_withdrawn', trip_id, reason });
+      },
     });
   }
 
@@ -57,10 +71,48 @@ export class LiveHub {
     if (set && set.size === 0) {
       map.delete(id);
       if (role === 'driver') {
-        this.broker.driverGone(id);
+        this.backgrounded.delete(id);
+        // Drivers reachable by push keep their live offers: the offer is pushed and stays open
+        // until it times out. Otherwise a closed app counts as a timeout.
+        const live = this.broker.liveOffers(id);
+        if (live.length && this.notifier?.isReachable(id)) live.forEach((o) => this.pushOffer(id, o.trip_id, o.eta_sec, o.expires_at));
+        else this.broker.driverGone(id);
         if (!this.trips.get(id)?.size) this.store.remove(id); // keep drivers with a trip so riders still see them
       }
     }
+  }
+
+  /** The driver app reports when it goes to the background or comes back. */
+  setAppState(driverId: string, state: 'active' | 'background') {
+    if (state === 'background') {
+      this.backgrounded.add(driverId);
+      // Anything on screen right now would go unseen: push it.
+      for (const o of this.broker.liveOffers(driverId)) this.pushOffer(driverId, o.trip_id, o.eta_sec, o.expires_at);
+    } else this.backgrounded.delete(driverId);
+  }
+
+  /** Live offers to re-send when a driver reconnects (e.g. opened the app from an offer notification). */
+  liveOfferMessages(driverId: string): ServerMessage[] {
+    return this.broker.liveOffers(driverId).flatMap((o) => {
+      const trip = this.offerTrips.get(o.trip_id);
+      return trip ? [{ type: 'offer' as const, trip, eta_sec: Math.round(o.eta_sec), batched: !!o.batched, expires_at: o.expires_at, timeout_sec: o.timeout_sec }] : [];
+    });
+  }
+
+  /** Dispatch for a trip is over. */
+  offerDone(tripId: string) {
+    this.offerTrips.delete(tripId);
+    for (const k of this.pushedOffers) if (k.endsWith(`:${tripId}`)) this.pushedOffers.delete(k);
+  }
+
+  private pushOffer(driverId: string, tripId: string, etaSec: number, expiresAt: number): boolean {
+    const trip = this.offerTrips.get(tripId);
+    if (!trip || !this.notifier?.isReachable(driverId)) return false;
+    const key = `${driverId}:${tripId}`;
+    if (this.pushedOffers.has(key)) return true;
+    this.pushedOffers.add(key);
+    this.notifier.offer(driverId, { id: trip.id, service_type: trip.service_type, customer_id: '', driver_id: driverId, pickup_address: trip.pickup_address }, etaSec, expiresAt);
+    return true;
   }
 
   isConnected(driverId: string) { return (this.drivers.get(driverId)?.size ?? 0) > 0; }

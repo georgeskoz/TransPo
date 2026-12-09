@@ -18,6 +18,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <Link href="/">Tableau de bord</Link>
             <Link href="/tariffs">Tarifs</Link>
             <Link href="/permits">Permis à vérifier</Link>
+            <Link href="/payments">Paiements</Link>
           </nav>
           <AccountBox />
         </header>

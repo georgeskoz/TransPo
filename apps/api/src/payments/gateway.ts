@@ -1,0 +1,90 @@
+/**
+ * The payment provider behind TransPo. Stripe in staging/production; an in-memory fake for tests
+ * and for running the apps locally without a Stripe account. The rest of the API only talks to
+ * this interface, never to the Stripe SDK directly.
+ */
+
+export type IntentStatus = 'requires_action' | 'authorized' | 'captured' | 'cancelled' | 'failed';
+
+export interface IntentResult {
+  id: string;
+  status: IntentStatus;
+  amount_cents: number;
+  /** Amount actually captured (0 until captured). */
+  captured_cents: number;
+  charge_id: string | null;
+  /** Given to the app to finish 3-D Secure when status is requires_action. */
+  client_secret: string | null;
+  failure_code: string | null;
+}
+
+export interface CardSummary {
+  id: string;
+  brand: string;
+  last4: string;
+  exp_month: number;
+  exp_year: number;
+}
+
+export interface PayoutAccountStatus {
+  id: string;
+  details_submitted: boolean;
+  payouts_enabled: boolean;
+  /** Our transfers can land in the account. */
+  transfers_active: boolean;
+  requirements_due: string[];
+}
+
+/** Webhook event, reduced to the fields TransPo acts on. */
+export type GatewayEvent =
+  | { id: string; type: 'intent.updated'; intent: IntentResult }
+  | { id: string; type: 'account.updated'; account: PayoutAccountStatus }
+  | { id: string; type: 'refund.updated'; refund_id: string; status: 'succeeded' | 'failed' | 'pending' }
+  | { id: string; type: 'dispute.created'; payment_intent_id: string | null; charge_id: string }
+  | { id: string; type: 'ignored'; raw_type: string };
+
+export class GatewayError extends Error {
+  constructor(message: string, readonly code: string, readonly status = 402) { super(message); }
+}
+
+export interface PaymentGateway {
+  readonly name: 'stripe' | 'fake';
+  /** Public key the apps use to open the card form (null for the fake). */
+  readonly publishableKey: string | null;
+
+  createCustomer(input: { user_id: string; email?: string | null; phone?: string | null; name?: string | null }): Promise<string>;
+  /**
+   * Everything the app's card form needs to save a card for later off-session charges
+   * (Stripe: a SetupIntent plus a CustomerSession for PaymentSheet).
+   */
+  startCardSetup(customerId: string): Promise<{ setup_intent_client_secret: string; customer_session_client_secret: string | null }>;
+  listCards(customerId: string): Promise<CardSummary[]>;
+  removeCard(customerId: string, paymentMethodId: string): Promise<void>;
+
+  /** Places a hold (manual capture) on a saved card. */
+  authorize(input: {
+    customer_id: string; payment_method_id: string; amount_cents: number; description: string;
+    metadata: Record<string, string>; idempotency_key: string;
+    /** false when the rider is in the app and can complete 3-D Secure. */
+    off_session: boolean;
+    /** Capture immediately (tips) instead of holding. */
+    capture?: boolean;
+  }): Promise<IntentResult>;
+  getIntent(id: string): Promise<IntentResult>;
+  /** Captures up to the authorised amount; the rest of the hold is released. */
+  capture(id: string, amount_cents: number, idempotency_key: string): Promise<IntentResult>;
+  cancel(id: string, idempotency_key: string): Promise<IntentResult>;
+  refund(input: { payment_intent_id: string; amount_cents: number; reason: string; metadata: Record<string, string>; idempotency_key: string }): Promise<{ id: string; status: 'succeeded' | 'pending' | 'failed' }>;
+
+  createPayoutAccount(input: { driver_id: string; email?: string | null; phone?: string | null }): Promise<PayoutAccountStatus>;
+  getPayoutAccount(id: string): Promise<PayoutAccountStatus>;
+  /** One-time link to Stripe-hosted onboarding (bank account, identity, tax info). */
+  onboardingLink(accountId: string, urls: { refresh_url: string; return_url: string }): Promise<string>;
+  /** One-time link to the driver's Express Dashboard (payout history, bank details). */
+  dashboardLink(accountId: string): Promise<string>;
+  transfer(input: { account_id: string; amount_cents: number; source_charge_id: string | null; transfer_group: string; metadata: Record<string, string>; idempotency_key: string }): Promise<{ id: string }>;
+  reverseTransfer(input: { transfer_id: string; amount_cents: number; idempotency_key: string }): Promise<void>;
+
+  /** Verifies a webhook's signature and decodes it. Throws GatewayError('bad_signature') if forged. */
+  parseWebhook(rawBody: Buffer, signature: string | undefined): GatewayEvent;
+}

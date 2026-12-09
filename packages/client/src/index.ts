@@ -12,7 +12,7 @@ export type { OnboardingSchema, Field, FieldError, SubmissionValue } from '@tran
 export * from './i18n';
 export * from './format';
 export * from './live';
-import { connectLive, type LiveConnection, type LiveHandlers, type LiveTrip } from './live';
+import { connectLive, type LiveConnection, type LiveHandlers, type LiveTrip, type LocationFix } from './live';
 import { DemoLive } from './demo-live';
 
 export type { LatLng } from '@transpo/geo';
@@ -127,6 +127,64 @@ export interface Trip {
   parcel?: ParcelTierInfo & { size: ParcelSize; proof_required: ProofRequired };
   /** The price as booked (demand pricing can move between quote and booking). */
   estimate?: Quote;
+  /** The hold on the rider's card. requires_action: finish 3-D Secure with client_secret, then confirmTripPayment. */
+  payment?: TripPayment;
+}
+
+export interface TripPayment {
+  status: 'requires_action' | 'authorized' | 'captured' | 'cancelled' | 'failed';
+  amount_cents: number;
+  client_secret?: string;
+  failure_code?: string;
+}
+
+export interface PaymentsConfig { enabled: boolean; provider: 'stripe' | 'fake' | null; publishable_key: string | null }
+
+export interface SavedCard { id: string; brand: string; last4: string; exp_month: number; exp_year: number; is_default: boolean }
+
+/** What the card form needs (Stripe PaymentSheet in setup mode). */
+export interface CardSetup {
+  provider: 'stripe' | 'fake';
+  publishable_key: string | null;
+  customer_id: string;
+  setup_intent_client_secret: string;
+  customer_session_client_secret: string | null;
+}
+
+export interface ReceiptLine { code: string; label: string; amount_cents: number }
+
+export interface Receipt {
+  receipt_number: number;
+  issued_at: string;
+  trip_id: string;
+  service_type: ServiceType;
+  pickup_address: string | null;
+  dropoff_address: string | null;
+  completed_at: string | null;
+  lines: ReceiptLine[];
+  total_cents: number;
+  upfront_total_cents: number;
+  capped_by_meter: boolean;
+  supplier: { name: string | null; gst_hst_number: string | null; qst_number: string | null };
+  platform: { name: string; gst_hst_number: string | null; qst_number: string | null };
+  tip_after_trip_cents: number;
+  refunds: { amount_cents: number; reason: string; status: string; created_at: string }[];
+  net_paid_cents: number;
+}
+
+export interface AdminTripPayments {
+  payments: { kind: 'fare' | 'tip'; status: TripPayment['status'] | 'pending'; authorized_cents: number; captured_cents: number; refunded_cents: number; failure_code: string | null; disputed: boolean }[];
+  transfers: { kind: 'fare' | 'tip'; status: 'held' | 'sent' | 'failed'; amount_cents: number; reversed_cents: number; breakdown: Record<string, number> }[];
+  refunds: { id: string; amount_cents: number; reversal_cents: number; reason: string; status: string; created_at: string }[];
+}
+
+export interface PayoutStatus {
+  account: { details_submitted: boolean; payouts_enabled: boolean; transfers_active: boolean; requirements_due: string[] } | null;
+  /** Earnings are being sent to the driver's bank. */
+  ready: boolean;
+  /** Earnings waiting for payout setup to finish. */
+  held_cents: number;
+  sent_cents: number;
 }
 
 export interface DriverProfile {
@@ -258,6 +316,7 @@ export interface ClientOptions {
 export const DEMO_CODE = '123456';
 
 export function createClient(opts: ClientOptions = {}) {
+  const demoCards: SavedCard[] = [];
   const base = opts.baseUrl?.replace(/\/$/, '');
   const f = opts.fetchImpl ?? fetch;
   const demo = !base;
@@ -411,10 +470,11 @@ export function createClient(opts: ClientOptions = {}) {
     /**
      * Driver: arrived -> in_progress / picked_up -> completed. Parcels need proof to complete:
      * the recipient's PIN, or the storage key of a doorstep photo from uploadProofPhoto().
+     * Taxis may send the meter reading at drop-off; the rider pays it when it is below the upfront price.
      */
-    async updateTripStatus(id: string, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', proof?: string | { pin?: string; photo_key?: string }): Promise<LiveTrip> {
+    async updateTripStatus(id: string, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', proof?: string | { pin?: string; photo_key?: string }, meter?: { distance_m: number; wait_seconds: number }): Promise<LiveTrip> {
       const p = typeof proof === 'string' ? { pin: proof } : proof ?? {};
-      if (!demo) return call(`/v1/trips/${id}/status`, { method: 'POST', body: JSON.stringify({ status, ...p }) });
+      if (!demo) return call(`/v1/trips/${id}/status`, { method: 'POST', body: JSON.stringify({ status, ...p, meter }) });
       try { return demoLive!.advance(id, status, p); } catch (e) { throw new ApiError(422, (e as Error).message); }
     },
     /** Courier: upload the doorstep photo for a parcel being carried; pass the key to updateTripStatus. */
@@ -452,6 +512,23 @@ export function createClient(opts: ClientOptions = {}) {
     /** Driver: position update over HTTP, for background location when the socket is closed. */
     sendLocation(at: LatLng): Promise<{ ok: true }> {
       return demo ? Promise.resolve({ ok: true }) : call('/v1/drivers/me/location', { method: 'POST', body: JSON.stringify(at) });
+    },
+    /** Driver: a batch of fixes from the background location task (oldest first). */
+    sendLocations(fixes: LocationFix[]): Promise<{ ok: true }> {
+      if (demo || !fixes.length) return Promise.resolve({ ok: true });
+      return call('/v1/drivers/me/location', { method: 'POST', body: JSON.stringify({ locations: fixes.slice(-100) }) });
+    },
+    /** Driver's path so far on a trip (rider or that trip's driver). */
+    tripPath(id: string): Promise<{ trip_id: string; points: (LatLng & { at: number })[] }> {
+      return demo ? Promise.resolve({ trip_id: id, points: [] }) : call(`/v1/trips/${id}/path`);
+    },
+    /** Register this device's Expo push token for the signed-in account. */
+    registerPushToken(token: string, platform?: 'ios' | 'android' | 'web'): Promise<{ ok: true }> {
+      return demo ? Promise.resolve({ ok: true }) : call('/v1/push-tokens', { method: 'POST', body: JSON.stringify({ token, platform }) });
+    },
+    /** Stop notifications to this device (notifications turned off in the app). */
+    async unregisterPushToken(token: string): Promise<void> {
+      if (!demo) await call(`/v1/push-tokens/${encodeURIComponent(token)}`, { method: 'DELETE', body: '{}' });
     },
     /** Open the live feed (offers, trip status, driver position). Demo mode simulates it. */
     live(role: 'driver' | 'rider', h: LiveHandlers): LiveConnection {
@@ -502,6 +579,70 @@ export function createClient(opts: ClientOptions = {}) {
     myDocuments(): Promise<DriverDocument[]> {
       return demo ? Promise.resolve([]) : call('/v1/drivers/me/documents');
     },
+    payments: {
+      config(): Promise<PaymentsConfig> {
+        return demo ? Promise.resolve({ enabled: true, provider: 'fake', publishable_key: null }) : call('/v1/payments/config');
+      },
+      /** Rider: secrets for the card form. */
+      setup(): Promise<CardSetup> {
+        if (demo) return Promise.resolve({ provider: 'fake', publishable_key: null, customer_id: 'cus_demo', setup_intent_client_secret: 'seti_demo_secret', customer_session_client_secret: null });
+        return call('/v1/payments/setup', { method: 'POST', body: '{}' });
+      },
+      cards(): Promise<SavedCard[]> {
+        return demo ? Promise.resolve(demoCards.map((c) => ({ ...c }))) : call('/v1/payments/methods');
+      },
+      setDefault(id: string): Promise<SavedCard[]> {
+        if (demo) { demoCards.forEach((c) => { c.is_default = c.id === id; }); return Promise.resolve(demoCards.map((c) => ({ ...c }))); }
+        return call(`/v1/payments/methods/${encodeURIComponent(id)}/default`, { method: 'POST', body: '{}' });
+      },
+      remove(id: string): Promise<SavedCard[]> {
+        if (demo) {
+          demoCards.splice(0, demoCards.length, ...demoCards.filter((c) => c.id !== id));
+          if (demoCards.length && !demoCards.some((c) => c.is_default)) demoCards.at(-1)!.is_default = true;
+          return Promise.resolve(demoCards.map((c) => ({ ...c })));
+        }
+        return call(`/v1/payments/methods/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      },
+      /** Development (fake provider or demo mode): adds a test card without the native card form. */
+      addTestCard(payment_method = 'pm_card_visa'): Promise<SavedCard[]> {
+        if (demo) {
+          demoCards.forEach((c) => { c.is_default = false; });
+          demoCards.push({ id: `pm_demo_${Date.now()}`, brand: 'visa', last4: '4242', exp_month: 12, exp_year: 2030, is_default: true });
+          return Promise.resolve(demoCards.map((c) => ({ ...c })));
+        }
+        return call('/v1/payments/methods/test-card', { method: 'POST', body: JSON.stringify({ payment_method }) });
+      },
+      /** Rider: after finishing 3-D Secure, checks the hold and starts the driver search. */
+      confirmTrip(tripId: string): Promise<TripPayment> {
+        return demo ? Promise.resolve({ status: 'authorized', amount_cents: 0 }) : call(`/v1/trips/${tripId}/payment/confirm`, { method: 'POST', body: '{}' });
+      },
+      tip(tripId: string, amount_cents: number): Promise<TripPayment> {
+        return demo ? Promise.resolve({ status: 'captured', amount_cents }) : call(`/v1/trips/${tripId}/tip`, { method: 'POST', body: JSON.stringify({ amount_cents }) });
+      },
+      receipt(tripId: string): Promise<Receipt> {
+        return call(`/v1/trips/${tripId}/receipt`);
+      },
+      /** Driver: payout account and earnings status. */
+      payouts(): Promise<PayoutStatus> {
+        if (demo) return Promise.resolve({ account: null, ready: false, held_cents: 0, sent_cents: 0 });
+        return call('/v1/drivers/me/payouts');
+      },
+      /** Driver: one-time Stripe link to add a bank account and verify identity. */
+      payoutOnboarding(): Promise<{ url: string }> {
+        return call('/v1/drivers/me/payouts/onboarding', { method: 'POST', body: '{}' });
+      },
+      /** Driver: re-reads the payout account after coming back from Stripe. */
+      refreshPayouts(): Promise<PayoutStatus> {
+        return demo ? Promise.resolve({ account: null, ready: false, held_cents: 0, sent_cents: 0 }) : call('/v1/drivers/me/payouts/refresh', { method: 'POST', body: '{}' });
+      },
+      /** Driver: one-time link to their Stripe Express dashboard (payout history, bank details). */
+      payoutDashboard(): Promise<{ url: string }> {
+        return call('/v1/drivers/me/payouts/dashboard', { method: 'POST', body: '{}' });
+      },
+      setTaxNumbers(p: { gst_hst_number?: string | null; qst_number?: string | null }): Promise<{ gst_hst_number: string | null; qst_number: string | null }> {
+        return demo ? Promise.resolve({ gst_hst_number: p.gst_hst_number ?? null, qst_number: p.qst_number ?? null }) : call('/v1/drivers/me/tax-numbers', { method: 'PUT', body: JSON.stringify(p) });
+      },
+    },
     admin: {
       tariffs: (): Promise<TariffRow[]> => call('/v1/admin/tariffs'),
       pendingPermits: (): Promise<PendingPermit[]> => call('/v1/admin/permits?status=pending'),
@@ -510,6 +651,13 @@ export function createClient(opts: ClientOptions = {}) {
       /** Short-lived link to view a permit's document. */
       permitDocument: (id: string) =>
         call<{ url: string; expires_at: string; content_type: string | null }>(`/v1/admin/permits/${id}/document`),
+      /** Payments, driver transfers and refunds of one trip. */
+      tripPayments: (tripId: string) => call<AdminTripPayments>(`/v1/admin/trips/${tripId}/payments`),
+      /** Refund to the rider's card. Omit amount for everything left; reverse_driver takes the same share back from the driver. */
+      refund: (tripId: string, p: { kind?: 'fare' | 'tip'; amount_cents?: number; reason: string; reverse_driver?: boolean }) =>
+        call<{ id: string; amount_cents: number; reversal_cents: number; status: string }>(`/v1/admin/trips/${tripId}/refunds`, { method: 'POST', body: JSON.stringify(p) }),
+      receipt: (tripId: string) => call<Receipt>(`/v1/trips/${tripId}/receipt`),
+      retryPayouts: () => call<{ retried: number }>('/v1/admin/payouts/retry', { method: 'POST', body: '{}' }),
       /** Resolves a document URL from permitDocument for use in <img>/<a>. */
       absoluteUrl: (url: string) => (url.startsWith('/') ? `${base}${url}` : url),
     },

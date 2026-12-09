@@ -1,0 +1,125 @@
+# Payments
+
+Riders pay by card through Stripe. Drivers are paid through Stripe Connect. TransPo never sees or
+stores a card number: the apps send cards straight to Stripe, and the database keeps only Stripe
+ids, statuses and amounts in cents.
+
+![Rider app: saved cards](screenshots/rider-payment-cards.png)
+![Admin portal: payment, driver payout, refund and receipt for one trip](screenshots/admin-payments.png)
+
+## How money moves
+
+| When | What happens |
+| --- | --- |
+| Rider saves a card | The rider app opens Stripe's card sheet (PaymentSheet in setup mode). The card is saved to the rider's Stripe customer for later charges. |
+| Booking | The API puts a **hold** on the rider's default card for the upfront total (fare, fees, tax and the tip chosen at booking). No driver gets an offer until the hold succeeds. If the bank asks for 3-D Secure, the app runs it and calls `POST /v1/trips/:id/payment/confirm`. A declined card cancels the booking (402 `payment_declined`). |
+| Drop-off | The API **captures** the final price, and the rest of the hold is released. **Taxi:** the upfront price is a ceiling. If the driver's meter reading for the trip comes in lower, the rider pays the meter. If it comes in higher, the rider still pays the upfront price. **Parcels:** the upfront price is final. |
+| Right after capture | An immutable **receipt** is stored (sequential number, itemised lines, taxes, the tax numbers of whoever files the tax). Then the driver's share is **transferred** to their Stripe account. |
+| Cancellation / nobody took it | The hold is released in full. Cancellation fees are not charged yet. |
+| Tip after the trip | `POST /v1/trips/:id/tip` charges the card right away. All of the tip goes to the driver (voluntary tips are not taxable). |
+| Refund (staff) | Admin portal → Paiements, or `POST /v1/admin/trips/:id/refunds`. Full or partial. By default the same share is taken back from the driver's transfer. Untick it and the platform absorbs the refund. Refunds appear next to the receipt and never change it. |
+
+Stripe calls carry idempotency keys, so a retry never charges or pays twice. Funds flow is
+Stripe's **separate charges and transfers**. The rider is charged on the TransPo account, and each
+transfer is tied to its charge (`source_transaction`), so a driver is never paid before the rider's
+money is available.
+
+### The driver's share
+
+```
+driver share = fare + surcharges − platform commission      (PLATFORM_FEE_RATE × pre-tax fare)
+             + sales tax on the fare                         (only when PAYMENTS_TAX_REMITTER=driver)
+             + tip
+```
+
+Regulatory fees (Quebec $0.90 redevance, Ottawa PTC fee) and the GST/QST on them stay with the
+platform, which remits them.
+
+`PAYMENTS_TAX_REMITTER=driver` (the default) means the driver is the supplier and files the GST/HST
+(and QST) collected on their fares, as CRA requires of taxi and ride-share drivers from their
+first dollar. The receipt then shows the driver's tax numbers, which they enter in the driver app
+(Compte → Versements). `platform` means TransPo files the tax (for example under an agency
+arrangement). Drivers then receive no tax, and receipts show TransPo's numbers.
+**Have your accountant confirm which applies in Ontario and in Quebec before launch.**
+
+### Drivers who haven't finished payout setup
+
+Their earnings are kept as **held** transfers. They are sent automatically as soon as Stripe tells
+us the account can receive transfers (the `account.updated` webhook), or when the driver taps
+"Actualiser" after onboarding.
+
+## What you need to set up (Mr. Kozah)
+
+1. **A Stripe account for the business**: country Canada, currency CAD, at https://dashboard.stripe.com/register.
+   Everything works in **test mode** first. You don't need to activate the account for real payments until launch.
+2. **API keys** (Developers → API keys, in test mode): put `sk_test_…` in `STRIPE_SECRET_KEY` on the
+   API server and `pk_test_…` in `STRIPE_PUBLISHABLE_KEY`. The API refuses a live key (`sk_live_…`)
+   unless `STRIPE_ALLOW_LIVE=1`, so a test setup can't charge real cards by mistake.
+3. **Turn on Connect** (Connect → Get started). Choose a *marketplace* platform where the platform
+   collects payments and pays out sellers. Complete the **platform profile**. TransPo creates driver
+   accounts with the Express Dashboard, Stripe collecting identity details, and the platform paying
+   Stripe fees and owning losses (refunds and chargebacks are debited from TransPo's balance). Stripe
+   asks you to acknowledge that responsibility in the platform profile.
+   In Connect → Settings → Branding, add the TransPo name, icon and colour that drivers see during onboarding.
+4. **Webhook** (Developers → Webhooks → Add endpoint): `https://<api-host>/v1/payments/webhook`, with these events:
+   `payment_intent.amount_capturable_updated`, `payment_intent.succeeded`, `payment_intent.payment_failed`,
+   `payment_intent.canceled`, `account.updated` (tick "events on connected accounts" too),
+   `refund.updated`, `refund.failed`, `charge.dispute.created`.
+   Put the signing secret (`whsec_…`) in `STRIPE_WEBHOOK_SECRET`.
+   For local testing: `stripe listen --forward-to localhost:3000/v1/payments/webhook` prints a secret to use.
+5. **Your own tax numbers** for receipts: `PLATFORM_LEGAL_NAME`, `PLATFORM_GST_HST_NUMBER`, `PLATFORM_QST_NUMBER`.
+6. **Commission**: `PLATFORM_FEE_RATE` (for example `0.20` for 20% of the pre-tax fare). The default is 0.
+7. **For Apple Pay / Google Pay later (optional)**: an Apple merchant id (`merchant.ca.transpo` is
+   set in `apps/rider-app/app.json`) and Google Pay enabled in the Stripe Dashboard. Both need a
+   development or store build. Expo Go can save and charge cards, but not wallets.
+
+### Test cards
+
+In test mode, use `4242 4242 4242 4242` (approves), `4000 0000 0000 0002` (declines) and
+`4000 0027 6000 3184` (asks for 3-D Secure), with any future expiry date and any CVC. In the
+Stripe-hosted driver onboarding, test mode also offers test bank accounts and identity values.
+
+Without any Stripe account, `PAYMENTS_PROVIDER=fake` runs the whole flow against an in-memory
+stand-in. The rider app then shows "Ajouter une carte de test" instead of Stripe's card sheet.
+
+## Settings (`.env`)
+
+| Variable | Meaning |
+| --- | --- |
+| `PAYMENTS_PROVIDER` | `stripe`, `fake` (local only) or `off`. Default: `stripe` when `STRIPE_SECRET_KEY` is set, else `off`. With `off`, bookings need no card (as before). Production must use `stripe`. |
+| `STRIPE_SECRET_KEY` / `STRIPE_PUBLISHABLE_KEY` / `STRIPE_WEBHOOK_SECRET` | From the Stripe Dashboard. |
+| `STRIPE_ALLOW_LIVE` | `1` to accept `sk_live_` keys. |
+| `PAYMENTS_TAX_REMITTER` | `driver` (default) or `platform`, see above. |
+| `PLATFORM_FEE_RATE` | Commission as a fraction of the pre-tax fare. |
+| `PLATFORM_LEGAL_NAME`, `PLATFORM_GST_HST_NUMBER`, `PLATFORM_QST_NUMBER` | Printed on receipts. |
+| `DRIVER_PAYOUT_RETURN_URL`, `DRIVER_PAYOUT_REFRESH_URL` | Where Stripe sends drivers after onboarding. Default `transpodriver://payouts`. Use an `https://` page if Stripe refuses the app scheme. |
+
+## API
+
+| Route | Who | |
+| --- | --- | --- |
+| `GET /v1/payments/config` | anyone | Whether payments are on, and the publishable key |
+| `POST /v1/payments/setup` | rider | Secrets for the card sheet |
+| `GET /v1/payments/methods` · `POST …/:id/default` · `DELETE …/:id` | rider | Saved cards |
+| `POST /v1/trips` | rider | Now also holds the fare (`payment` in the response, 402 `no_payment_method` / `payment_declined`) |
+| `POST /v1/trips/:id/payment/confirm` | rider | After 3-D Secure |
+| `POST /v1/trips/:id/status` | driver | `completed` captures. Optional `meter: { distance_m, wait_seconds }` for taxis |
+| `POST /v1/trips/:id/tip` | rider | Tip after the trip |
+| `GET /v1/trips/:id/receipt` | rider, the trip's driver, staff | Receipt + tips + refunds |
+| `GET /v1/drivers/me/payouts` · `POST …/onboarding` · `POST …/refresh` · `POST …/dashboard` | driver | Stripe payout setup and status |
+| `PUT /v1/drivers/me/tax-numbers` | driver | GST/HST and QST numbers for receipts |
+| `GET /v1/admin/trips/:id/payments` · `POST /v1/admin/trips/:id/refunds` · `POST /v1/admin/payouts/retry` | staff | |
+| `POST /v1/payments/webhook` | Stripe | Signature-checked |
+
+## Not built yet
+
+- **Meter reading from the driver app.** The API accepts `meter` at drop-off, but the driver app's
+  meter screen isn't linked to live trips yet, so riders pay the upfront price for now. A driver can
+  only lower their own fare this way, never raise it, so it is safe to trust the device until the
+  server-side signed meter sync replaces it.
+- **Scheduled rides more than 7 days ahead.** A card hold lasts about 7 days. Those trips will need a
+  new hold closer to pickup when the scheduler is built.
+- **Cancellation and no-show fees.** Holds are released in full.
+- **A card form in the web build of the rider app.** Cards are added in the iOS and Android apps (Stripe's native sheet).
+- **Emailed receipts.** Receipts are in the app and the API. Sending them by email (SendGrid) is a small follow-up.
+- **Revenu Québec receipt transmission** (`receipts.transmitted_at`) for Quebec taxi trips.

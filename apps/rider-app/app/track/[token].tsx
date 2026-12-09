@@ -63,7 +63,7 @@ export default function TrackScreen() {
             {view.proof_method ? <Text style={{ color: colors.parcel, fontWeight: '700' }}>✓ {s.deliveredBy} {view.proof_method === 'photo' ? s.podPhoto : s.podPin}</Text> : null}
           </Card>
           {view.needs_pin ? <Banner text={s.trackPinReminder} /> : null}
-          <MapPreview dropoff={view.dropoff} courier={view.courier_location} />
+          <MapPreview dropoff={view.dropoff} driver={view.courier_location} />
           <Card>
             <Row label={s.requested} value={time(view.timeline.requested_at)} />
             <Row label={s.tripStatus.picked_up} value={time(view.timeline.picked_up_at)} />
