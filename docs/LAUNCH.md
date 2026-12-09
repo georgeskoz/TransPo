@@ -61,7 +61,7 @@ ops email (for example `ops@<domain>`), not a personal one.
 | 9 | **Apple Developer Program** ⏳ | iOS builds, TestFlight, App Store, push (APNs key) | EAS credentials | Days to weeks for an organisation (needs a D-U-N-S number) |
 | 10 | **Google Play Console** ⏳ | Android builds, internal testing, Play Store | EAS submit | Days (identity checks) |
 | 11 | **Firebase** | Android push (FCM v1 service-account key) | Uploaded to EAS | Minutes |
-| 12 | **Uptime monitor** (UptimeRobot, Better Stack…) | Alert when the API is down | Watches `https://api.<domain>/health/ready` | Minutes |
+| 12 | **Uptime monitor** (UptimeRobot, Better Stack…) | Alert when the API is down | Watches `/health/ready` and `/health/ops` (section 6) | Minutes |
 
 ### Details per account
 
@@ -298,10 +298,28 @@ for more iPhone testers use TestFlight (`eas build --profile production` then `e
 - **Approving drivers:** a new driver is *en attente* and cannot go online. Review every document in
   **Permis à vérifier**, then approve the driver in **Chauffeurs**. Taxi mode unlocks by itself
   when all taxi documents are approved. **Suspendre** takes a driver offline at once.
-- **Monitoring:** point the uptime monitor at `https://api.<domain>/health/ready` (checks the
-  database too). Logs: `$C logs -f api`.
-- **Backups:** managed PostgreSQL keeps daily backups with point-in-time restore; check the retention
-  in the database settings and do one test restore before launch.
+- **Monitoring:** two monitors in the uptime service.
+  1. `https://api.<domain>/health/ready`: the API and its database answer. Down = page someone.
+  2. `https://api.<domain>/health/ops` with header `x-ops-token: <OPS_TOKEN>` (or `?token=` if
+     the service can't send headers): answers **503** when something is broken behind a healthy
+     API: ride requests unmatched for 15 minutes (dispatch stopped), migrations not applied,
+     Quebec sales transactions waiting more than 24 hours (Revenu Québec allows 48), a background
+     job that stopped, 50+ server errors in 15 minutes, a slow database. Lesser problems (failed
+     payments, driver transfers refused, rides open for 6 hours) are warnings: they show in the
+     body and on the portal's home page (**État du système**) but keep the answer 200.
+  Logs: `$C logs -f api`.
+- **Backups:** managed PostgreSQL keeps daily backups with point-in-time restore; check the
+  retention in the database settings. On top of that, a nightly cron job on the server keeps a
+  second copy outside the database provider and proves it restores:
+  ```
+  15 3 * * * cd /opt/transpo && docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.production --profile tools run --rm backup >> /var/log/transpo-backup.log 2>&1
+  ```
+  It dumps the database to `/var/backups/transpo` (14 days kept), restores the dump into a
+  throwaway PostGIS container, compares every table's row count and the migrations with the live
+  database, and exits non-zero if they differ (`scripts/backup-check.sh`). Set `OPS_WEBHOOK_URL`
+  to get the result posted (Slack webhook, or the uptime service's "heartbeat" URL so a missed
+  night alerts too). Copy `/var/backups/transpo` off the server (e.g. the S3 bucket) if the
+  server's disk is the only other place it lives. Do one restore by hand before launch.
 - **Costs to watch:** Google Maps usage (quotas), Twilio SMS, Stripe fees. Set budget alerts in each.
 - **Secrets:** only in `deploy/.env.production` on the server (never committed). Rotate
   `AUTH_SECRET` only if it leaks: everyone has to sign in again.

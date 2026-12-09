@@ -14,6 +14,7 @@ import { kvFromEnv } from './live/kv';
 import { LIVE_PREFIX } from './live/hub';
 import { authOptionsFromEnv, registerAuth, requireDriver, requireRole, type AuthOptions } from './auth';
 import { registerDocuments } from './documents';
+import { opsOptionsFromEnv, registerOps, type OpsOptions } from './ops';
 import { registerSupport } from './support';
 import { purgeExpiredAccounts, registerAccountDeletion, retryPendingExternal } from './account-deletion';
 import { storeFromEnv, type ObjectStore } from './storage';
@@ -76,6 +77,8 @@ export interface BuildOptions {
   platformFeeRate?: number;
   /** Revenu Québec mandatory billing. Default: from the environment (QC_BILLING_PROVIDER...). */
   quebec?: QcBillingConfig;
+  /** Operations checks (/health/ops). Default: from the environment (OPS_TOKEN). */
+  ops?: OpsOptions;
   texts?: TextSender;
   /** Override demand measurement (tests). */
   demand?: (pickup: LatLng) => Promise<DemandSnapshot>;
@@ -142,6 +145,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   });
 
   const auth = registerAuth(app, opts.db, opts.auth ?? authOptionsFromEnv(process.env, (m) => app.log.info(m)));
+  const ops = registerOps(app, opts.db, opts.ops ?? opsOptionsFromEnv(process.env));
 
   // ---------------------------------------------------------------- quotes
   type QuoteInput = z.infer<typeof QuoteBody>;
@@ -238,7 +242,13 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     receiptExtras: (id) => qcBilling.receiptExtras(id),
   }, tripPricing) : null;
   // MEV-WEB unreachable: transactions wait and are retried (Revenu Québec allows 48 hours).
-  const qcTimer = setInterval(() => { once('qc-billing-retry', 5 * 60_000, () => qcBilling.retryPending()).catch((e) => app.log.error(e, 'qc billing retry')); }, 5 * 60_000);
+  ops.beats.expect('quebec_billing_retry', 5 * 60_000);
+  // A run skipped because another API instance holds the job counts as done: that instance ran it.
+  const qcTimer = setInterval(() => {
+    once('qc-billing-retry', 5 * 60_000, () => qcBilling.retryPending())
+      .then(() => ops.beats.ok('quebec_billing_retry'))
+      .catch((e) => { ops.beats.failed('quebec_billing_retry', e); app.log.error(e, 'qc billing retry'); });
+  }, 5 * 60_000);
   qcTimer.unref();
   app.addHook('onClose', async () => clearInterval(qcTimer));
 
@@ -336,10 +346,12 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   registerAccountDeletion(app, deletionDeps);
   // Daily: retry failed Stripe/file clean-up of deleted accounts, and purge records past their retention date.
   if (process.env.NODE_ENV !== 'test' && process.env.ACCOUNT_PURGE !== 'off') {
+    ops.beats.expect('account_purge', 24 * 3_600_000);
     const purge = () => once('account-purge', 24 * 3_600_000, () => retryPendingExternal(deletionDeps)
       .then(() => purgeExpiredAccounts(opts.db))
       .then((r) => { if (r.purged) app.log.info(r, 'purged expired deleted accounts'); }))
-      .catch((e) => app.log.error(e, 'account purge'));
+      .then(() => ops.beats.ok('account_purge'))
+      .catch((e) => { ops.beats.failed('account_purge', e); app.log.error(e, 'account purge'); });
     const first = setTimeout(purge, 60_000); first.unref();
     const daily = setInterval(purge, 24 * 3_600_000); daily.unref();
     app.addHook('onClose', async () => { clearTimeout(first); clearInterval(daily); });
