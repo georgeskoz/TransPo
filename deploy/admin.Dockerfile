@@ -20,6 +20,9 @@ COPY apps/admin-portal apps/admin-portal
 ARG NEXT_PUBLIC_API_URL
 RUN test -n "$NEXT_PUBLIC_API_URL" || (echo "Pass --build-arg NEXT_PUBLIC_API_URL=https://api.your-domain" && exit 1)
 ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL
+# Shown on the public /delete-account page for requests by email (optional).
+ARG NEXT_PUBLIC_SUPPORT_EMAIL
+ENV NEXT_PUBLIC_SUPPORT_EMAIL=$NEXT_PUBLIC_SUPPORT_EMAIL
 RUN pnpm --filter @transpo/admin-portal build
 
 FROM node:22-slim

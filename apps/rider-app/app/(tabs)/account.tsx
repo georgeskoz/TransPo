@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Banner, Button, Card, Field, Label, Row, Screen, Segmented, Title } from '@transpo/ui';
+import { Banner, Button, Card, DeleteAccount, Field, Label, Row, Screen, Segmented, Title } from '@transpo/ui';
 import { useApp } from '@/src/app-context';
 import { PaymentCards } from '@/src/payment-cards';
 
@@ -37,6 +37,7 @@ export default function AccountScreen() {
         />
       </Card>
       <Button title={s.signOut} variant="danger" onPress={() => signOut()} />
+      <DeleteAccount api={api} s={s} locale={locale} />
     </Screen>
   );
 }

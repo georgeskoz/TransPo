@@ -53,6 +53,15 @@ export class StripeGateway implements PaymentGateway {
     await this.stripe.paymentMethods.detach(paymentMethodId);
   }
 
+  async deleteCustomer(customerId: string) {
+    try {
+      await this.stripe.customers.del(customerId);
+    } catch (e) {
+      if ((e as { code?: string }).code === 'resource_missing') return; // already gone
+      throw e;
+    }
+  }
+
   async authorize(input: Parameters<PaymentGateway['authorize']>[0]): Promise<IntentResult> {
     try {
       const pi = await this.stripe.paymentIntents.create(

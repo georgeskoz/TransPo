@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Banner, Button, Card, Field, Label, Row, Screen, Segmented, Title } from '@transpo/ui';
+import { Banner, Button, Card, DeleteAccount, Field, Label, Row, Screen, Segmented, Title } from '@transpo/ui';
+import { stopTracking } from '@/src/background-location';
 import { useDriver } from '@/src/driver-context';
 import { Payouts } from '@/src/payouts';
 import { VehicleCard } from '@/src/vehicle';
@@ -40,6 +41,7 @@ export default function AccountScreen() {
         />
       </Card>
       <Button title={s.signOut} variant="danger" onPress={() => signOut()} />
+      <DeleteAccount api={api} s={s} locale={locale} driver onDeleted={() => stopTracking()} />
     </Screen>
   );
 }

@@ -231,11 +231,59 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
       const { payload } = await jwtVerify(token, key, { issuer: ISSUER, audience: AUDIENCE, algorithms: ['HS256'], currentDate: now() });
       const role = Role.safeParse(payload.role);
       if (!payload.sub || !role.success || typeof payload.sid !== 'string') return;
+      // A signed-out or deleted account's session is gone at once, not when its 15-minute token runs out.
+      const live = await db.query(`SELECT 1 FROM auth_sessions WHERE id = $1 AND revoked_at IS NULL`, [payload.sid]);
+      if (!live.rowCount) return;
       req.auth = { userId: payload.sub, role: role.data, sessionId: payload.sid, staffRole: payload.staff as AuthContext['staffRole'] };
     } catch {
       // Invalid or expired: treated as signed out; the client refreshes on 401.
     }
   });
+
+  /**
+   * Creates a challenge and sends its code. Shared by sign-in and by confirmations that need a fresh
+   * code (account deletion). Rate-limited per destination.
+   */
+  async function startChallenge(channel: 'sms' | 'email', destination: string, role: AppRole, locale: 'fr-CA' | 'en-CA', ip: string | null):
+    Promise<{ ok: true; id: string; code: string } | { ok: false; status: number; body: Record<string, string> }> {
+    const recent = await db.query(
+      `SELECT count(*)::int AS n FROM otp_challenges WHERE destination = $1 AND created_at > $2`,
+      [destination, new Date(now().getTime() - CODE_WINDOW_MIN * 60_000)]);
+    if (recent.rows[0].n >= MAX_CODES_PER_WINDOW) {
+      return { ok: false, status: 429, body: { error: 'too_many_codes', detail: `Try again in ${CODE_WINDOW_MIN} minutes.` } };
+    }
+    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    const { rows } = await db.query(
+      `INSERT INTO otp_challenges (channel, destination, app_role, code_hash, expires_at, ip, created_at)
+       VALUES ($1, $2, $3, 'pending', $4, $5, $6) RETURNING id`,
+      [channel, destination, role, new Date(now().getTime() + CODE_TTL_S * 1000), ip, now()]);
+    const id = rows[0].id as string;
+    await db.query(`UPDATE otp_challenges SET code_hash = $2 WHERE id = $1`, [id, codeHash(id, code)]);
+    try {
+      await opts.sender.send({ channel, destination, code, locale });
+    } catch (e) {
+      app.log.error(e, 'otp delivery failed');
+      return { ok: false, status: 502, body: { error: 'code_not_sent' } };
+    }
+    return { ok: true, id, code };
+  }
+
+  /** Counts an attempt and, if the code is right, consumes the challenge. */
+  async function consumeChallenge(challengeId: string, code: string):
+    Promise<{ ok: true; channel: 'sms' | 'email'; destination: string; app_role: AppRole } | { ok: false; error: 'code_expired' | 'wrong_code' }> {
+    // Count the attempt first, atomically, so parallel guesses can't exceed the limit.
+    const { rows } = await db.query(
+      `UPDATE otp_challenges SET attempts = attempts + 1
+        WHERE id = $1 AND consumed_at IS NULL AND expires_at > $2 AND attempts < $3
+        RETURNING id, channel, destination, app_role, code_hash`,
+      [challengeId, now(), MAX_ATTEMPTS]);
+    const ch = rows[0];
+    if (!ch) return { ok: false, error: 'code_expired' };
+    if (!safeEqualHex(ch.code_hash, codeHash(ch.id, code))) return { ok: false, error: 'wrong_code' };
+    const consumed = await db.query(`UPDATE otp_challenges SET consumed_at = $2 WHERE id = $1 AND consumed_at IS NULL`, [ch.id, now()]);
+    if (!consumed.rowCount) return { ok: false, error: 'code_expired' };
+    return { ok: true, channel: ch.channel, destination: ch.destination, app_role: ch.app_role };
+  }
 
   // ------------------------------------------------------------------ start: send a code
   app.post('/v1/auth/otp/start', async (req, reply) => {
@@ -243,46 +291,17 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
     const channel = body.phone ? 'sms' : 'email';
     const destination = body.phone ? normalizePhone(body.phone) : normalizeEmail(body.email!);
     if (!destination) return reply.status(400).send({ error: body.phone ? 'invalid_phone' : 'invalid_email' });
-
-    const recent = await db.query(
-      `SELECT count(*)::int AS n FROM otp_challenges WHERE destination = $1 AND created_at > $2`,
-      [destination, new Date(now().getTime() - CODE_WINDOW_MIN * 60_000)]);
-    if (recent.rows[0].n >= MAX_CODES_PER_WINDOW) {
-      return reply.status(429).send({ error: 'too_many_codes', detail: `Try again in ${CODE_WINDOW_MIN} minutes.` });
-    }
-
-    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-    const { rows } = await db.query(
-      `INSERT INTO otp_challenges (channel, destination, app_role, code_hash, expires_at, ip, created_at)
-       VALUES ($1, $2, $3, 'pending', $4, $5, $6) RETURNING id`,
-      [channel, destination, body.role, new Date(now().getTime() + CODE_TTL_S * 1000), req.ip, now()]);
-    const id = rows[0].id as string;
-    await db.query(`UPDATE otp_challenges SET code_hash = $2 WHERE id = $1`, [id, codeHash(id, code)]);
-
     // Same answer whether or not an account exists, so the endpoint can't be used to look people up.
-    try {
-      await opts.sender.send({ channel, destination, code, locale: body.locale });
-    } catch (e) {
-      req.log.error(e, 'otp delivery failed');
-      return reply.status(502).send({ error: 'code_not_sent' });
-    }
-    return reply.status(201).send({ challenge_id: id, channel, expires_in: CODE_TTL_S, ...(opts.exposeCodes ? { dev_code: code } : {}) });
+    const r = await startChallenge(channel, destination, body.role, body.locale, req.ip);
+    if (!r.ok) return reply.status(r.status).send(r.body);
+    return reply.status(201).send({ challenge_id: r.id, channel, expires_in: CODE_TTL_S, ...(opts.exposeCodes ? { dev_code: r.code } : {}) });
   });
 
   // ------------------------------------------------------------------ verify: trade the code for a session
   app.post('/v1/auth/otp/verify', async (req, reply) => {
     const body = VerifyBody.parse(req.body);
-    // Count the attempt first, atomically, so parallel guesses can't exceed the limit.
-    const { rows } = await db.query(
-      `UPDATE otp_challenges SET attempts = attempts + 1
-        WHERE id = $1 AND consumed_at IS NULL AND expires_at > $2 AND attempts < $3
-        RETURNING id, channel, destination, app_role, code_hash`,
-      [body.challenge_id, now(), MAX_ATTEMPTS]);
-    const ch = rows[0];
-    if (!ch) return reply.status(400).send({ error: 'code_expired', detail: 'Request a new code.' });
-    if (!safeEqualHex(ch.code_hash, codeHash(ch.id, body.code))) return reply.status(400).send({ error: 'wrong_code' });
-    const consumed = await db.query(`UPDATE otp_challenges SET consumed_at = $2 WHERE id = $1 AND consumed_at IS NULL`, [ch.id, now()]);
-    if (!consumed.rowCount) return reply.status(400).send({ error: 'code_expired' });
+    const ch = await consumeChallenge(body.challenge_id, body.code);
+    if (!ch.ok) return reply.status(400).send(ch.error === 'code_expired' ? { error: 'code_expired', detail: 'Request a new code.' } : { error: 'wrong_code' });
 
     const role = ch.app_role as AppRole;
     const col = ch.channel === 'sms' ? 'phone_e164' : 'email';
@@ -356,7 +375,11 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
       [a.userId, b.full_name ?? null, b.locale ?? null]);
     return { role: a.role, user: await profile(a.userId) };
   });
+
+  return { startChallenge, consumeChallenge, codeTtlSeconds: CODE_TTL_S, exposeCodes: !!opts.exposeCodes };
 }
+
+export type AuthHelpers = ReturnType<typeof registerAuth>;
 
 // ----------------------------------------------------------------------------- guards
 
