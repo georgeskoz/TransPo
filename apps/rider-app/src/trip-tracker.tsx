@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Linking, Pressable, Text, View } from 'react-native';
 import { Banner, Button, Card, colors } from '@transpo/ui';
+import { km, money } from '@transpo/client';
 import { useApp } from './app-context';
 import { MapPreview } from './map';
 
@@ -9,7 +10,7 @@ const ON_THE_ROAD = ['matched', 'arrived', 'in_progress', 'picked_up'];
 
 /** Live status of one trip: searching, driver on the way (live on the map, with ETA), arrived, aboard, done. */
 export function TripTracker({ id }: { id: string }) {
-  const { s, api, live, liveConnected, trips, cancelTrip, loadTrail, pushState } = useApp();
+  const { s, api, live, liveConnected, trips, cancelTrip, loadTrail, pushState, locale } = useApp();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const trip = live[id];
@@ -32,6 +33,16 @@ export function TripTracker({ id }: { id: string }) {
       </View>
       {status === 'matched' && trip?.eta_sec != null ? (
         <Text style={{ fontSize: 16 }}>{s.etaMinutes} {Math.max(1, Math.round(trip.eta_sec / 60))} {s.minutes}</Text>
+      ) : null}
+      {status === 'in_progress' && trip?.service_type === 'taxi' ? (
+        // The driver's running meter (what will be charged), or the estimate until the first reading arrives.
+        trip.meter ? (
+          <View style={{ backgroundColor: colors.ink, borderRadius: 12, padding: 12, alignItems: 'center' }} accessibilityLabel={`${s.meterRunning} ${money(trip.meter.fare_cents, locale)}`}>
+            <Text style={{ color: '#CBD5E1', fontSize: 13 }}>{s.meterRunning}</Text>
+            <Text style={{ color: colors.taxi, fontSize: 32, fontWeight: '800', fontVariant: ['tabular-nums'] }}>{money(trip.meter.fare_cents, locale)}</Text>
+            <Text style={{ color: '#CBD5E1' }}>{km(trip.meter.distance_m, locale)} · {s.waitingTime} {Math.floor(trip.meter.wait_seconds / 60)} min</Text>
+          </View>
+        ) : <Text style={{ color: colors.muted }}>{s.meterRunning} · {s.estimate} {money(trip.total_cents, locale)}</Text>
       ) : null}
       {trip && onTheRoad ? (
         <MapPreview pickup={trip.pickup} dropoff={trip.dropoff} driver={trip.driver_location} heading={trip.driver_heading} trail={trip.driver_trail} />

@@ -22,6 +22,8 @@ export interface Fix { lat: number; lng: number; heading?: number | null; speed_
 
 /** Rider gets "driver is almost there" once, when the straight-line ETA drops below this. */
 export const NEARBY_SEC = 120;
+/** The rider's running meter is updated at most this often. */
+export const METER_RELAY_MS = 5_000;
 /** Trail sampling while on a trip. */
 const CRUMB_MIN_MS = 10_000;
 const CRUMB_MIN_M = 20;
@@ -122,6 +124,22 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     crumbWrites.add(w);
   }
 
+  /**
+   * The driver app's running meter, passed on to the rider. Only for a taxi ride this driver has
+   * aboard; at most one every METER_RELAY_MS per trip. The fare charged is still the API's own
+   * check at drop-off; this is what the rider watches on the way.
+   */
+  const lastMeter = new Map<string, number>();
+  function relayMeter(driverId: string, m: { trip_id: string; distance_m: number; wait_seconds: number; fare_cents: number }) {
+    const t = hub.activeTrips(driverId).find((x) => x.trip_id === m.trip_id);
+    if (!t || t.service_type !== 'taxi' || !t.picked_up) return;
+    const now = Date.now();
+    if (now - (lastMeter.get(m.trip_id) ?? 0) < METER_RELAY_MS) return;
+    lastMeter.set(m.trip_id, now);
+    if (lastMeter.size > 10_000) lastMeter.clear();
+    hub.toRider(t.customer_id, { type: 'meter', trip_id: m.trip_id, distance_m: Math.round(m.distance_m), wait_seconds: Math.round(m.wait_seconds), fare_cents: m.fare_cents, at: now });
+  }
+
   /** Compares the phone meter with the trail since the meter started, and stores the result on the trip. */
   async function checkTripMeter(tripId: string, device: MeterReading | null): Promise<CheckedMeter> {
     await settleTrail();
@@ -162,6 +180,7 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
       const driverId = who.id;
       if (msg.type === 'location') onLocation(driverId, [{ ...msg, at: Date.now() }]);
       else if (msg.type === 'app_state') hub.setAppState(driverId, msg.state);
+      else if (msg.type === 'meter') relayMeter(driverId, msg);
       else if (msg.type === 'offer_response' && !hub.broker.respond(driverId, msg.trip_id, msg.accept)) {
         socket.send(JSON.stringify({ type: 'offer_withdrawn', trip_id: msg.trip_id, reason: 'timeout' } satisfies ServerMessage));
       }

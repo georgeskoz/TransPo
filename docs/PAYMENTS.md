@@ -35,6 +35,13 @@ With no phone reading the trail is used; with no trail, the phone reading capped
 result is stored on the trip (`trips.meter`: phone reading, trail reading, charged reading and
 `source`), and readings that were cut down are logged for staff.
 
+When a ride crosses a tariff change (day 05:00–22:59, night 23:00–04:59 under the CTQ tariff), the
+meter counts each period separately: the base fare comes from the period at pickup, and each
+kilometre and minute of waiting is charged at the rate in force when it was driven
+(`meterByPeriod` / `blendTariff` in `packages/pricing/src/periods.ts`). The driver app shows the
+night label when it applies, and sends its running reading every 10 s; the server forwards it to the
+rider at most every 5 s, so the rider sees the meter running in the app.
+
 If the extra charge fails (card declined after the trip), the rider owes the difference: it shows
 in the admin portal, the driver's share above the hold waits, and nothing is retried automatically.
 

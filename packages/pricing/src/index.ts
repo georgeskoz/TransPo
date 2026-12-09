@@ -6,3 +6,4 @@ export * from './parcel';
 export * from './settle';
 export * from './quebec';
 export * from './meter';
+export * from './periods';

@@ -7,6 +7,12 @@ const trip = (over: Partial<LiveTrip> = {}): LiveTrip => ({
 });
 
 describe('applyTripMessage', () => {
+  it('keeps the running meter on the trip it belongs to', () => {
+    const list = applyTripMessage([trip()], { type: 'meter', trip_id: trip().id, distance_m: 2100, wait_seconds: 45, fare_cents: 1290, at: 1 });
+    expect(list[0]!.meter).toEqual({ distance_m: 2100, wait_seconds: 45, fare_cents: 1290, at: 1 });
+    expect(applyTripMessage([trip()], { type: 'meter', trip_id: 'other', distance_m: 1, wait_seconds: 0, fare_cents: 1, at: 1 })[0]!.meter).toBeUndefined();
+  });
+
   it('merges hello, status and location messages', () => {
     let list = applyTripMessage([], { type: 'hello', role: 'rider', trips: [trip()] });
     list = applyTripMessage(list, { type: 'trip', trip: trip({ status: 'matched', driver_id: 'd1' }) });
