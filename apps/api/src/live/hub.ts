@@ -1,10 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import type { WebSocket } from 'ws';
 import {
-  MemoryDriverStore, OfferBroker, StraightLineEta, haversineM,
-  type DriverState, type EtaProvider, type Stop,
+  OfferBroker, StraightLineEta, haversineM,
+  type DriverState, type EtaProvider, type OfferChannel, type Stop,
 } from '@transpo/dispatch';
 import type { LiveTrip, ServerMessage } from './protocol';
 import type { Notifier } from '../push';
+import { MemoryKV, type LiveKV } from './kv';
+import { KvDriverStore } from './driver-store';
 
 /** Driver fields that come from the database (everything but position and live trip load). */
 export type DriverProfileState = Pick<DriverState,
@@ -13,213 +16,384 @@ export type DriverProfileState = Pick<DriverState,
 export const SIZE_UNITS = { small: 1, medium: 2, large: 4 } as const;
 export const VEHICLE_CAPACITY: Record<string, number> = { car: 6, suv_van: 10, ebike_scooter: 2, bicycle: 2 };
 
-interface ActiveTrip { trip_id: string; customer_id: string; service_type: 'taxi' | 'parcel'; units: number; pickup: Stop; dropoff: Stop; picked_up: boolean }
+export interface ActiveTrip { trip_id: string; customer_id: string; service_type: 'taxi' | 'parcel'; units: number; pickup: Stop; dropoff: Stop; picked_up: boolean; attached_at: number }
+
+/** Every live key starts with this, so Redis can be shared with other uses. */
+export const LIVE_PREFIX = 'tp:live:';
+const HEARTBEAT_MS = 10_000;
+const INSTANCE_TTL_MS = 30_000;
+const DAY_MS = 24 * 3600_000;
+
+type LiveOffer = { driver_id: string; trip_id: string; eta_sec: number; batched?: boolean; expires_at: number; timeout_sec: number };
+
+/** Messages between API instances (Redis pub/sub; in-process with MemoryKV). */
+type BusMsg =
+  | { op: 'to'; from: string; role: 'driver' | 'rider'; id: string; msg: ServerMessage }
+  | { op: 'respond'; from: string; driver_id: string; trip_id: string; accept: boolean }
+  | { op: 'gone'; from: string; driver_id: string }
+  | { op: 'cancel'; from: string; trip_id: string }
+  | { op: 'disconnect'; from: string; role: 'driver' | 'rider'; id: string; reason: string };
 
 /**
- * In-process live state: sockets, live driver positions (MemoryDriverStore), pending offers,
- * and which trips each driver is carrying. Single API instance for now; the Redis store and
- * a pub/sub fan-out replace the in-memory parts when we run more than one instance.
+ * Live state for dispatch: sockets, driver positions, pending offers, and which trips each driver
+ * is carrying.
+ *
+ * Sockets live in the process that accepted them. Everything else lives in a LiveKV: Redis when
+ * REDIS_URL is set, so any number of API instances share it, or memory for a single instance.
+ * Instances talk over one pub/sub channel: a message for a user whose socket is on another
+ * instance is published there, and a driver's answer to an offer reaches the instance that is
+ * running that trip's dispatch (the OfferBroker that waits for it).
  */
 export class LiveHub {
-  readonly store: MemoryDriverStore;
+  readonly instanceId = randomUUID();
+  readonly kv: LiveKV;
+  /** Key namespace (LIVE_PREFIX; tests use their own so parallel test files never meet). */
+  readonly prefix: string;
+  readonly store: KvDriverStore;
   readonly broker: OfferBroker;
+  /** OfferChannel for dispatch: the broker, plus the shared record of live offers. */
+  readonly channel: OfferChannel;
   readonly eta: EtaProvider;
+  /** Resolves once this instance listens to the other instances. */
+  readonly ready: Promise<void>;
   private drivers = new Map<string, Set<WebSocket>>();
   private riders = new Map<string, Set<WebSocket>>();
-  private profiles = new Map<string, DriverProfileState>();
-  private trips = new Map<string, Map<string, ActiveTrip>>(); // driver -> trip -> info
-  /** Trip snapshots for offers, filled by the dispatcher before offering. */
-  readonly offerTrips = new Map<string, LiveTrip>();
   /** Push notifications, when configured. Offers go by push to drivers whose app is in the background. */
   notifier?: Notifier;
-  /** Drivers whose app said it went to the background (socket may linger, nobody is looking). */
-  private backgrounded = new Set<string>();
-  /** `${driver}:${trip}` offers already sent by push, so a closing socket does not send them twice. */
-  private pushedOffers = new Set<string>();
+  /** Whether this instance runs dispatch for a trip (set by the Dispatcher). */
+  isDispatching: (tripId: string) => boolean = () => false;
+  private heartbeat?: ReturnType<typeof setInterval>;
+  private closed = false;
+  private log: (msg: string, e?: unknown) => void;
 
-  constructor(opts: { staleAfterMs?: number; eta?: EtaProvider } = {}) {
-    this.store = new MemoryDriverStore(8, opts.staleAfterMs ?? 60_000);
+  constructor(opts: { kv?: LiveKV; prefix?: string; staleAfterMs?: number; eta?: EtaProvider; log?: (msg: string, e?: unknown) => void } = {}) {
+    this.kv = opts.kv ?? new MemoryKV();
+    this.prefix = opts.prefix ?? LIVE_PREFIX;
+    this.log = opts.log ?? ((m, e) => console.error(m, e));
+    this.store = new KvDriverStore(this.kv, this.prefix, 8, opts.staleAfterMs ?? 60_000);
     this.eta = opts.eta ?? new StraightLineEta(30);
     this.broker = new OfferBroker({
-      sendOffer: (driverId, o) => {
-        const trip = this.offerTrips.get(o.trip_id);
-        if (!trip) return false;
-        const onSocket = this.toDriver(driverId, { type: 'offer', trip, eta_sec: Math.round(o.eta_sec), batched: !!o.batched, expires_at: o.expires_at, timeout_sec: o.timeout_sec });
-        // App closed or in the background: the offer goes by push, and is answered once the
-        // driver opens the app from the notification (the socket re-sends live offers).
-        if ((!onSocket || this.backgrounded.has(driverId)) && this.pushOffer(driverId, o.trip_id, o.eta_sec, o.expires_at)) return true;
-        return onSocket;
-      },
-      withdrawOffer: (driverId, trip_id, reason) => {
-        this.pushedOffers.delete(`${driverId}:${trip_id}`);
-        this.toDriver(driverId, { type: 'offer_withdrawn', trip_id, reason });
+      sendOffer: (driverId, o) => this.sendOffer(driverId, o),
+      withdrawOffer: async (driverId, tripId, reason) => {
+        await this.kv.hdel(this.k(`pushed:${tripId}`), driverId);
+        await this.clearOffer(driverId, tripId);
+        await this.toDriver(driverId, { type: 'offer_withdrawn', trip_id: tripId, reason });
       },
     });
+    this.channel = {
+      offer: async (driverId, payload, timeoutSec) => {
+        const r = await this.broker.offer(driverId, payload, timeoutSec);
+        await this.clearOffer(driverId, payload.trip_id);
+        return r;
+      },
+    };
+    this.ready = this.start();
   }
 
-  // ------------------------------------------------------------------ sockets
-  addSocket(role: 'driver' | 'rider', id: string, ws: WebSocket) {
-    const map = role === 'driver' ? this.drivers : this.riders;
-    if (!map.has(id)) map.set(id, new Set());
-    map.get(id)!.add(ws);
+  private k(key: string) { return `${this.prefix}${key}`; }
+  private async getJson<T>(key: string): Promise<T | null> {
+    const v = await this.kv.get(this.k(key));
+    return v ? (JSON.parse(v) as T) : null;
   }
 
-  removeSocket(role: 'driver' | 'rider', id: string, ws: WebSocket) {
-    const map = role === 'driver' ? this.drivers : this.riders;
-    const set = map.get(id);
-    set?.delete(ws);
-    if (set && set.size === 0) {
-      map.delete(id);
-      if (role === 'driver') {
-        this.backgrounded.delete(id);
-        // Drivers reachable by push keep their live offers: the offer is pushed and stays open
-        // until it times out. Otherwise a closed app counts as a timeout.
-        const live = this.broker.liveOffers(id);
-        if (live.length && this.notifier?.isReachable(id)) live.forEach((o) => this.pushOffer(id, o.trip_id, o.eta_sec, o.expires_at));
-        else this.broker.driverGone(id);
-        if (!this.trips.get(id)?.size) this.store.remove(id); // keep drivers with a trip so riders still see them
+  private async start() {
+    await this.beat();
+    if (this.kv.shared) {
+      this.heartbeat = setInterval(() => void this.beat().catch((e) => this.log('live heartbeat failed', e)), HEARTBEAT_MS);
+      this.heartbeat.unref();
+    }
+    await this.kv.subscribe(this.k('bus'), (raw) => this.onBus(JSON.parse(raw) as BusMsg));
+  }
+
+  private async beat() { await this.kv.set(this.k(`inst:${this.instanceId}`), '1', { px: INSTANCE_TTL_MS }); }
+
+  private async bus(msg: BusMsg) { await this.kv.publish(this.k('bus'), JSON.stringify(msg)); }
+
+  private onBus(m: BusMsg) {
+    switch (m.op) {
+      case 'to': if (m.from !== this.instanceId) sendLocal(this.sockets(m.role).get(m.id), m.msg); break;
+      case 'respond': this.broker.respond(m.driver_id, m.trip_id, m.accept); break;
+      case 'gone': this.broker.driverGone(m.driver_id); break;
+      case 'cancel': if (this.isDispatching(m.trip_id)) this.broker.cancelTrip(m.trip_id); break;
+      case 'disconnect': {
+        const map = this.sockets(m.role);
+        for (const ws of map.get(m.id) ?? []) ws.close(4403, m.reason);
+        map.delete(m.id);
+        if (m.role === 'driver') this.broker.driverGone(m.id);
+        break;
       }
     }
   }
 
-  /** Account deleted: close its live sockets and forget its in-memory state. */
-  disconnect(role: 'driver' | 'rider', id: string, reason = 'account_deleted') {
-    const map = role === 'driver' ? this.drivers : this.riders;
-    for (const ws of map.get(id) ?? []) ws.close(4403, reason);
+  /** Stop the heartbeat and drop this instance's socket counts (shutdown). */
+  async close() {
+    if (this.closed) return;
+    this.closed = true;
+    if (this.heartbeat) clearInterval(this.heartbeat);
+    for (const role of ['driver', 'rider'] as const) {
+      for (const id of this.sockets(role).keys()) await this.kv.hdel(this.k(`conn:${role}:${id}`), this.instanceId).catch(() => undefined);
+    }
+    await this.kv.del(this.k(`inst:${this.instanceId}`)).catch(() => undefined);
+  }
+
+  // ------------------------------------------------------------------ sockets
+  private sockets(role: 'driver' | 'rider') { return role === 'driver' ? this.drivers : this.riders; }
+
+  async addSocket(role: 'driver' | 'rider', id: string, ws: WebSocket) {
+    const map = this.sockets(role);
+    if (!map.has(id)) map.set(id, new Set());
+    map.get(id)!.add(ws);
+    await this.kv.hset(this.k(`conn:${role}:${id}`), { [this.instanceId]: String(map.get(id)!.size) });
+  }
+
+  async removeSocket(role: 'driver' | 'rider', id: string, ws: WebSocket) {
+    const map = this.sockets(role);
+    const set = map.get(id);
+    if (!set?.delete(ws)) return;
+    if (set.size) { await this.kv.hset(this.k(`conn:${role}:${id}`), { [this.instanceId]: String(set.size) }); return; }
     map.delete(id);
+    await this.kv.hdel(this.k(`conn:${role}:${id}`), this.instanceId);
+    if (role !== 'driver' || (await this.isConnected(id))) return;
+    await this.kv.del(this.k(`bg:${id}`));
+    // Drivers reachable by push keep their live offers: the offer is pushed and stays open
+    // until it times out. Otherwise a closed app counts as a timeout.
+    const live = await this.liveOffers(id);
+    if (live.length && (await this.reachable(id))) for (const o of live) await this.pushOffer(id, o.trip_id, o.eta_sec, o.expires_at);
+    else if (live.length) await this.bus({ op: 'gone', from: this.instanceId, driver_id: id });
+    if (!(await this.activeTrips(id)).length) await this.store.remove(id); // keep drivers with a trip so riders still see them
+  }
+
+  /** Socket counts per instance, keeping only instances that are still alive. */
+  private async connections(role: 'driver' | 'rider', id: string): Promise<{ local: number; remote: number }> {
+    const local = this.sockets(role).get(id)?.size ?? 0;
+    if (!this.kv.shared) return { local, remote: 0 };
+    const counts = Object.entries(await this.kv.hgetall(this.k(`conn:${role}:${id}`))).filter(([inst]) => inst !== this.instanceId);
+    if (!counts.length) return { local, remote: 0 };
+    const alive = await this.kv.mget(counts.map(([inst]) => this.k(`inst:${inst}`)));
+    const remote = counts.reduce((n, [, c], i) => n + (alive[i] ? Number(c) : 0), 0);
+    return { local, remote };
+  }
+
+  async isConnected(driverId: string) {
+    const c = await this.connections('driver', driverId);
+    return c.local + c.remote > 0;
+  }
+
+  /** Account deleted: close its live sockets everywhere and forget its live state. */
+  async disconnect(role: 'driver' | 'rider', id: string, reason = 'account_deleted') {
+    await this.bus({ op: 'disconnect', from: this.instanceId, role, id, reason });
+    await this.kv.del(this.k(`conn:${role}:${id}`));
     if (role === 'driver') {
-      this.broker.driverGone(id);
-      this.profiles.delete(id);
-      this.backgrounded.delete(id);
-      this.trips.delete(id);
-      this.store.remove(id);
+      await this.kv.del(this.k(`profile:${id}`), this.k(`bg:${id}`), this.k(`trips:${id}`));
+      await this.store.remove(id);
     }
   }
 
   /** The driver app reports when it goes to the background or comes back. */
-  setAppState(driverId: string, state: 'active' | 'background') {
+  async setAppState(driverId: string, state: 'active' | 'background') {
     if (state === 'background') {
-      this.backgrounded.add(driverId);
+      await this.kv.set(this.k(`bg:${driverId}`), '1', { px: DAY_MS });
       // Anything on screen right now would go unseen: push it.
-      for (const o of this.broker.liveOffers(driverId)) this.pushOffer(driverId, o.trip_id, o.eta_sec, o.expires_at);
-    } else this.backgrounded.delete(driverId);
+      for (const o of await this.liveOffers(driverId)) await this.pushOffer(driverId, o.trip_id, o.eta_sec, o.expires_at);
+    } else await this.kv.del(this.k(`bg:${driverId}`));
+  }
+
+  toDriver(id: string, msg: ServerMessage): Promise<boolean> { return this.to('driver', id, msg); }
+  toRider(id: string, msg: ServerMessage): Promise<boolean> { return this.to('rider', id, msg); }
+
+  /** Send to every socket of a user, on this instance and on the others. True if any received it. */
+  private async to(role: 'driver' | 'rider', id: string, msg: ServerMessage): Promise<boolean> {
+    const local = sendLocal(this.sockets(role).get(id), msg);
+    const { remote } = await this.connections(role, id);
+    if (remote) await this.bus({ op: 'to', from: this.instanceId, role, id, msg });
+    return local || remote > 0;
+  }
+
+  // ------------------------------------------------------------------ offers
+  /** Trip snapshot shown in offers. Set by the dispatcher before offering. */
+  async setOfferTrip(trip: LiveTrip) { await this.kv.set(this.k(`offertrip:${trip.id}`), JSON.stringify(trip), { px: 30 * 60_000 }); }
+  private offerTrip(tripId: string) { return this.getJson<LiveTrip>(`offertrip:${tripId}`); }
+
+  private async sendOffer(driverId: string, o: { trip_id: string; eta_sec: number; batched?: boolean; expires_at: number; timeout_sec: number }): Promise<boolean> {
+    const trip = await this.offerTrip(o.trip_id);
+    if (!trip) return false;
+    // Recorded for every instance: the driver may answer on any of them, or reopen the app later.
+    const live: LiveOffer = { driver_id: driverId, ...o };
+    await this.kv.set(this.k(`offer:${o.trip_id}`), JSON.stringify(live), { px: o.timeout_sec * 1000 });
+    await this.kv.sadd(this.k(`offers:${driverId}`), o.trip_id);
+    await this.kv.pexpire(this.k(`offers:${driverId}`), DAY_MS);
+    // App in the background or closed: the offer goes by push, and is answered once the driver
+    // opens the app from the notification (the socket re-sends live offers). A backgrounded app
+    // still gets it on the socket, in case it is alive.
+    const background = !!(await this.kv.get(this.k(`bg:${driverId}`)));
+    const pushed = background && (await this.pushOffer(driverId, o.trip_id, o.eta_sec, o.expires_at));
+    const onSocket = await this.toDriver(driverId, { type: 'offer', trip, eta_sec: Math.round(o.eta_sec), batched: !!o.batched, expires_at: o.expires_at, timeout_sec: o.timeout_sec });
+    if (pushed || onSocket) return true;
+    if (await this.pushOffer(driverId, o.trip_id, o.eta_sec, o.expires_at)) return true;
+    await this.clearOffer(driverId, o.trip_id);
+    return false;
+  }
+
+  private async clearOffer(driverId: string, tripId: string) {
+    const raw = await this.kv.get(this.k(`offer:${tripId}`));
+    if (raw && (JSON.parse(raw) as LiveOffer).driver_id === driverId) await this.kv.delIfEquals(this.k(`offer:${tripId}`), raw);
+    await this.kv.srem(this.k(`offers:${driverId}`), tripId);
+  }
+
+  /** Offers waiting for this driver's answer, whichever instance sent them. */
+  async liveOffers(driverId: string): Promise<LiveOffer[]> {
+    const tripIds = await this.kv.sunion([this.k(`offers:${driverId}`)]);
+    if (!tripIds.length) return [];
+    const vals = await this.kv.mget(tripIds.map((t) => this.k(`offer:${t}`)));
+    const now = Date.now();
+    const out: LiveOffer[] = [];
+    for (let i = 0; i < tripIds.length; i++) {
+      const o = vals[i] ? (JSON.parse(vals[i]!) as LiveOffer) : null;
+      if (o && o.driver_id === driverId && o.expires_at > now) out.push(o);
+      else await this.kv.srem(this.k(`offers:${driverId}`), tripIds[i]!);
+    }
+    return out;
   }
 
   /** Live offers to re-send when a driver reconnects (e.g. opened the app from an offer notification). */
-  liveOfferMessages(driverId: string): ServerMessage[] {
-    return this.broker.liveOffers(driverId).flatMap((o) => {
-      const trip = this.offerTrips.get(o.trip_id);
-      return trip ? [{ type: 'offer' as const, trip, eta_sec: Math.round(o.eta_sec), batched: !!o.batched, expires_at: o.expires_at, timeout_sec: o.timeout_sec }] : [];
-    });
+  async liveOfferMessages(driverId: string): Promise<ServerMessage[]> {
+    const out: ServerMessage[] = [];
+    for (const o of await this.liveOffers(driverId)) {
+      const trip = await this.offerTrip(o.trip_id);
+      if (trip) out.push({ type: 'offer', trip, eta_sec: Math.round(o.eta_sec), batched: !!o.batched, expires_at: o.expires_at, timeout_sec: o.timeout_sec });
+    }
+    return out;
   }
 
-  /** Dispatch for a trip is over. */
-  offerDone(tripId: string) {
-    this.offerTrips.delete(tripId);
-    for (const k of this.pushedOffers) if (k.endsWith(`:${tripId}`)) this.pushedOffers.delete(k);
-  }
-
-  private pushOffer(driverId: string, tripId: string, etaSec: number, expiresAt: number): boolean {
-    const trip = this.offerTrips.get(tripId);
-    if (!trip || !this.notifier?.isReachable(driverId)) return false;
-    const key = `${driverId}:${tripId}`;
-    if (this.pushedOffers.has(key)) return true;
-    this.pushedOffers.add(key);
-    this.notifier.offer(driverId, { id: trip.id, service_type: trip.service_type, customer_id: '', driver_id: driverId, pickup_address: trip.pickup_address }, etaSec, expiresAt);
+  /**
+   * Driver's answer, from a socket on any instance. Returns false when there is no live offer
+   * for this driver and trip (late or forged).
+   */
+  async respond(driverId: string, tripId: string, accept: boolean): Promise<boolean> {
+    if (this.broker.respond(driverId, tripId, accept)) return true;
+    const o = await this.getJson<LiveOffer>(`offer:${tripId}`);
+    if (!o || o.driver_id !== driverId || o.expires_at <= Date.now()) return false;
+    await this.bus({ op: 'respond', from: this.instanceId, driver_id: driverId, trip_id: tripId, accept });
     return true;
   }
 
-  isConnected(driverId: string) { return (this.drivers.get(driverId)?.size ?? 0) > 0; }
-
-  toDriver(id: string, msg: ServerMessage): boolean { return send(this.drivers.get(id), msg); }
-  toRider(id: string, msg: ServerMessage): boolean { return send(this.riders.get(id), msg); }
-
-  // ------------------------------------------------------------------ driver state
-  setProfile(p: DriverProfileState) {
-    this.profiles.set(p.driver_id, p);
-    const live = this.store.get(p.driver_id);
-    if (!live) return;
-    if (p.active_mode === 'offline' && !this.trips.get(p.driver_id)?.size) this.store.remove(p.driver_id);
-    else this.store.patch(p.driver_id, p);
+  /** The rider cancelled: withdraw the live offer on whichever instance is dispatching the trip. */
+  async cancelTrip(tripId: string) {
+    if (this.isDispatching(tripId)) this.broker.cancelTrip(tripId);
+    await this.bus({ op: 'cancel', from: this.instanceId, trip_id: tripId });
   }
 
-  profile(id: string) { return this.profiles.get(id); }
+  /** Dispatch for a trip is over. */
+  async offerDone(tripId: string) {
+    await this.kv.del(this.k(`offertrip:${tripId}`), this.k(`pushed:${tripId}`));
+  }
+
+  private async reachable(driverId: string) { return !!this.notifier && (await this.notifier.refreshReachable(driverId).catch(() => false)); }
+
+  private async pushOffer(driverId: string, tripId: string, etaSec: number, expiresAt: number): Promise<boolean> {
+    const trip = await this.offerTrip(tripId);
+    if (!trip || !(await this.reachable(driverId))) return false;
+    // Once per driver and trip, whichever instance notices first.
+    if ((await this.kv.hincrby(this.k(`pushed:${tripId}`), driverId, 1)) > 1) return true;
+    await this.kv.pexpire(this.k(`pushed:${tripId}`), 30 * 60_000);
+    this.notifier!.offer(driverId, { id: trip.id, service_type: trip.service_type, customer_id: '', driver_id: driverId, pickup_address: trip.pickup_address }, etaSec, expiresAt);
+    return true;
+  }
+
+  // ------------------------------------------------------------------ "almost there"
+  /** True the first time it is called for a trip (any instance). */
+  async markNearby(tripId: string) { return this.kv.set(this.k(`nearby:${tripId}`), '1', { nx: true, px: DAY_MS }); }
+  async clearNearby(tripId: string) { await this.kv.del(this.k(`nearby:${tripId}`)); }
+
+  // ------------------------------------------------------------------ driver state
+  async setProfile(p: DriverProfileState) {
+    await this.kv.set(this.k(`profile:${p.driver_id}`), JSON.stringify(p), { px: DAY_MS });
+    if (!(await this.store.get(p.driver_id))) return;
+    if (p.active_mode === 'offline' && !(await this.activeTrips(p.driver_id)).length) await this.store.remove(p.driver_id);
+    else await this.store.patch(p.driver_id, p);
+  }
+
+  profile(id: string) { return this.getJson<DriverProfileState>(`profile:${id}`); }
 
   /** New GPS fix. Returns the riders to notify (driver's active trips). */
-  updateLocation(driverId: string, lat: number, lng: number): ActiveTrip[] {
-    const p = this.profiles.get(driverId);
+  async updateLocation(driverId: string, lat: number, lng: number): Promise<ActiveTrip[]> {
+    const p = await this.profile(driverId);
     if (!p) return [];
-    const active = [...(this.trips.get(driverId)?.values() ?? [])];
+    const active = await this.activeTrips(driverId);
     if (p.active_mode === 'offline' && active.length === 0) return [];
-    if (this.store.get(driverId)) this.store.patch(driverId, { lat, lng });
-    else this.store.upsert(this.liveState(p, lat, lng));
+    if (!(await this.store.patch(driverId, { lat, lng }))) await this.store.upsert(liveState(p, lat, lng, active));
     return active;
   }
 
-  location(driverId: string): { lat: number; lng: number } | null {
-    const d = this.store.get(driverId);
+  async location(driverId: string): Promise<{ lat: number; lng: number } | null> {
+    const d = await this.store.get(driverId);
     return d ? { lat: d.lat, lng: d.lng } : null;
   }
 
   /** Rough seconds to the next stop for the rider's banner (straight line at 30 km/h). */
-  etaTo(driverId: string, to: { lat: number; lng: number }): number | null {
-    const at = this.location(driverId);
+  async etaTo(driverId: string, to: { lat: number; lng: number }): Promise<number | null> {
+    const at = await this.location(driverId);
     return at ? Math.round((haversineM(at, to) * 1.3) / 1000 / 30 * 3600) : null;
   }
 
   /** Called once a trip is matched (or restored after a restart). */
-  attachTrip(driverId: string, t: { id: string; customer_id: string; service_type: 'taxi' | 'parcel'; status: string; pickup: { lat: number; lng: number }; dropoff: { lat: number; lng: number }; parcel_size?: keyof typeof SIZE_UNITS | null }) {
-    if (!this.trips.has(driverId)) this.trips.set(driverId, new Map());
+  async attachTrip(driverId: string, t: { id: string; customer_id: string; service_type: 'taxi' | 'parcel'; status: string; pickup: { lat: number; lng: number }; dropoff: { lat: number; lng: number }; parcel_size?: keyof typeof SIZE_UNITS | null }, attachedAt = Date.now()) {
     const units = t.service_type === 'parcel' ? SIZE_UNITS[t.parcel_size ?? 'small'] : 0;
-    this.trips.get(driverId)!.set(t.id, {
-      trip_id: t.id, customer_id: t.customer_id, service_type: t.service_type, units,
+    const trip: ActiveTrip = {
+      trip_id: t.id, customer_id: t.customer_id, service_type: t.service_type, units, attached_at: attachedAt,
       pickup: { ...t.pickup, kind: 'pickup', parcel_id: t.id }, dropoff: { ...t.dropoff, kind: 'dropoff', parcel_id: t.id },
       picked_up: t.status === 'picked_up' || t.status === 'in_progress',
-    });
-    this.syncLoad(driverId);
-  }
-
-  /** Forget in-memory trips for a driver (before reloading them from the database). */
-  resetTrips(driverId: string) {
-    this.trips.delete(driverId);
-    this.syncLoad(driverId);
-  }
-
-  markPickedUp(driverId: string, tripId: string) {
-    const t = this.trips.get(driverId)?.get(tripId);
-    if (t) { t.picked_up = true; this.syncLoad(driverId); }
-  }
-
-  detachTrip(driverId: string, tripId: string) {
-    this.trips.get(driverId)?.delete(tripId);
-    this.syncLoad(driverId);
-    const p = this.profiles.get(driverId);
-    if (!this.trips.get(driverId)?.size && (!this.isConnected(driverId) || p?.active_mode === 'offline')) this.store.remove(driverId);
-  }
-
-  activeTrips(driverId: string) { return [...(this.trips.get(driverId)?.values() ?? [])]; }
-
-  private syncLoad(driverId: string) {
-    const list = this.activeTrips(driverId);
-    const type = list.some((t) => t.service_type === 'taxi') ? 'taxi' : list.length ? 'parcel' : 'none';
-    // Remaining stops in the order the trips were accepted. Good enough for the insertion
-    // heuristic; a route optimiser can reorder these later.
-    const waypoints = list.flatMap((t) => (t.picked_up ? [t.dropoff] : [t.pickup, t.dropoff]));
-    this.store.patch(driverId, { active_trip_type: type, load_units: list.reduce((a, t) => a + t.units, 0), waypoints });
-  }
-
-  private liveState(p: DriverProfileState, lat: number, lng: number): DriverState {
-    const list = this.activeTrips(p.driver_id);
-    return {
-      ...p, lat, lng,
-      active_trip_type: list.some((t) => t.service_type === 'taxi') ? 'taxi' : list.length ? 'parcel' : 'none',
-      load_units: list.reduce((a, t) => a + t.units, 0),
-      waypoints: list.flatMap((t) => (t.picked_up ? [t.dropoff] : [t.pickup, t.dropoff])),
     };
+    await this.kv.hset(this.k(`trips:${driverId}`), { [t.id]: JSON.stringify(trip) });
+    await this.syncLoad(driverId);
+  }
+
+  /** Forget live trips for a driver (before reloading them from the database). */
+  async resetTrips(driverId: string) {
+    await this.kv.del(this.k(`trips:${driverId}`));
+    await this.syncLoad(driverId);
+  }
+
+  async markPickedUp(driverId: string, tripId: string) {
+    const raw = (await this.kv.hgetall(this.k(`trips:${driverId}`)))[tripId];
+    if (!raw) return;
+    await this.kv.hset(this.k(`trips:${driverId}`), { [tripId]: JSON.stringify({ ...JSON.parse(raw), picked_up: true }) });
+    await this.syncLoad(driverId);
+  }
+
+  async detachTrip(driverId: string, tripId: string) {
+    await this.kv.hdel(this.k(`trips:${driverId}`), tripId);
+    await this.syncLoad(driverId);
+    if ((await this.activeTrips(driverId)).length) return;
+    const p = await this.profile(driverId);
+    if (p?.active_mode === 'offline' || !(await this.isConnected(driverId))) await this.store.remove(driverId);
+  }
+
+  async activeTrips(driverId: string): Promise<ActiveTrip[]> {
+    return Object.values(await this.kv.hgetall(this.k(`trips:${driverId}`)))
+      .map((v) => JSON.parse(v) as ActiveTrip)
+      .sort((a, b) => a.attached_at - b.attached_at);
+  }
+
+  private async syncLoad(driverId: string) {
+    await this.store.patch(driverId, loadOf(await this.activeTrips(driverId)));
   }
 }
 
-function send(set: Set<WebSocket> | undefined, msg: ServerMessage): boolean {
+/** Remaining stops in the order the trips were accepted. Good enough for the insertion heuristic. */
+function loadOf(list: ActiveTrip[]): Pick<DriverState, 'active_trip_type' | 'load_units' | 'waypoints'> {
+  return {
+    active_trip_type: list.some((t) => t.service_type === 'taxi') ? 'taxi' : list.length ? 'parcel' : 'none',
+    load_units: list.reduce((a, t) => a + t.units, 0),
+    waypoints: list.flatMap((t) => (t.picked_up ? [t.dropoff] : [t.pickup, t.dropoff])),
+  };
+}
+
+function liveState(p: DriverProfileState, lat: number, lng: number, active: ActiveTrip[]): DriverState {
+  return { ...p, lat, lng, ...loadOf(active) };
+}
+
+function sendLocal(set: Set<WebSocket> | undefined, msg: ServerMessage): boolean {
   if (!set?.size) return false;
   const data = JSON.stringify(msg);
   let ok = false;

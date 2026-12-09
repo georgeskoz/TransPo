@@ -111,8 +111,11 @@ sent as the subprotocol `bearer.<token>` next to `transpo.v1`. Drivers send `loc
 
 Matching uses `packages/dispatch`: closest drivers by road ETA in expanding H3 rings (no zones),
 taxis only on their own licensing side of the river, couriers anywhere, one 15 s offer at a time,
-3 rounds before a trip is `unfulfilled`. Live driver state is in memory, so run one API instance
-until the Redis store lands.
+3 rounds before a trip is `unfulfilled`. Live state (driver positions, offers, which instance holds
+which socket) is in Redis when `REDIS_URL` is set, so several API instances can run behind a load
+balancer; without it, it is in memory and there must be exactly one instance
+(`apps/api/src/live/hub.ts`, `kv.ts`). `REDIS_URL=redis://localhost:6379 pnpm test` also runs the
+two-instance test.
 
 ### Live GPS and push notifications
 

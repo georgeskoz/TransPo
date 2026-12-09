@@ -165,8 +165,8 @@ export async function deleteAccount(
   }
 
   // Live sockets and in-memory dispatch state.
-  deps.hub.disconnect('rider', userId);
-  if (driverId) deps.hub.disconnect('driver', driverId);
+  await deps.hub.disconnect('rider', userId).catch((e) => deps.log?.('account deletion: live disconnect failed', e));
+  if (driverId) await deps.hub.disconnect('driver', driverId).catch((e) => deps.log?.('account deletion: live disconnect failed', e));
 
   // Outside services. A failure doesn't undo the deletion: it is queued for retryPendingExternal.
   const pending: { kind: 'stripe_customer' | 'object'; id: string }[] = [];
