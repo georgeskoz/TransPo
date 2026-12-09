@@ -43,8 +43,16 @@ export interface AuthOptions {
   sender: OtpSender;
   /** Return the code in the /otp/start response. Development and tests only. */
   exposeCodes?: boolean;
+  /** Seconds before the same phone or email can get another code. 0 (tests) turns it off; production uses 30. */
+  resendCooldownSeconds?: number;
   now?: () => Date;
 }
+
+/**
+ * What a code is for. Only `sign_in` and `recover` codes open a session; `add_email` and `change_phone`
+ * codes are tied to the signed-in user who asked, `confirm` codes to the account they confirm an action for.
+ */
+export type CodePurpose = 'sign_in' | 'recover' | 'add_email' | 'change_phone' | 'confirm';
 
 const ACCESS_TTL_S = 15 * 60;
 const REFRESH_TTL_DAYS = 60;
@@ -52,6 +60,7 @@ const CODE_TTL_S = 10 * 60;
 const MAX_ATTEMPTS = 5;
 const MAX_CODES_PER_WINDOW = 5; // per destination
 const CODE_WINDOW_MIN = 15;
+const DEFAULT_RESEND_COOLDOWN_S = 30;
 const ISSUER = 'transpo';
 const AUDIENCE = 'transpo-api';
 
@@ -159,7 +168,11 @@ export function authOptionsFromEnv(env = process.env, log?: (msg: string) => voi
   if (prod && (!sms || !email)) {
     throw new Error('Set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM (SMS) and SENDGRID_API_KEY, EMAIL_FROM (email) in production');
   }
-  return { secret, sender: routeByChannel(sms, email, prod ? null : logSender(log)), exposeCodes: !prod && env.AUTH_EXPOSE_CODES === '1' };
+  const cooldown = Number(env.AUTH_RESEND_COOLDOWN_S ?? DEFAULT_RESEND_COOLDOWN_S);
+  return {
+    secret, sender: routeByChannel(sms, email, prod ? null : logSender(log)), exposeCodes: !prod && env.AUTH_EXPOSE_CODES === '1',
+    resendCooldownSeconds: Number.isFinite(cooldown) && cooldown >= 0 ? cooldown : DEFAULT_RESEND_COOLDOWN_S,
+  };
 }
 
 // ----------------------------------------------------------------------------- schemas
@@ -172,6 +185,8 @@ const StartBody = z.object({
   locale: z.enum(['fr-CA', 'en-CA']).default('fr-CA'),
   /** Rider app's market (e.g. CA-QC): the text then carries that market's brand name. */
   market: z.string().max(40).optional(),
+  /** `recover`: "I lost access to my phone number". Email only; opens an existing account, never creates one. */
+  purpose: z.enum(['sign_in', 'recover']).default('sign_in'),
 }).refine((b) => !!b.phone !== !!b.email, { message: 'Give either phone or email' });
 const VerifyBody = z.object({ challenge_id: z.string().uuid(), code: z.string().regex(/^\d{6}$/) });
 const RefreshBody = z.object({ refresh_token: z.string().min(10).max(200) });
@@ -229,7 +244,8 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
 
   async function profile(userId: string) {
     const { rows } = await db.query(
-      `SELECT u.id, u.phone_e164 AS phone, u.email, u.full_name, u.locale, s.staff_role, d.id AS driver_id
+      `SELECT u.id, u.phone_e164 AS phone, u.email, u.full_name, u.locale, s.staff_role, d.id AS driver_id,
+              (u.phone_verified_at IS NOT NULL) AS phone_verified, (u.email_verified_at IS NOT NULL) AS email_verified
          FROM users u LEFT JOIN staff_members s ON s.user_id = u.id LEFT JOIN drivers d ON d.user_id = u.id
         WHERE u.id = $1`, [userId]);
     return rows[0];
@@ -253,22 +269,33 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
   });
 
   /**
-   * Creates a challenge and sends its code. Shared by sign-in and by confirmations that need a fresh
-   * code (account deletion). Rate-limited per destination.
+   * Creates a challenge and sends its code. Shared by sign-in, recovery, contact changes and confirmations
+   * that need a fresh code (account deletion). Rate-limited per destination: one code per cooldown
+   * (`resend_too_soon`) and at most 5 per 15 minutes (`too_many_codes`); both say when to try again.
    */
-  async function startChallenge(channel: 'sms' | 'email', destination: string, role: AppRole, locale: 'fr-CA' | 'en-CA', ip: string | null, brand?: string):
-    Promise<{ ok: true; id: string; code: string } | { ok: false; status: number; body: Record<string, string> }> {
+  async function startChallenge(
+    channel: 'sms' | 'email', destination: string, role: AppRole, locale: 'fr-CA' | 'en-CA', ip: string | null, brand?: string,
+    scope: { purpose?: CodePurpose; userId?: string } = {},
+  ): Promise<{ ok: true; id: string; code: string; resendAfter: number } | { ok: false; status: number; body: Record<string, string | number> }> {
+    const t = now().getTime();
     const recent = await db.query(
-      `SELECT count(*)::int AS n FROM otp_challenges WHERE destination = $1 AND created_at > $2`,
-      [destination, new Date(now().getTime() - CODE_WINDOW_MIN * 60_000)]);
-    if (recent.rows[0].n >= MAX_CODES_PER_WINDOW) {
-      return { ok: false, status: 429, body: { error: 'too_many_codes', detail: `Try again in ${CODE_WINDOW_MIN} minutes.` } };
+      `SELECT count(*)::int AS n, min(created_at) AS oldest, max(created_at) AS newest FROM otp_challenges WHERE destination = $1 AND created_at > $2`,
+      [destination, new Date(t - CODE_WINDOW_MIN * 60_000)]);
+    const { n, oldest, newest } = recent.rows[0] as { n: number; oldest: Date | null; newest: Date | null };
+    if (n >= MAX_CODES_PER_WINDOW && oldest) {
+      const retry = Math.max(1, Math.ceil((oldest.getTime() + CODE_WINDOW_MIN * 60_000 - t) / 1000));
+      return { ok: false, status: 429, body: { error: 'too_many_codes', retry_after: retry, detail: `Try again in ${Math.ceil(retry / 60)} minutes.` } };
+    }
+    const cooldown = opts.resendCooldownSeconds ?? 0;
+    if (cooldown > 0 && newest && newest.getTime() + cooldown * 1000 > t) {
+      const retry = Math.max(1, Math.ceil((newest.getTime() + cooldown * 1000 - t) / 1000));
+      return { ok: false, status: 429, body: { error: 'resend_too_soon', retry_after: retry, detail: `Wait ${retry} seconds before asking for another code.` } };
     }
     const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
     const { rows } = await db.query(
-      `INSERT INTO otp_challenges (channel, destination, app_role, code_hash, expires_at, ip, created_at)
-       VALUES ($1, $2, $3, 'pending', $4, $5, $6) RETURNING id`,
-      [channel, destination, role, new Date(now().getTime() + CODE_TTL_S * 1000), ip, now()]);
+      `INSERT INTO otp_challenges (channel, destination, app_role, code_hash, expires_at, ip, created_at, purpose, user_id)
+       VALUES ($1, $2, $3, 'pending', $4, $5, $6, $7, $8) RETURNING id`,
+      [channel, destination, role, new Date(t + CODE_TTL_S * 1000), ip, now(), scope.purpose ?? 'sign_in', scope.userId ?? null]);
     const id = rows[0].id as string;
     await db.query(`UPDATE otp_challenges SET code_hash = $2 WHERE id = $1`, [id, codeHash(id, code)]);
     try {
@@ -277,7 +304,7 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
       app.log.error(e, 'otp delivery failed');
       return { ok: false, status: 502, body: { error: 'code_not_sent' } };
     }
-    return { ok: true, id, code };
+    return { ok: true, id, code, resendAfter: cooldown };
   }
 
   /** The brand name of a market (the jurisdiction itself or its nearest parent with market settings). */
@@ -291,21 +318,35 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
     return rows[0]?.name ?? undefined;
   }
 
-  /** Counts an attempt and, if the code is right, consumes the challenge. */
-  async function consumeChallenge(challengeId: string, code: string):
-    Promise<{ ok: true; channel: 'sms' | 'email'; destination: string; app_role: AppRole } | { ok: false; error: 'code_expired' | 'wrong_code' }> {
+  /**
+   * Counts an attempt and, if the code is right, consumes the challenge. Only challenges made for one of
+   * `expect.purposes` (and, when given, for `expect.userId`) count: any other looks expired, so a code sent
+   * to confirm an action can never open a session and the other way round.
+   */
+  async function consumeChallenge(challengeId: string, code: string, expect: { purposes?: CodePurpose[]; userId?: string } = {}):
+    Promise<
+      | { ok: true; channel: 'sms' | 'email'; destination: string; app_role: AppRole; purpose: CodePurpose }
+      | { ok: false; error: 'code_expired' } | { ok: false; error: 'wrong_code'; attempts_left: number }> {
     // Count the attempt first, atomically, so parallel guesses can't exceed the limit.
     const { rows } = await db.query(
       `UPDATE otp_challenges SET attempts = attempts + 1
         WHERE id = $1 AND consumed_at IS NULL AND expires_at > $2 AND attempts < $3
-        RETURNING id, channel, destination, app_role, code_hash`,
-      [challengeId, now(), MAX_ATTEMPTS]);
+          AND purpose = ANY($4) AND ($5::uuid IS NULL OR user_id = $5)
+        RETURNING id, channel, destination, app_role, code_hash, attempts, purpose`,
+      [challengeId, now(), MAX_ATTEMPTS, expect.purposes ?? ['sign_in'], expect.userId ?? null]);
     const ch = rows[0];
     if (!ch) return { ok: false, error: 'code_expired' };
-    if (!safeEqualHex(ch.code_hash, codeHash(ch.id, code))) return { ok: false, error: 'wrong_code' };
+    if (!safeEqualHex(ch.code_hash, codeHash(ch.id, code))) return { ok: false, error: 'wrong_code', attempts_left: Math.max(0, MAX_ATTEMPTS - ch.attempts) };
     const consumed = await db.query(`UPDATE otp_challenges SET consumed_at = $2 WHERE id = $1 AND consumed_at IS NULL`, [ch.id, now()]);
     if (!consumed.rowCount) return { ok: false, error: 'code_expired' };
-    return { ok: true, channel: ch.channel, destination: ch.destination, app_role: ch.app_role };
+    return { ok: true, channel: ch.channel, destination: ch.destination, app_role: ch.app_role, purpose: ch.purpose };
+  }
+
+  /** Sends 400 for a failed code: expired, or wrong with the attempts left (0 means ask for a new code). */
+  function codeError(reply: FastifyReply, e: { error: 'code_expired' } | { error: 'wrong_code'; attempts_left: number }) {
+    return reply.status(400).send(e.error === 'code_expired'
+      ? { error: 'code_expired', detail: 'Request a new code.' }
+      : { error: 'wrong_code', attempts_left: e.attempts_left });
   }
 
   // ------------------------------------------------------------------ start: send a code
@@ -314,24 +355,38 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
     const channel = body.phone ? 'sms' : 'email';
     const destination = body.phone ? normalizePhone(body.phone) : normalizeEmail(body.email!);
     if (!destination) return reply.status(400).send({ error: body.phone ? 'invalid_phone' : 'invalid_email' });
+    // Recovery is by email, for riders and drivers. Staff who lose their email ask another admin.
+    if (body.purpose === 'recover' && (channel !== 'email' || body.role === 'admin')) return reply.status(400).send({ error: 'recovery_not_available' });
     // Same answer whether or not an account exists, so the endpoint can't be used to look people up.
     const brand = body.role === 'rider' && body.market ? await brandName(body.market) : undefined;
-    const r = await startChallenge(channel, destination, body.role, body.locale, req.ip, brand);
+    const r = await startChallenge(channel, destination, body.role, body.locale, req.ip, brand, { purpose: body.purpose });
     if (!r.ok) return reply.status(r.status).send(r.body);
-    return reply.status(201).send({ challenge_id: r.id, channel, expires_in: CODE_TTL_S, ...(opts.exposeCodes ? { dev_code: r.code } : {}) });
+    return reply.status(201).send({
+      challenge_id: r.id, channel, expires_in: CODE_TTL_S, resend_after: r.resendAfter, ...(opts.exposeCodes ? { dev_code: r.code } : {}),
+    });
   });
 
   // ------------------------------------------------------------------ verify: trade the code for a session
   app.post('/v1/auth/otp/verify', async (req, reply) => {
     const body = VerifyBody.parse(req.body);
-    const ch = await consumeChallenge(body.challenge_id, body.code);
-    if (!ch.ok) return reply.status(400).send(ch.error === 'code_expired' ? { error: 'code_expired', detail: 'Request a new code.' } : { error: 'wrong_code' });
+    const ch = await consumeChallenge(body.challenge_id, body.code, { purposes: ['sign_in', 'recover'] });
+    if (!ch.ok) return codeError(reply, ch);
 
     const role = ch.app_role as AppRole;
     const col = ch.channel === 'sms' ? 'phone_e164' : 'email';
     const verifiedCol = ch.channel === 'sms' ? 'phone_verified_at' : 'email_verified_at';
     const lookup = ch.channel === 'sms' ? `phone_e164 = $1` : `lower(email) = $1`;
     let user = (await db.query(`SELECT id FROM users WHERE ${lookup}`, [ch.destination])).rows[0];
+    let created = false;
+    if (ch.purpose === 'recover') {
+      // Only an email the person already confirmed on their account can recover it. Saying so is safe
+      // here: the caller has just proved they own this email.
+      const owner = (await db.query(`SELECT id FROM users WHERE lower(email) = $1 AND email_verified_at IS NOT NULL`, [ch.destination])).rows[0];
+      if (!owner) return reply.status(404).send({ error: 'no_account_for_email' });
+      const el = await eligibility(owner.id, role);
+      if (!el.ok) return reply.status(403).send({ error: el.error });
+      return { ...(await issue(owner.id, role, el.staffRole, req.headers['user-agent'])), recovered: true, new_account: false };
+    }
     if (!user) {
       // Staff accounts are created by an existing admin, never by signing in.
       if (role === 'admin') return reply.status(403).send({ error: 'not_staff' });
@@ -339,13 +394,14 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
         `INSERT INTO users (${col}, ${verifiedCol}) VALUES ($1, $2)
          ON CONFLICT DO NOTHING RETURNING id`, [ch.destination, now()])).rows[0]
         ?? (await db.query(`SELECT id FROM users WHERE ${lookup}`, [ch.destination])).rows[0];
+      created = true;
     } else {
       await db.query(`UPDATE users SET ${verifiedCol} = coalesce(${verifiedCol}, $2) WHERE id = $1`, [user.id, now()]);
     }
 
     const el = await eligibility(user.id, role);
     if (!el.ok) return reply.status(403).send({ error: el.error });
-    return issue(user.id, role, el.staffRole, req.headers['user-agent']);
+    return { ...(await issue(user.id, role, el.staffRole, req.headers['user-agent'])), new_account: created };
   });
 
   // ------------------------------------------------------------------ refresh (rotating)
@@ -400,7 +456,7 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
     return { role: a.role, user: await profile(a.userId) };
   });
 
-  return { startChallenge, consumeChallenge, codeTtlSeconds: CODE_TTL_S, exposeCodes: !!opts.exposeCodes };
+  return { startChallenge, consumeChallenge, codeError, profile, codeTtlSeconds: CODE_TTL_S, exposeCodes: !!opts.exposeCodes };
 }
 
 export type AuthHelpers = ReturnType<typeof registerAuth>;
