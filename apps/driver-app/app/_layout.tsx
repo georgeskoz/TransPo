@@ -1,9 +1,8 @@
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { ActivityIndicator, View } from 'react-native';
-import { Segmented, SignInScreen, colors } from '@transpo/ui';
+import { colors } from '@transpo/ui';
 import { DriverProvider, useDriver } from '@/src/driver-context';
-import { DriverSetup } from '@/src/driver-setup';
 // Registers the background location task at startup (the OS may launch the app just for it).
 import '@/src/background-location';
 
@@ -13,23 +12,30 @@ const Loading = () => (
   <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center', backgroundColor: colors.bg }}><ActivityIndicator color={colors.brand} /></View>
 );
 
-/** Sign-in first, then driver profile setup for new drivers, then the tabs. */
+/**
+ * Signed out: sign-in. Then sign-up (legal name, confirmed email, terms and driver contract) for new
+ * accounts or new versions, then driver profile setup for new drivers, then the tabs. The legal
+ * documents (/legal) open without an account, over sign-up, which keeps what was typed.
+ */
 function Gate() {
-  const { account, driver, api, s, locale, setLocale, refresh } = useDriver();
-  if (account === undefined) return <Loading />;
-  if (!account) {
-    return (
-      <SignInScreen
-        api={api} s={s} subtitle={s.driverSignInSub} locale={locale === 'en' ? 'en-CA' : 'fr-CA'} onSignedIn={() => { refresh().catch(() => undefined); }}
-        header={<Segmented value={locale} onChange={setLocale} options={[{ value: 'fr', label: 'Français' }, { value: 'en', label: 'English' }]} />}
-      />
-    );
-  }
-  if (driver === undefined) return <Loading />;
-  if (driver === null) return <DriverSetup />;
+  const { account, driver, setup } = useDriver();
+  if (account === undefined || setup.loading) return <Loading />;
+  const ready = !!account && !setup.needed;
+  if (ready && driver === undefined) return <Loading />;
   return (
     <Stack screenOptions={{ headerShown: false }}>
-      <Stack.Screen name="(tabs)" />
+      <Stack.Protected guard={!account}>
+        <Stack.Screen name="sign-in" />
+      </Stack.Protected>
+      <Stack.Protected guard={!!account && setup.needed}>
+        <Stack.Screen name="sign-up" />
+      </Stack.Protected>
+      <Stack.Protected guard={ready && driver === null}>
+        <Stack.Screen name="driver-setup" />
+      </Stack.Protected>
+      <Stack.Protected guard={ready && !!driver}>
+        <Stack.Screen name="(tabs)" />
+      </Stack.Protected>
     </Stack>
   );
 }

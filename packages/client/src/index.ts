@@ -493,7 +493,19 @@ export interface Account {
   locale: 'fr-CA' | 'en-CA';
   staff_role: 'admin' | 'reviewer' | null;
   driver_id: string | null;
+  /** Confirmed with a code. A confirmed email is what lets the person recover the account without their phone. */
+  phone_verified?: boolean;
+  email_verified?: boolean;
 }
+
+/** One accepted version of a legal document (see legal.ts). */
+export interface Consent { document: string; version: string; accepted_at: string }
+
+/** A sign-in that just happened: new account (show sign-up), or recovery by email (ask for the new number). */
+export type SignInResult = Session & { newAccount: boolean; recovered: boolean };
+
+/** What a sign-in code is for: signing in, or recovering an account by its confirmed email. */
+export type SignInPurpose = 'sign_in' | 'recover';
 
 export interface Session {
   access_token: string;
@@ -508,6 +520,8 @@ export interface OtpChallenge {
   challenge_id: string;
   channel: 'sms' | 'email';
   expires_in: number;
+  /** Seconds before another code can be sent to the same phone or email. */
+  resend_after?: number;
   /** Development servers and demo mode only. */
   dev_code?: string;
 }
@@ -595,8 +609,26 @@ export function createClient(opts: ClientOptions = {}) {
       const next = await refresh();
       if (next) ({ res, body } = await raw<T>(path, init, next.access_token));
     }
-    if (!res.ok) throw new ApiError(res.status, body.error ?? 'request_failed', body.detail, body as Record<string, unknown>);
+    if (!res.ok) throw new ApiError(res.status, body.error ?? 'request_failed', body.detail, body as unknown as Record<string, unknown>);
     return body as T;
+  }
+
+  const demoConsents: Consent[] = [];
+  const demoKnown = new Set<string>();
+
+  async function confirmContact(path: string, challenge: OtpChallenge, code: string, demoPatch: Partial<Account>): Promise<Account> {
+    const s = await store.load();
+    let user: Account;
+    if (demo) {
+      if (code.trim() !== DEMO_CODE) throw new ApiError(400, 'wrong_code', undefined, { attempts_left: 4 });
+      if (!s) throw new ApiError(401, 'unauthenticated');
+      user = { ...s.user, ...Object.fromEntries(Object.entries(demoPatch).filter(([, v]) => v !== null)) } as Account;
+    } else {
+      user = (await call<{ user: Account }>(path, { method: 'POST', body: JSON.stringify({ challenge_id: challenge.challenge_id, code: code.trim() }) })).user;
+    }
+    const now = await store.load();
+    if (now) await store.save({ ...now, user });
+    return user;
   }
 
   async function demoSignIn(dest: { phone?: string; email?: string }): Promise<Session> {
@@ -613,23 +645,64 @@ export function createClient(opts: ClientOptions = {}) {
     role,
     auth: {
       /** Sends a 6-digit code by SMS (phone) or email. */
-      async start(dest: { phone: string } | { email: string }, locale: 'fr-CA' | 'en-CA' = 'fr-CA'): Promise<OtpChallenge> {
-        if (demo) return { challenge_id: '00000000-0000-4000-8000-000000000000', channel: 'phone' in dest ? 'sms' : 'email', expires_in: 600, dev_code: DEMO_CODE };
-        const { res, body } = await raw<OtpChallenge>('/v1/auth/otp/start', { method: 'POST', body: JSON.stringify({ ...dest, role, locale, ...(opts.market ? { market: opts.market } : {}) }) });
-        if (!res.ok) throw new ApiError(res.status, body.error ?? 'request_failed', body.detail);
+      /**
+       * Sends a 6-digit code by SMS (phone) or email. `purpose: 'recover'` (email only): "I lost my phone
+       * number", opens the account that confirmed this email. Errors carry `retry_after` (seconds) in
+       * `error.body` for `resend_too_soon` and `too_many_codes`.
+       */
+      async start(dest: { phone: string } | { email: string }, locale: 'fr-CA' | 'en-CA' = 'fr-CA', purpose: SignInPurpose = 'sign_in'): Promise<OtpChallenge> {
+        if (demo) return { challenge_id: '00000000-0000-4000-8000-000000000000', channel: 'phone' in dest ? 'sms' : 'email', expires_in: 600, resend_after: 30, dev_code: DEMO_CODE };
+        const { res, body } = await raw<OtpChallenge>('/v1/auth/otp/start', {
+          method: 'POST',
+          body: JSON.stringify({ ...dest, role, locale, ...(opts.market ? { market: opts.market } : {}), ...(purpose !== 'sign_in' ? { purpose } : {}) }),
+        });
+        if (!res.ok) throw new ApiError(res.status, body.error ?? 'request_failed', body.detail, body as unknown as Record<string, unknown>);
         return body;
       },
-      /** Trades the code for a session and stores it. */
-      async verify(challenge: OtpChallenge, code: string, dest?: { phone?: string; email?: string }): Promise<Session> {
+      /** Trades the code for a session and stores it. A wrong code's error has `attempts_left` in `error.body`. */
+      async verify(challenge: OtpChallenge, code: string, dest?: { phone?: string; email?: string }, purpose: SignInPurpose = 'sign_in'): Promise<SignInResult> {
         if (demo) {
-          if (code.trim() !== DEMO_CODE) throw new ApiError(400, 'wrong_code');
-          return demoSignIn(dest ?? {});
+          if (code.trim() !== DEMO_CODE) throw new ApiError(400, 'wrong_code', undefined, { attempts_left: 4 });
+          const known = demoKnown.has(dest?.phone ?? dest?.email ?? '');
+          demoKnown.add(dest?.phone ?? dest?.email ?? '');
+          return { ...(await demoSignIn(dest ?? {})), newAccount: purpose === 'sign_in' && !known, recovered: purpose === 'recover' };
         }
-        const { res, body } = await raw<TokenResponse>('/v1/auth/otp/verify', { method: 'POST', body: JSON.stringify({ challenge_id: challenge.challenge_id, code: code.trim() }) });
-        if (!res.ok) throw new ApiError(res.status, body.error ?? 'request_failed', body.detail);
+        const { res, body } = await raw<TokenResponse & { new_account?: boolean; recovered?: boolean }>('/v1/auth/otp/verify', { method: 'POST', body: JSON.stringify({ challenge_id: challenge.challenge_id, code: code.trim() }) });
+        if (!res.ok) throw new ApiError(res.status, body.error ?? 'request_failed', body.detail, body as unknown as Record<string, unknown>);
         const s = toSession(body);
         await store.save(s);
-        return s;
+        return { ...s, newAccount: !!body.new_account, recovered: !!body.recovered };
+      },
+      /** Legal documents this person accepted (pass to pendingLegalDocs to see what is left to accept). */
+      async consents(): Promise<Consent[]> {
+        if (demo) return [...demoConsents];
+        return (await call<{ consents: Consent[] }>('/v1/me/consents')).consents;
+      },
+      async acceptConsents(docs: { document: string; version: string }[], locale: 'fr-CA' | 'en-CA' = 'fr-CA'): Promise<Consent[]> {
+        if (demo) {
+          const at = new Date().toISOString();
+          for (const d of docs) if (!demoConsents.some((c) => c.document === d.document && c.version === d.version)) demoConsents.push({ ...d, accepted_at: at });
+          return [...demoConsents];
+        }
+        return (await call<{ consents: Consent[] }>('/v1/me/consents', { method: 'POST', body: JSON.stringify({ documents: docs, locale }) })).consents;
+      },
+      /** Sends a code to an email to add (or replace) on the account. */
+      requestEmailCode(email: string, locale: 'fr-CA' | 'en-CA' = 'fr-CA'): Promise<OtpChallenge> {
+        if (demo) return Promise.resolve({ challenge_id: '00000000-0000-4000-8000-000000000002', channel: 'email', expires_in: 600, resend_after: 30, dev_code: DEMO_CODE });
+        return call('/v1/me/email/code', { method: 'POST', body: JSON.stringify({ email, locale }) });
+      },
+      /** Confirms the email with its code. Errors: wrong_code, code_expired, email_in_use. */
+      async confirmEmail(challenge: OtpChallenge, code: string, email?: string): Promise<Account> {
+        return confirmContact('/v1/me/email', challenge, code, { email: email ?? null, email_verified: true });
+      },
+      /** Sends an SMS code to a new phone number for the account. */
+      requestPhoneCode(phone: string, locale: 'fr-CA' | 'en-CA' = 'fr-CA'): Promise<OtpChallenge> {
+        if (demo) return Promise.resolve({ challenge_id: '00000000-0000-4000-8000-000000000003', channel: 'sms', expires_in: 600, resend_after: 30, dev_code: DEMO_CODE });
+        return call('/v1/me/phone/code', { method: 'POST', body: JSON.stringify({ phone, locale }) });
+      },
+      /** Replaces the phone number (other devices are signed out). Errors: wrong_code, code_expired, phone_in_use. */
+      async confirmPhone(challenge: OtpChallenge, code: string, phone?: string): Promise<Account> {
+        return confirmContact('/v1/me/phone', challenge, code, { phone: phone ?? null, phone_verified: true });
       },
       /** The stored session, refreshed if its access token has expired. Null when signed out. */
       async restore(): Promise<Session | null> {

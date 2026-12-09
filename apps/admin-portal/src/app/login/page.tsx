@@ -1,73 +1,139 @@
 "use client";
-import { Suspense, useState } from "react";
+import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ApiError, type OtpChallenge } from "@transpo/client";
 import { adminClient } from "../api";
 
-const errors: Record<string, string> = {
-  invalid_email: "Adresse courriel invalide.",
-  wrong_code: "Code incorrect.",
-  code_expired: "Code expiré. Demandez-en un nouveau.",
-  too_many_codes: "Trop de codes demandés. Réessayez dans 15 minutes.",
-  not_staff: "Ce compte n’a pas accès au portail. Demandez à un administrateur de vous ajouter.",
-  account_disabled: "Ce compte est désactivé.",
-  code_not_sent: "Le courriel n’a pas pu être envoyé.",
+type Lang = "fr" | "en";
+
+const T = {
+  fr: {
+    title: "Connexion", sub: "Portail réservé au personnel TransPo. Un code à 6 chiffres vous sera envoyé par courriel.",
+    email: "Courriel professionnel", send: "Recevoir un code", sending: "Envoi…", sentTo: "Code envoyé à", code: "Code à 6 chiffres",
+    expires: "Le code expire dans 10 minutes.", signIn: "Se connecter", checking: "Vérification…", resend: "Renvoyer le code",
+    resendIn: (s: number) => `Renvoyer dans ${s} s`, change: "Changer de courriel", resent: "Nouveau code envoyé. Utilisez le plus récent.",
+    dev: "Développement : code", noCode: "Pas reçu de code ? Le courriel peut prendre une minute. Regardez aussi vos courriels indésirables.",
+    lost: "Vous n’avez plus accès à ce courriel ? Demandez à un administrateur de mettre à jour votre accès.",
+    errors: {
+      invalid_email: "Adresse courriel invalide.", wrong_code: "Code incorrect.", code_expired: "Code expiré. Demandez-en un nouveau.",
+      not_staff: "Ce compte n’a pas accès au portail. Demandez à un administrateur de vous ajouter.", account_disabled: "Ce compte est désactivé.",
+      code_not_sent: "Le courriel n’a pas pu être envoyé. Réessayez.", network: "Impossible de joindre le serveur. Vérifiez votre connexion.",
+    } as Record<string, string>,
+    left: (n: number) => (n === 1 ? "Code incorrect. Il vous reste 1 essai." : `Code incorrect. Il vous reste ${n} essais.`),
+    noMore: "Trop d’essais incorrects. Demandez un nouveau code.",
+    wait: (s: number) => `Attendez ${s} s avant de demander un autre code.`, tooMany: (m: number) => `Trop de codes demandés. Réessayez dans ${m} min.`,
+  },
+  en: {
+    title: "Sign in", sub: "TransPo staff only. We’ll email you a 6-digit code.",
+    email: "Work email", send: "Get a code", sending: "Sending…", sentTo: "Code sent to", code: "6-digit code",
+    expires: "The code expires in 10 minutes.", signIn: "Sign in", checking: "Checking…", resend: "Resend code",
+    resendIn: (s: number) => `Resend in ${s}s`, change: "Change email", resent: "New code sent. Use the latest one.",
+    dev: "Development: code", noCode: "Didn’t get a code? The email can take a minute. Also look in your junk folder.",
+    lost: "Lost access to this email? Ask an admin to update your access.",
+    errors: {
+      invalid_email: "Invalid email address.", wrong_code: "Wrong code.", code_expired: "Code expired. Ask for a new one.",
+      not_staff: "This account has no portal access. Ask an admin to add you.", account_disabled: "This account is disabled.",
+      code_not_sent: "The email could not be sent. Try again.", network: "Cannot reach the server. Check your connection.",
+    } as Record<string, string>,
+    left: (n: number) => (n === 1 ? "Wrong code. 1 try left." : `Wrong code. ${n} tries left.`),
+    noMore: "Too many wrong tries. Ask for a new code.",
+    wait: (s: number) => `Wait ${s}s before asking for another code.`, tooMany: (m: number) => `Too many codes requested. Try again in ${m} min.`,
+  },
 };
-const explain = (e: unknown) => (e instanceof ApiError ? errors[e.code] ?? e.message : "Impossible de joindre l’API.");
+
+function useCountdown(until?: number) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!until) return;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [until]);
+  return until ? Math.max(0, Math.ceil((until - now) / 1000)) : 0;
+}
 
 function LoginForm() {
   const router = useRouter();
   const next = useSearchParams().get("next");
+  const [lang, setLang] = useState<Lang>("fr");
+  const t = T[lang];
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
   const [challenge, setChallenge] = useState<OtpChallenge>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [resent, setResent] = useState(false);
+  const [until, setUntil] = useState<number>();
+  const cooldown = useCountdown(until);
 
-  async function send(e?: React.FormEvent) {
+  useEffect(() => { if (navigator.language?.startsWith("en")) setLang("en"); }, []);
+
+  function explain(e: unknown): { text: string; dead?: boolean } {
+    if (!(e instanceof ApiError)) return { text: t.errors.network };
+    const body = e.body ?? {};
+    const retry = typeof body.retry_after === "number" ? body.retry_after : undefined;
+    if (retry) setUntil(Date.now() + retry * 1000);
+    if (e.code === "wrong_code" && typeof body.attempts_left === "number") return body.attempts_left === 0 ? { text: t.noMore, dead: true } : { text: t.left(body.attempts_left) };
+    if (e.code === "resend_too_soon") return { text: t.wait(retry ?? 30) };
+    if (e.code === "too_many_codes") return { text: t.tooMany(Math.ceil((retry ?? 900) / 60)) };
+    return { text: t.errors[e.code] ?? (e.status >= 500 ? t.errors.network : e.message), dead: e.code === "code_expired" };
+  }
+
+  async function send(e?: React.FormEvent, again = false) {
     e?.preventDefault();
-    setBusy(true); setError(undefined);
-    try { setChallenge(await adminClient().auth.start({ email }, "fr-CA")); setCode(""); }
-    catch (err) { setError(explain(err)); }
+    setBusy(true); setError(undefined); setResent(false);
+    try {
+      const ch = await adminClient().auth.start({ email: email.trim() }, lang === "en" ? "en-CA" : "fr-CA");
+      setChallenge(ch); setCode(""); setResent(again);
+      setUntil(Date.now() + (ch.resend_after ?? 30) * 1000);
+    } catch (err) { setError(explain(err).text); }
     finally { setBusy(false); }
   }
 
-  async function verify(e: React.FormEvent) {
-    e.preventDefault();
-    if (!challenge) return;
+  async function verify(e?: React.FormEvent, value = code) {
+    e?.preventDefault();
+    if (!challenge || value.length !== 6) return;
     setBusy(true); setError(undefined);
     try {
-      await adminClient().auth.verify(challenge, code, { email });
+      await adminClient().auth.verify(challenge, value, { email: email.trim() });
       router.replace(next?.startsWith("/") && !next.startsWith("//") ? next : "/");
     } catch (err) {
-      setError(explain(err));
-      if (err instanceof ApiError && (err.code === "code_expired" || err.code === "not_staff")) setChallenge(undefined);
+      const info = explain(err);
+      setError(info.text); setCode("");
+      if (err instanceof ApiError && err.code === "not_staff") setChallenge(undefined);
     } finally { setBusy(false); }
   }
 
   return (
     <div className="card login">
-      <h1>Connexion</h1>
-      <p className="sub">Portail réservé au personnel TransPo. Un code à 6 chiffres vous sera envoyé par courriel.</p>
-      {error ? <div className="banner danger">{error}</div> : null}
+      <div className="row" style={{ justifyContent: "flex-end", marginBottom: 8 }} role="group" aria-label="Langue / Language">
+        <button type="button" className={lang === "fr" ? "" : "secondary"} onClick={() => setLang("fr")} lang="fr">Français</button>
+        <button type="button" className={lang === "en" ? "" : "secondary"} onClick={() => setLang("en")} lang="en">English</button>
+      </div>
+      <h1>{t.title}</h1>
+      <p className="sub">{t.sub}</p>
+      {error ? <div className="banner danger" role="alert">{error}</div> : null}
       {!challenge ? (
         <form onSubmit={send}>
-          <label htmlFor="email">Courriel</label>
-          <input id="email" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
-          <button type="submit" disabled={busy || !email}>Recevoir un code</button>
+          <label htmlFor="email">{t.email}</label>
+          <input id="email" type="email" autoComplete="email" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)} />
+          <button type="submit" disabled={busy || !email.trim() || cooldown > 0}>{busy ? t.sending : cooldown > 0 ? t.resendIn(cooldown) : t.send}</button>
+          <p className="sub" style={{ marginTop: 18, marginBottom: 0, fontSize: 14 }}>{t.lost}</p>
         </form>
       ) : (
         <form onSubmit={verify}>
-          <p>Code envoyé à <strong>{email}</strong>.</p>
-          {challenge.dev_code ? <div className="banner warn">Développement : code {challenge.dev_code}</div> : null}
-          <label htmlFor="code">Code</label>
-          <input id="code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} autoFocus required
-            value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} />
+          <p>{t.sentTo} <strong>{email.trim()}</strong>.</p>
+          {challenge.dev_code ? <div className="banner warn">{t.dev} {challenge.dev_code}</div> : null}
+          {resent ? <div className="banner">{t.resent}</div> : null}
+          <label htmlFor="code">{t.code}</label>
+          <input id="code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} autoFocus required aria-describedby="code-hint"
+            value={code} onChange={(e) => { const v = e.target.value.replace(/\D/g, "").slice(0, 6); setCode(v); if (v.length === 6) verify(undefined, v); }} />
+          <p id="code-hint" className="sub" style={{ marginTop: -6, fontSize: 14 }}>{t.expires}</p>
           <div className="row">
-            <button type="submit" disabled={busy || code.length !== 6}>Se connecter</button>
-            <button type="button" className="secondary" disabled={busy} onClick={() => send()}>Renvoyer</button>
-            <button type="button" className="secondary" disabled={busy} onClick={() => { setChallenge(undefined); setError(undefined); }}>Changer de courriel</button>
+            <button type="submit" disabled={busy || code.length !== 6}>{busy ? t.checking : t.signIn}</button>
+            <button type="button" className="secondary" disabled={busy || cooldown > 0} onClick={() => send(undefined, true)}>{cooldown > 0 ? t.resendIn(cooldown) : t.resend}</button>
+            <button type="button" className="secondary" disabled={busy} onClick={() => { setChallenge(undefined); setError(undefined); setResent(false); }}>{t.change}</button>
           </div>
+          <p className="sub" style={{ marginTop: 18, marginBottom: 0, fontSize: 14 }}>{t.noCode} {t.lost}</p>
         </form>
       )}
     </div>
