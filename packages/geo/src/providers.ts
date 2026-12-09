@@ -113,7 +113,7 @@ export function mapboxProvider(token: string, f: Fetch = fetch): GeoProvider {
       if (!q.trim()) return [];
       const near = o.near ?? SERVICE_CENTER;
       const u = new URLSearchParams({
-        q, access_token: token, session_token: session.get(), language: o.locale ?? 'fr', country: 'ca', limit: '6',
+        q, access_token: token, session_token: o.session ?? session.get(), language: o.locale ?? 'fr', country: 'ca', limit: '6',
         proximity: `${near.lng},${near.lat}`, bbox, types: 'poi,address,street,place,neighborhood',
       });
       const r = await json<{ suggestions: { mapbox_id: string; name: string; full_address?: string; place_formatted?: string }[] }>(
@@ -122,9 +122,9 @@ export function mapboxProvider(token: string, f: Fetch = fetch): GeoProvider {
     },
     async resolve(s, o: SearchOptions = {}) {
       if (s.place) return s.place;
-      const u = new URLSearchParams({ access_token: token, session_token: session.get(), language: o.locale ?? 'fr' });
+      const u = new URLSearchParams({ access_token: token, session_token: o.session ?? session.get(), language: o.locale ?? 'fr' });
       const r = await json<{ features: Feature[] }>(f, `${api}/search/searchbox/v1/retrieve/${encodeURIComponent(s.id)}?${u}`, { signal: o.signal });
-      session.end();
+      if (!o.session) session.end();
       const x = r.features[0];
       if (!x) throw new GeoError('not_found');
       return toPlace(x);
@@ -170,7 +170,7 @@ export function googleProvider(key: string, f: Fetch = fetch): GeoProvider {
         f, 'https://places.googleapis.com/v1/places:autocomplete', {
           method: 'POST', headers: headers(), signal: o.signal,
           body: JSON.stringify({
-            input: q, sessionToken: session.get(), languageCode: o.locale ?? 'fr', includedRegionCodes: ['ca'],
+            input: q, sessionToken: o.session ?? session.get(), languageCode: o.locale ?? 'fr', includedRegionCodes: ['ca'],
             origin: { latitude: near.lat, longitude: near.lng },
             locationRestriction: { rectangle: { low: { latitude: minLat, longitude: minLng }, high: { latitude: maxLat, longitude: maxLng } } },
           }),
@@ -183,11 +183,11 @@ export function googleProvider(key: string, f: Fetch = fetch): GeoProvider {
     },
     async resolve(s, o: SearchOptions = {}) {
       if (s.place) return s.place;
-      const u = new URLSearchParams({ sessionToken: session.get(), languageCode: o.locale ?? 'fr' });
+      const u = new URLSearchParams({ sessionToken: o.session ?? session.get(), languageCode: o.locale ?? 'fr' });
       const r = await json<{ displayName?: { text: string }; formattedAddress?: string; location?: { latitude: number; longitude: number } }>(
         f, `https://places.googleapis.com/v1/places/${encodeURIComponent(s.id)}?${u}`,
         { headers: headers('id,displayName,formattedAddress,location'), signal: o.signal });
-      session.end();
+      if (!o.session) session.end();
       if (!r.location) throw new GeoError('not_found');
       return { label: r.displayName?.text ?? s.label, address: r.formattedAddress, lat: r.location.latitude, lng: r.location.longitude };
     },
@@ -220,8 +220,50 @@ export function googleProvider(key: string, f: Fetch = fetch): GeoProvider {
   };
 }
 
+// ----------------------------------------------------------------------------- TransPo API
+
+/**
+ * Maps through the TransPo API (`/v1/geo/*`): the vendor key stays on the server, where it can be
+ * locked to the server's IP, and the API applies its own rate limits. Same answers as the vendor
+ * provider the server is configured with.
+ */
+export function apiProvider(baseUrl: string, f: Fetch = fetch, attribution?: string): GeoProvider {
+  const base = baseUrl.replace(/\/$/, '');
+  const session = sessions();
+  const q = (p: Record<string, string | number | undefined>) =>
+    new URLSearchParams(Object.entries(p).flatMap(([k, v]) => (v === undefined ? [] : [[k, String(v)]]))).toString();
+  return {
+    name: 'api',
+    attribution,
+    async search(text, o: SearchOptions = {}) {
+      if (!text.trim()) return [];
+      return json<Suggestion[]>(f, `${base}/v1/geo/search?${q({ q: text, lat: o.near?.lat, lng: o.near?.lng, locale: o.locale, session: o.session ?? session.get() })}`, { signal: o.signal });
+    },
+    async resolve(s, o: SearchOptions = {}) {
+      if (s.place) return s.place;
+      const r = await json<GeoPlace>(f, `${base}/v1/geo/place/${encodeURIComponent(s.id)}?${q({ label: s.label, locale: o.locale, session: o.session ?? session.get() })}`, { signal: o.signal });
+      if (!o.session) session.end();
+      return r;
+    },
+    reverse(at, o: SearchOptions = {}) {
+      return json<GeoPlace>(f, `${base}/v1/geo/reverse?${q({ lat: at.lat, lng: at.lng, locale: o.locale })}`, { signal: o.signal });
+    },
+    route(a, b, o = {}) {
+      return json<RoutePreview>(f, `${base}/v1/geo/route?${q({ from: `${a.lat},${a.lng}`, to: `${b.lat},${b.lng}` })}`, { signal: o.signal });
+    },
+    mapImageUrl({ center, zoom, width, height }: MapImageRequest) {
+      return `${base}/v1/geo/map?${q({ lat: center.lat.toFixed(5), lng: center.lng.toFixed(5), zoom, w: Math.round(width), h: Math.round(height) })}`;
+    },
+  };
+}
+
 export interface GeoConfig {
+  /** google | mapbox | demo | api. `api` goes through the TransPo API (production: the key stays on the server). */
   provider?: string;
+  /** TransPo API base URL, for provider `api`. */
+  apiUrl?: string;
+  /** Attribution to show with provider `api` (the server's vendor, e.g. "Google"). */
+  attribution?: string;
   mapboxToken?: string;
   googleKey?: string;
   fetchImpl?: Fetch;
@@ -231,6 +273,7 @@ export interface GeoConfig {
 export function createGeoProvider(c: GeoConfig = {}): GeoProvider {
   // Wrapped so `fetch` is looked up at call time and keeps its `this` (RN and browsers need that).
   const f: Fetch = c.fetchImpl ?? ((input, init) => fetch(input, init));
+  if (c.provider === 'api' && c.apiUrl) return apiProvider(c.apiUrl, f, c.attribution);
   if (c.provider === 'google' && c.googleKey) return googleProvider(c.googleKey, f);
   if (c.provider === 'mapbox' && c.mapboxToken) return mapboxProvider(c.mapboxToken, f);
   if (!c.provider && c.mapboxToken) return mapboxProvider(c.mapboxToken, f);

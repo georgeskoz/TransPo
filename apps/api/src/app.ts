@@ -14,6 +14,7 @@ import { kvFromEnv } from './live/kv';
 import { LIVE_PREFIX } from './live/hub';
 import { authOptionsFromEnv, registerAuth, requireDriver, requireRole, type AuthOptions } from './auth';
 import { registerDocuments } from './documents';
+import { geoOptionsFromEnv, registerGeo, type GeoOptions } from './geo';
 import { opsOptionsFromEnv, registerOps, type OpsOptions } from './ops';
 import { registerSupport } from './support';
 import { purgeExpiredAccounts, registerAccountDeletion, retryPendingExternal } from './account-deletion';
@@ -77,6 +78,8 @@ export interface BuildOptions {
   platformFeeRate?: number;
   /** Revenu Québec mandatory billing. Default: from the environment (QC_BILLING_PROVIDER...). */
   quebec?: QcBillingConfig;
+  /** Maps for the apps (/v1/geo/*). Default: from the environment (GEO_PROVIDER, GOOGLE_MAPS_API_KEY). */
+  geo?: GeoOptions;
   /** Operations checks (/health/ops). Default: from the environment (OPS_TOKEN). */
   ops?: OpsOptions;
   texts?: TextSender;
@@ -145,6 +148,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   });
 
   const auth = registerAuth(app, opts.db, opts.auth ?? authOptionsFromEnv(process.env, (m) => app.log.info(m)));
+  registerGeo(app, opts.geo ?? geoOptionsFromEnv(process.env));
   const ops = registerOps(app, opts.db, opts.ops ?? opsOptionsFromEnv(process.env));
 
   // ---------------------------------------------------------------- quotes

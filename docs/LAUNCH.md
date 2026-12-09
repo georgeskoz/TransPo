@@ -56,7 +56,7 @@ ops email (for example `ops@<domain>`), not a personal one.
 | 4 | **Twilio** ⏳ | Sign-in codes by SMS (riders, drivers), parcel recipient texts | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` | Days to weeks (toll-free verification) |
 | 5 | **SendGrid** | Sign-in codes by email (staff) | `SENDGRID_API_KEY`, `EMAIL_FROM` | Hours (DNS) |
 | 6 | **Stripe** ⏳ | Card holds, charges, receipts, driver payouts (Connect) | `STRIPE_*`, see [PAYMENTS.md](PAYMENTS.md) | Test mode now; live needs business verification |
-| 7 | **Google Cloud** | Maps: address search in the rider app, road routes for prices and dispatch | `GOOGLE_ROUTES_API_KEY` (server), `EXPO_PUBLIC_GOOGLE_MAPS_KEY` (app) | Minutes |
+| 7 | **Google Cloud** | Maps: address search in the rider app, road routes for prices and dispatch | `GOOGLE_ROUTES_API_KEY`, `GOOGLE_MAPS_API_KEY` (both on the server; no key in the apps) | Minutes |
 | 8 | **Expo / EAS** | Builds the iOS and Android apps, sends push notifications | `eas init` writes the project id | Minutes |
 | 9 | **Apple Developer Program** ⏳ | iOS builds, TestFlight, App Store, push (APNs key) | EAS credentials | Days to weeks for an organisation (needs a D-U-N-S number) |
 | 10 | **Google Play Console** ⏳ | Android builds, internal testing, Play Store | EAS submit | Days (identity checks) |
@@ -87,9 +87,11 @@ until the licences in section 3 are granted; the API refuses live keys without `
 - *Server key* → `GOOGLE_ROUTES_API_KEY`. Enable **Routes API** only; restrict the key to that API
   and to the server's IP address. The API uses it to price every quote on the real road route and to
   rank drivers by driving time. Without it the API refuses to start in production.
-- *App key* → `EXPO_PUBLIC_GOOGLE_MAPS_KEY`. Enable **Places API (New)**, **Geocoding API**,
-  **Routes API** and **Maps Static API**; restrict the key to those four APIs. Set a **daily quota**
-  on each API and a **budget alert**, because this key ships inside the app (see gap B3).
+- *Maps key* → `GOOGLE_MAPS_API_KEY` (also on the server). Enable **Places API (New)**,
+  **Geocoding API**, **Routes API** and **Maps Static API**; restrict the key to those four APIs and
+  to the server's IP address. The rider app's address search, route preview and map go through the
+  API (`/v1/geo/*`, [MAPS.md](MAPS.md)), so this key never ships in an app. Still set a **daily
+  quota** on each API and a **budget alert**.
 
 **Expo / EAS, Apple, Google Play, Firebase.** See [section 5](#5-mobile-apps-test-builds-and-stores).
 
@@ -268,8 +270,7 @@ npx eas-cli@latest login
 npx eas-cli@latest init                       # creates the Expo project, writes its id to app.json
 # Settings per environment (preview and production):
 npx eas-cli@latest env:create --environment preview --name EXPO_PUBLIC_API_URL --value https://api.<domain> --visibility plaintext
-npx eas-cli@latest env:create --environment preview --name EXPO_PUBLIC_MAP_PROVIDER --value google --visibility plaintext   # rider app
-npx eas-cli@latest env:create --environment preview --name EXPO_PUBLIC_GOOGLE_MAPS_KEY --value <app key> --visibility sensitive   # rider app
+npx eas-cli@latest env:create --environment preview --name EXPO_PUBLIC_MAP_PROVIDER --value api --visibility plaintext   # rider app: maps through the API
 npx eas-cli@latest credentials                # iOS: let EAS create certificates and the push key; Android: upload the FCM v1 key
 npx eas-cli@latest build --profile preview --platform all
 ```

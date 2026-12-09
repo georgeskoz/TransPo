@@ -28,6 +28,11 @@ export interface SearchOptions {
   /** Bias results toward this point (usually the other end of the trip, or the map centre). */
   near?: LatLng;
   signal?: AbortSignal;
+  /**
+   * Autocomplete billing session, chosen by the caller. A server that searches for many riders
+   * passes each rider's token; without one the provider keeps its own (one rider per provider).
+   */
+  session?: string;
 }
 
 export interface MapImageRequest {
@@ -43,7 +48,7 @@ export interface MapImageRequest {
  * screens never call a vendor API directly.
  */
 export interface GeoProvider {
-  readonly name: 'demo' | 'mapbox' | 'google';
+  readonly name: 'demo' | 'mapbox' | 'google' | 'api';
   search(query: string, opts?: SearchOptions): Promise<Suggestion[]>;
   /** Turns a suggestion into a place with coordinates (ends the billing session). */
   resolve(s: Suggestion, opts?: SearchOptions): Promise<GeoPlace>;

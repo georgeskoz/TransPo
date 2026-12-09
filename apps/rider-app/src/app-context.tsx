@@ -53,6 +53,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const geo = useMemo(() => createGeoProvider({
     provider: process.env.EXPO_PUBLIC_MAP_PROVIDER,
+    // provider `api`: search, routes and map images go through the TransPo API (no key in the app).
+    apiUrl: process.env.EXPO_PUBLIC_API_URL,
+    attribution: process.env.EXPO_PUBLIC_MAP_ATTRIBUTION ?? 'Google',
     googleKey: process.env.EXPO_PUBLIC_GOOGLE_MAPS_KEY,
     mapboxToken: process.env.EXPO_PUBLIC_MAPBOX_TOKEN,
   }), []);
