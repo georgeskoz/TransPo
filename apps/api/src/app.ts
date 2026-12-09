@@ -15,6 +15,9 @@ import { paymentErrorResponse, registerPayments } from './payments/routes';
 import { Notifier, pushSenderFromEnv, type PushSender } from './push';
 import { RoutingUnavailableError, routingFromEnv, type RouteProvider } from './routing';
 import type { EtaProvider } from '@transpo/dispatch';
+import { QcBilling, qcBillingConfigFromEnv, type QcBillingConfig } from './quebec/billing';
+import { QuebecReports } from './quebec/reports';
+import { registerQuebec } from './quebec/routes';
 
 export { roughRoute, type RouteProvider } from './routing';
 
@@ -51,6 +54,8 @@ export interface BuildOptions {
   payments?: Omit<PaymentsConfig, 'log'> | null;
   /** Platform commission as a fraction of the pre-tax fare. Default: PLATFORM_FEE_RATE. */
   platformFeeRate?: number;
+  /** Revenu Québec mandatory billing. Default: from the environment (QC_BILLING_PROVIDER...). */
+  quebec?: QcBillingConfig;
 }
 
 export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnType<typeof registerLive>; payments: PaymentsService | null } {
@@ -145,7 +150,19 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     });
     return { rules: tax, metered };
   }
-  const payments = payCfg ? new PaymentsService(opts.db, { ...payCfg, log: (m, x) => app.log.warn(x ?? {}, m) }, tripPricing) : null;
+  // Quebec: Revenu Québec transactions for every invoice and credit note of a Quebec ride.
+  const qcBilling = new QcBilling(opts.db, opts.quebec ?? qcBillingConfigFromEnv(), (m, x) => app.log.warn(x ?? {}, m));
+  const payments = payCfg ? new PaymentsService(opts.db, {
+    ...payCfg,
+    log: (m, x) => app.log.warn(x ?? {}, m),
+    afterReceipt: async (id) => { await qcBilling.recordInvoice(id); },
+    afterRefund: async (id, refundId) => { await qcBilling.recordCreditNote(id, refundId); },
+    receiptExtras: (id) => qcBilling.receiptExtras(id),
+  }, tripPricing) : null;
+  // MEV-WEB unreachable: transactions wait and are retried (Revenu Québec allows 48 hours).
+  const qcTimer = setInterval(() => { qcBilling.retryPending().catch((e) => app.log.error(e, 'qc billing retry')); }, 5 * 60_000);
+  qcTimer.unref();
+  app.addHook('onClose', async () => clearInterval(qcTimer));
 
   app.post('/v1/quotes', async (req, reply) => {
     const p = await price(QuoteBody.parse(req.body));
@@ -163,7 +180,19 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   }
   const release = (id: string) => { payments?.releaseTrip(id).catch((e) => app.log.error(e)); };
   const live = registerLive(app, { db: opts.db, repo, options: { eta, ...opts.live, onUnfulfilled: release }, notifier, payments });
-  registerV2(app, { db: opts.db, repo, store, price: (b) => price(QuoteBody.parse(b)), onTripCreated: (id) => live.dispatcher.start(id), payments });
+  registerV2(app, {
+    db: opts.db, repo, store, payments, onTripCreated: (id) => live.dispatcher.start(id),
+    price: async (b) => {
+      const body = QuoteBody.parse(b);
+      const p = await price(body);
+      // Quebec rides need Revenu Québec billing: production refuses to book them until it is in place.
+      if (!('error' in p && p.error) && body.service_type === 'taxi' && !qcBilling.ridesEnabled && p.chain.some((c) => c.code === 'CA-QC')) {
+        return { error: { status: 422, body: { error: 'quebec_rides_unavailable', detail: 'Rides from Quebec open once Revenu Québec billing is certified.' } } } as const;
+      }
+      return p;
+    },
+  });
+  registerQuebec(app, { db: opts.db, billing: qcBilling, reports: new QuebecReports(opts.db, quebecReportOptions(process.env)) });
   registerPayments(app, { db: opts.db, payments, onAuthorized: (id) => live.dispatcher.start(id) });
 
   registerDocuments(app, { db: opts.db, store });
@@ -187,7 +216,19 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     if (mode !== 'offline' && d.status !== 'approved') {
       return reply.status(403).send({ error: 'account_not_approved', status: d.status });
     }
+    if (wantsTaxi) {
+      // Quebec: rides go in a car on the répondant's register (CTQ), so a Quebec taxi driver needs a verified one.
+      const qc = (await opts.db.query(
+        `SELECT EXISTS (SELECT 1 FROM driver_permits p JOIN jurisdictions j ON j.id = p.jurisdiction_id
+                         WHERE p.driver_id = d.id AND p.verified_status = 'verified' AND (j.code = 'CA-QC' OR j.code LIKE 'CA-QC-%')) AS serves_qc,
+                v.registered_at IS NOT NULL AND v.struck_off_at IS NULL AS car_ok
+           FROM drivers d LEFT JOIN vehicles v ON v.id = d.current_vehicle_id WHERE d.id = $1`, [driverId])).rows[0];
+      if (qc?.serves_qc && !qc.car_ok) {
+        return reply.status(403).send({ error: 'vehicle_not_registered', detail: 'Your car must be verified before you take rides in Quebec.' });
+      }
+    }
     const updated = await repo.setDriverMode(driverId, mode); // DB CHECK constraints are the final backstop
+    await qcBilling.shiftChanged(driverId, mode !== 'offline');
     await live.dispatcher.refreshDriver(driverId);
     return updated;
   });
@@ -224,7 +265,10 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
       return reply.status(409).send({ error: 'documents_not_reviewed', verified: docs.verified, pending: docs.pending });
     }
     const row = (await opts.db.query(
-      `UPDATE drivers SET status = $2, active_mode = CASE WHEN $2 = 'suspended' THEN 'offline' ELSE active_mode END
+      `UPDATE drivers SET status = $2, active_mode = CASE WHEN $2 = 'suspended' THEN 'offline' ELSE active_mode END,
+              -- Approval after document review is the moment the driver joins the CTQ register (s. 27).
+              registered_at = CASE WHEN $2 = 'approved' THEN COALESCE(registered_at, now()) ELSE registered_at END,
+              conditions_verified_at = CASE WHEN $2 = 'approved' THEN now() ELSE conditions_verified_at END
         WHERE id = $1 RETURNING id, status, active_mode, taxi_approved`, [id, status])).rows[0];
     if (!row) return reply.status(404).send({ error: 'driver_not_found' });
     await live.dispatcher.refreshDriver(id);
@@ -243,6 +287,20 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   });
 
   return Object.assign(app, { live, payments });
+}
+
+/** CTQ operator identifier and Quick Method rates for the Quebec reports. */
+export function quebecReportOptions(env: Record<string, string | undefined>) {
+  const rate = (v: string | undefined, d: number) => {
+    if (!v) return d;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0 || n >= 0.2) throw new Error('QC_QUICK_METHOD_* must be a fraction, e.g. 0.036');
+    return n;
+  };
+  return {
+    operatorId: env.CTQ_OPERATOR_ID || null,
+    quickMethod: { gst: rate(env.QC_QUICK_METHOD_GST, 0.036), qst: rate(env.QC_QUICK_METHOD_QST, 0.066) },
+  };
 }
 
 /** CORS_ORIGIN as a list. Production must name its origins. */

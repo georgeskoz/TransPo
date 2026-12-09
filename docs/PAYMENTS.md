@@ -28,7 +28,7 @@ money is available.
 
 ```
 driver share = fare + surcharges − platform commission      (PLATFORM_FEE_RATE × pre-tax fare)
-             + sales tax on the fare                         (only when PAYMENTS_TAX_REMITTER=driver)
+             + sales tax on the fare                         (only when the remitter is `driver`)
              + tip
 ```
 
@@ -40,7 +40,11 @@ platform, which remits them.
 first dollar. The receipt then shows the driver's tax numbers, which they enter in the driver app
 (Compte → Versements). `platform` means TransPo files the tax (for example under an agency
 arrangement). Drivers then receive no tax, and receipts show TransPo's numbers.
-**Have your accountant confirm which applies in Ontario and in Quebec before launch.**
+`agent` means the driver is the supplier (their numbers on the receipt) but TransPo collects and
+remits the tax for them. **Quebec rides always use `QC_TAX_REMITTER` (default `agent`)**: a
+répondant that collects fares by card needs an agreement with Revenu Québec to do exactly that,
+see [QUEBEC.md](QUEBEC.md).
+**Have your accountant confirm which applies in Ontario before launch.**
 
 ### Drivers who haven't finished payout setup
 
@@ -89,7 +93,8 @@ stand-in. The rider app then shows "Ajouter une carte de test" instead of Stripe
 | `PAYMENTS_PROVIDER` | `stripe`, `fake` (local only) or `off`. Default: `stripe` when `STRIPE_SECRET_KEY` is set, else `off`. With `off`, bookings need no card (as before). Production must use `stripe`. |
 | `STRIPE_SECRET_KEY` / `STRIPE_PUBLISHABLE_KEY` / `STRIPE_WEBHOOK_SECRET` | From the Stripe Dashboard. |
 | `STRIPE_ALLOW_LIVE` | `1` to accept `sk_live_` keys. |
-| `PAYMENTS_TAX_REMITTER` | `driver` (default) or `platform`, see above. |
+| `PAYMENTS_TAX_REMITTER` | `driver` (default), `platform` or `agent`, see above. Ontario and the rest of Canada. |
+| `QC_TAX_REMITTER` | Same, for rides that start in Quebec. Default `agent` (see [QUEBEC.md](QUEBEC.md)). |
 | `PLATFORM_FEE_RATE` | Commission as a fraction of the pre-tax fare. |
 | `PLATFORM_LEGAL_NAME`, `PLATFORM_GST_HST_NUMBER`, `PLATFORM_QST_NUMBER` | Printed on receipts. |
 | `DRIVER_PAYOUT_RETURN_URL`, `DRIVER_PAYOUT_REFRESH_URL` | Where Stripe sends drivers after onboarding. Default `transpodriver://payouts`. Use an `https://` page if Stripe refuses the app scheme. |

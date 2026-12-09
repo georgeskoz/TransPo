@@ -95,7 +95,32 @@ export interface CardSetup {
   customer_session_client_secret: string | null;
 }
 
-export interface ReceiptLine { code: string; label: string; amount_cents: number }
+export interface ReceiptLine { code: string; label: string; label_fr?: string; label_en?: string; amount_cents: number }
+
+/** Revenu Québec mandatory-billing mentions on a Quebec ride's invoice. */
+export interface QcInvoice {
+  pricing_type: 'taximeter' | 'application' | 'odometer' | 'regulated_fixed';
+  pricing_type_label: string;
+  pricing_type_short: string;
+  tax_mention: string;
+  payment_mention: string;
+  document_label: string;
+}
+export interface QcTransaction {
+  sev_number: number;
+  device_id: string;
+  recorded_at: string;
+  status: 'pending' | 'transmitted' | 'failed';
+  simulated: boolean;
+  rq_transaction_id: string | null;
+  rq_processed_at: string | null;
+  /** "PROBLÈME DE COMMUNICATION" (not sent yet) or the simulation notice; null once Revenu Québec has it. */
+  notice: string | null;
+  qr_url: string | null;
+  /** PNG data URL of the QR code. */
+  qr_png: string | null;
+  online_link_label: string;
+}
 
 export interface Receipt {
   receipt_number: number;
@@ -109,11 +134,38 @@ export interface Receipt {
   total_cents: number;
   upfront_total_cents: number;
   capped_by_meter: boolean;
+  /** 'fr' for Quebec receipts (French first). */
+  primary_language?: 'fr' | null;
+  subtotal_cents?: number;
+  tax_remitter?: 'driver' | 'platform' | 'agent';
+  qc_invoice?: QcInvoice | null;
+  qc_transaction?: QcTransaction | null;
   supplier: { name: string | null; gst_hst_number: string | null; qst_number: string | null };
   platform: { name: string; gst_hst_number: string | null; qst_number: string | null };
   tip_after_trip_cents: number;
   refunds: { amount_cents: number; reason: string; status: string; created_at: string }[];
   net_paid_cents: number;
+}
+
+export interface DriverVehicle {
+  id: string; owner_name: string; owner_contact: string | null; owner_identifier: string | null; registration_record_number: string | null;
+  plate: string; vin: string; make: string; model: string; model_year: number; odometer_km: number | null;
+  category: 'sedan' | 'adapted' | 'accessible' | 'limousine'; has_taximeter: boolean; has_domelight: boolean;
+  engine_type: 'electric' | 'plug_in_hybrid' | 'hybrid' | 'gasoline' | 'diesel' | 'other'; low_emission: boolean;
+  status: 'pending' | 'registered' | 'struck_off'; registered_at: string | null; struck_off_at: string | null;
+}
+export interface VehicleInput {
+  owner_name: string; owner_contact?: string; owner_identifier?: string; registration_record_number?: string;
+  plate: string; vin: string; make: string; model: string; model_year: number; odometer_km?: number;
+  category?: DriverVehicle['category']; has_taximeter?: boolean; has_domelight?: boolean; engine_type: DriverVehicle['engine_type'];
+  licence_file_number?: string;
+}
+export type QuebecReportKind = 'ctq-trips' | 'trip-register' | 'adapted-requests' | 'vehicles' | 'drivers' | 'driver-tax' | 'redevance';
+export interface QuebecReport { title: string; period?: string; columns: string[]; rows: (string | number)[][]; warnings: string[]; totals?: Record<string, string | number> }
+export interface QuebecBillingStatus {
+  recorder: string; certified: boolean; rides_enabled: boolean; device_id: string;
+  transmitted: number; simulated: number; waiting: number; overdue: number;
+  waiting_list: { id: string; sev_number: number; trip_id: string; kind: string; status: string; attempts: number; last_error: string | null; created_at: string; transmit_by: string; total_cents: number }[];
 }
 
 export interface AdminTripPayments {
@@ -496,6 +548,14 @@ export function createClient(opts: ClientOptions = {}) {
       if (!res.ok) throw new ApiError(res.status, 'upload_failed');
       return { storage_key: up.storage_key };
     },
+    /** Driver: the car on the répondant's register (needed for Quebec rides) and the licence file number. */
+    myVehicle(): Promise<{ vehicle: DriverVehicle | null; licence_file_number: string | null }> {
+      return demo ? Promise.resolve({ vehicle: null, licence_file_number: null }) : call('/v1/drivers/me/vehicle');
+    },
+    saveVehicle(v: VehicleInput): Promise<{ vehicle: DriverVehicle; licence_file_number: string | null }> {
+      if (demo) return Promise.resolve({ vehicle: { id: 'demo', owner_contact: null, owner_identifier: null, registration_record_number: null, odometer_km: null, category: 'sedan', has_taximeter: false, has_domelight: false, low_emission: false, status: 'pending', registered_at: null, struck_off_at: null, ...v }, licence_file_number: v.licence_file_number ?? null });
+      return call('/v1/drivers/me/vehicle', { method: 'PUT', body: JSON.stringify(v) });
+    },
     myDocuments(): Promise<DriverDocument[]> {
       return demo ? Promise.resolve([]) : call('/v1/drivers/me/documents');
     },
@@ -583,6 +643,16 @@ export function createClient(opts: ClientOptions = {}) {
         call<{ id: string; amount_cents: number; reversal_cents: number; status: string }>(`/v1/admin/trips/${tripId}/refunds`, { method: 'POST', body: JSON.stringify(p) }),
       receipt: (tripId: string) => call<Receipt>(`/v1/trips/${tripId}/receipt`),
       retryPayouts: () => call<{ retried: number }>('/v1/admin/payouts/retry', { method: 'POST', body: '{}' }),
+      /** Cars on the register: pending (waiting for verification), registered, struck off. */
+      vehicles: (status?: DriverVehicle['status']) =>
+        call<({ vehicle: DriverVehicle; driver_id: string | null; driver_name: string | null; licence_file_number: string | null })[]>(`/v1/admin/vehicles${status ? `?status=${status}` : ''}`),
+      verifyVehicle: (id: string) => call<{ vehicle: DriverVehicle }>(`/v1/admin/vehicles/${id}/verify`, { method: 'POST', body: '{}' }),
+      strikeOffVehicle: (id: string) => call<{ vehicle: DriverVehicle }>(`/v1/admin/vehicles/${id}/strike-off`, { method: 'POST', body: '{}' }),
+      /** Quebec reports (CTQ, SAAQ, Revenu Québec). period: '2026-Q4' or '2026-11' (not needed for the registers). */
+      quebecReport: (kind: QuebecReportKind, period?: string) =>
+        call<QuebecReport>(`/v1/admin/quebec/reports/${kind}${period ? `?period=${encodeURIComponent(period)}` : ''}`),
+      quebecBilling: () => call<QuebecBillingStatus>('/v1/admin/quebec/billing'),
+      retryQuebecBilling: () => call<{ retried: number }>('/v1/admin/quebec/billing/retry', { method: 'POST', body: '{}' }),
       /** Resolves a document URL from permitDocument for use in <img>/<a>. */
       absoluteUrl: (url: string) => (url.startsWith('/') ? `${base}${url}` : url),
     },

@@ -291,7 +291,10 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
         if (!ok.rowCount) { await client.query('ROLLBACK'); return reply.status(422).send({ error: 'wrong_delivery_pin' }); }
       }
       const upd = await client.query(
-        `UPDATE trips SET status = $3, completed_at = CASE WHEN $3 = 'completed' THEN now() ELSE completed_at END
+        `UPDATE trips SET status = $3, completed_at = CASE WHEN $3 = 'completed' THEN now() ELSE completed_at END,
+                -- The ride starts when the passenger (or parcel) is aboard, in the driver's registered car (CTQ trip report).
+                started_at = CASE WHEN $3 IN ('in_progress', 'picked_up') THEN COALESCE(started_at, now()) ELSE started_at END,
+                vehicle_id = CASE WHEN $3 IN ('in_progress', 'picked_up') THEN COALESCE(vehicle_id, (SELECT current_vehicle_id FROM drivers WHERE id = $2)) ELSE vehicle_id END
           WHERE id = $1 AND driver_id = $2 AND status = $4 RETURNING id`, [id, driverId, body.status, row.status]);
       if (!upd.rowCount) { await client.query('ROLLBACK'); return reply.status(409).send({ error: 'trip_changed' }); }
       await client.query('COMMIT');

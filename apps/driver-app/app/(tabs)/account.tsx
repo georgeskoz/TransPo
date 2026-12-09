@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Banner, Button, Card, Field, Label, Row, Screen, Segmented, Title } from '@transpo/ui';
 import { useDriver } from '@/src/driver-context';
 import { Payouts } from '@/src/payouts';
+import { VehicleCard } from '@/src/vehicle';
 
 export default function AccountScreen() {
   const { s, locale, setLocale, api, account, setAccount, driver, signOut } = useDriver();
@@ -29,6 +30,7 @@ export default function AccountScreen() {
         {saved ? <Banner text={s.saved} /> : null}
       </Card>
       {driver ? <Payouts /> : null}
+      {driver?.driver_class === 'taxi_and_delivery' && !api.demo ? <VehicleCard /> : null}
       <Card>
         <Label>Langue / Language</Label>
         <Segmented

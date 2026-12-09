@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { driverShare, finalCharge, reversalFor, type Quote, type TaxRemitter, type TaxRules } from '@transpo/pricing';
+import { driverShare, fareTaxes, finalCharge, isQuebec, reversalFor, type Quote, type TaxRemitter, type TaxRules } from '@transpo/pricing';
 import { GatewayError, type GatewayEvent, type IntentResult, type PaymentGateway, type PayoutAccountStatus } from './gateway';
 import { buildReceipt } from './receipts';
 
@@ -27,11 +27,21 @@ export interface PaymentsConfig {
   gateway: PaymentGateway;
   /** Who files the sales tax on fares; see TaxRemitter. */
   taxRemitter: TaxRemitter;
+  /**
+   * The same for trips that start in Quebec. Default 'agent': a répondant that collects fares
+   * electronically must have an agreement with Revenu Québec to collect and remit GST/QST for its drivers.
+   */
+  quebecTaxRemitter?: TaxRemitter;
   /** Where Stripe sends drivers back to after onboarding (deep link or web page). */
   driverReturnUrl: string;
   driverRefreshUrl: string;
   platform: { name: string; gst_hst_number: string | null; qst_number: string | null };
   log?: (msg: string, extra?: Record<string, unknown>) => void;
+  /** Called once a receipt exists / a refund went through (Quebec mandatory billing hooks in). */
+  afterReceipt?: (tripId: string) => Promise<void>;
+  afterRefund?: (tripId: string, refundId: string) => Promise<void>;
+  /** Extra fields shown with a receipt when it is read (Revenu Québec transaction details). */
+  receiptExtras?: (tripId: string) => Promise<Record<string, unknown> | null>;
 }
 
 export class PaymentError extends Error {
@@ -178,8 +188,10 @@ export class PaymentsService {
     await this.issueReceipt(tripId);
     if (trip.driver_id) {
       rules ??= (await this.pricing(trip, null)).rules;
-      const share = driverShare(final, rules, this.cfg.taxRemitter);
-      await this.queueTransfer(fresh.id, tripId, trip.driver_id, share.amount_cents, share);
+      const share = driverShare(final, rules, await this.remitterFor(tripId));
+      // GST/QST on the fare, kept with the transfer for the drivers' tax statements (Quebec agent model).
+      const ft = fareTaxes(final, rules);
+      await this.queueTransfer(fresh.id, tripId, trip.driver_id, share.amount_cents, { ...share, platform_fee_cents: final.driver_payout.platform_fee_cents, fare_gst_cents: ft.gst_cents, fare_qst_cents: ft.qst_cents });
     }
     return { status: 'captured' as const, charged_cents: fresh.captured_cents };
   }
@@ -237,6 +249,7 @@ export class PaymentsService {
     if (status !== 'failed') {
       await this.db.query(`UPDATE payments SET refunded_cents = refunded_cents + $2, updated_at = now() WHERE id = $1`, [pay.id, amount]);
     }
+    if (status !== 'failed') await this.hook('afterRefund', () => this.cfg.afterRefund?.(input.trip_id, row.id));
     if (reversal > 0 && status !== 'failed') {
       if (tr.status === 'sent') {
         await this.gateway.reverseTransfer({ transfer_id: tr.stripe_transfer_id, amount_cents: reversal, idempotency_key: `reversal:${row.id}` });
@@ -358,8 +371,24 @@ export class PaymentsService {
          FROM trips t JOIN jurisdictions j ON j.id = t.jurisdiction_id
          LEFT JOIN drivers d ON d.id = t.driver_id LEFT JOIN users du ON du.id = d.user_id
         WHERE t.id = $1`, [tripId])).rows[0];
-    const payload = buildReceipt(t, { remitter: this.cfg.taxRemitter, platform: this.cfg.platform });
+    const payload = buildReceipt(t, { remitter: this.remitterForCode(t.jurisdiction_code), platform: this.cfg.platform });
     await this.db.query(`INSERT INTO receipts (trip_id, payload) VALUES ($1, $2) ON CONFLICT (trip_id) DO NOTHING`, [tripId, payload]);
+    await this.hook('afterReceipt', () => this.cfg.afterReceipt?.(tripId));
+  }
+
+  /** Who remits the tax on a trip's fare: Quebec trips follow quebecTaxRemitter. */
+  remitterForCode(jurisdictionCode: string): TaxRemitter {
+    return isQuebec(jurisdictionCode) ? (this.cfg.quebecTaxRemitter ?? 'agent') : this.cfg.taxRemitter;
+  }
+
+  private async remitterFor(tripId: string): Promise<TaxRemitter> {
+    const j = (await this.db.query(`SELECT j.code FROM trips t JOIN jurisdictions j ON j.id = t.jurisdiction_id WHERE t.id = $1`, [tripId])).rows[0];
+    return this.remitterForCode(j?.code ?? '');
+  }
+
+  /** A hook failure (e.g. Revenu Québec unreachable) never undoes a payment; it is logged and retried elsewhere. */
+  private async hook(name: string, fn: () => Promise<unknown> | undefined) {
+    try { await fn(); } catch (e) { this.log(`payments: ${name} failed`, { error: (e as Error).message }); }
   }
 
   async receipt(tripId: string) {
@@ -371,7 +400,9 @@ export class PaymentsService {
         WHERE r.trip_id = $1 AND r.status <> 'failed' ORDER BY r.created_at`, [tripId])).rows;
     const tipCents = tip?.status === 'captured' ? tip.captured_cents : 0;
     const refunded = refunds.reduce((s, x) => s + x.amount_cents, 0);
+    const extras = this.cfg.receiptExtras ? await this.cfg.receiptExtras(tripId).catch(() => null) : null;
     return {
+      ...extras,
       receipt_number: Number(r.receipt_number), issued_at: r.issued_at, ...r.payload,
       tip_after_trip_cents: tipCents,
       refunds: refunds.map((x) => ({ amount_cents: x.amount_cents, reason: x.reason, status: x.status, created_at: x.created_at, kind: x.kind })),

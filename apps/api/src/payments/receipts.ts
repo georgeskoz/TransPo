@@ -1,16 +1,39 @@
-import type { Quote, TaxRemitter } from '@transpo/pricing';
+import { isQuebec, QC_PRICING_TYPES, qcPricingType, type Quote, type TaxRemitter } from '@transpo/pricing';
 
-export interface ReceiptLine { code: string; label: string; amount_cents: number }
+export interface ReceiptLine { code: string; label: string; label_fr: string; label_en: string; amount_cents: number }
+
+/** French and English names of the receipt lines we know. Unknown codes keep the tariff's own label. */
+const LABELS: Record<string, { fr: string; en: string }> = {
+  FARE_TAXI: { fr: 'Course', en: 'Fare' },
+  FARE_PARCEL: { fr: 'Livraison', en: 'Delivery' },
+  TIP: { fr: 'Pourboire', en: 'Tip' },
+  GST: { fr: 'TPS', en: 'GST' },
+  QST: { fr: 'TVQ', en: 'QST' },
+  HST: { fr: 'TVH', en: 'HST' },
+  QC_REDEVANCE: { fr: 'Redevance – transport rémunéré de personnes', en: 'Remunerated passenger transportation dues' },
+  OTT_PTC_ACCESSIBILITY: { fr: "Frais d'accessibilité (Ottawa)", en: 'Accessibility fee (Ottawa)' },
+};
+
+function line(code: string, fallback: string, amount: number, labelCode = code): ReceiptLine {
+  const l = LABELS[labelCode];
+  // Tax lines keep their rate, e.g. "TPS 5%" / "GST 5%".
+  const rate = /\s([\d.]+%)$/.exec(fallback)?.[1];
+  const fr = l ? (rate ? `${l.fr} ${rate.replace('.', ',')}` : l.fr) : fallback;
+  const en = l ? (rate ? `${l.en} ${rate}` : l.en) : fallback;
+  return { code, label: en, label_fr: fr, label_en: en, amount_cents: amount };
+}
 
 /**
  * The receipt stored when a fare is captured. Receipts are immutable: refunds and tips added later
- * are shown next to it (see PaymentsService.receipt), never written into it.
- * Lines are bilingual-ready codes plus labels; apps translate the codes they know.
+ * are shown next to it (see PaymentsService.receipt), never written into it, and so are the
+ * Revenu Québec transaction details for Quebec rides (see quebec/billing.ts).
+ * Every line carries French and English labels. Quebec receipts are French first (Charter of the
+ * French language: French at least as prominent as any other language).
  */
 export function buildReceipt(
   t: {
     id: string; service_type: 'taxi' | 'parcel'; operator_type: string; pickup_address: string | null; dropoff_address: string | null;
-    requested_at: Date; completed_at: Date | null; distance_m: number; quote: Quote; final_quote: (Quote & { capped_by_meter?: boolean }) | null;
+    requested_at: Date; completed_at: Date | null; distance_m: number; quote: Quote; final_quote: (Quote & { capped_by_meter?: boolean; pricing_basis?: string }) | null;
     charged_cents: number | null; jurisdiction_code: string; driver_name: string | null;
     driver_gst_hst_number: string | null; driver_qst_number: string | null;
   },
@@ -18,20 +41,26 @@ export function buildReceipt(
 ) {
   const q = t.final_quote ?? t.quote;
   const lines: ReceiptLine[] = [
-    { code: 'FARE', label: t.service_type === 'taxi' ? 'Fare' : 'Delivery', amount_cents: q.fare_cents },
-    ...q.surcharges,
-    ...q.fees,
-    ...q.taxes.filter((x) => x.amount_cents !== 0),
+    line('FARE', t.service_type === 'taxi' ? 'Fare' : 'Delivery', q.fare_cents, t.service_type === 'taxi' ? 'FARE_TAXI' : 'FARE_PARCEL'),
+    ...q.surcharges.map((s) => line(s.code, s.label, s.amount_cents)),
+    ...q.fees.map((f) => line(f.code, f.label, f.amount_cents)),
+    ...q.taxes.filter((x) => x.amount_cents !== 0).map((x) => line(x.code, x.label, x.amount_cents)),
   ];
-  if (q.tip_cents) lines.push({ code: 'TIP', label: 'Tip', amount_cents: q.tip_cents });
-  // Who the tax numbers belong to: the supplier who files the tax on the fare.
-  const supplier = opts.remitter === 'driver'
+  if (q.tip_cents) lines.push(line('TIP', 'Tip', q.tip_cents));
+  // Who the tax numbers belong to: the supplier of the ride. That is the driver, unless the
+  // platform itself is the supplier; as the driver's agent (Quebec) it only remits for them.
+  const supplier = opts.remitter !== 'platform'
     ? { name: t.driver_name, gst_hst_number: t.driver_gst_hst_number, qst_number: t.driver_qst_number }
     : { name: opts.platform.name, gst_hst_number: opts.platform.gst_hst_number, qst_number: opts.platform.qst_number };
+  const quebec = isQuebec(t.jurisdiction_code);
+  const passenger = t.service_type === 'taxi';
+  const pricingType = qcPricingType(q, t.service_type);
   return {
     trip_id: t.id,
     service_type: t.service_type,
     jurisdiction_code: t.jurisdiction_code,
+    /** Language to print first. Quebec receipts are French first; elsewhere the reader's language. */
+    primary_language: quebec ? 'fr' : null,
     pickup_address: t.pickup_address,
     dropoff_address: t.dropoff_address,
     requested_at: t.requested_at,
@@ -39,6 +68,7 @@ export function buildReceipt(
     distance_m: t.distance_m,
     currency: 'CAD',
     lines,
+    /** Before tax; includes regulatory fees such as the redevance (Revenu Québec wants it that way). */
     subtotal_cents: q.subtotal_cents,
     tax_total_cents: q.tax_total_cents,
     total_cents: t.charged_cents ?? q.total_cents,
@@ -47,7 +77,21 @@ export function buildReceipt(
     upfront_total_cents: t.quote.total_cents,
     capped_by_meter: !!t.final_quote?.capped_by_meter,
     supplier,
+    tax_remitter: opts.remitter,
     /** Regulatory fees are collected and remitted by the platform. */
     platform: opts.platform,
+    /**
+     * Quebec passenger rides: the mentions Revenu Québec's mandatory billing asks for. The
+     * transaction numbers and QR code come from the sales-recording transaction, added when read.
+     */
+    qc_invoice: quebec && passenger ? {
+      pricing_type: pricingType,
+      pricing_type_label: QC_PRICING_TYPES[pricingType].long,
+      pricing_type_short: QC_PRICING_TYPES[pricingType].short,
+      // F = GST applies, P = QST applies; FP = both.
+      tax_mention: 'FP',
+      payment_mention: 'Paiement : carte de crédit (application)',
+      document_label: 'Facture originale – Payée',
+    } : null,
   };
 }

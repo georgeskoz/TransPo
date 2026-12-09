@@ -20,6 +20,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             <Link href="/drivers">Chauffeurs</Link>
             <Link href="/permits">Permis à vérifier</Link>
             <Link href="/payments">Paiements</Link>
+            <Link href="/quebec">Québec</Link>
           </nav>
           <AccountBox />
         </header>

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Text } from 'react-native';
+import { Image, Linking, Text } from 'react-native';
 import { Banner, Button, Divider, Row, colors } from '@transpo/ui';
 import { money, type Receipt } from '@transpo/client';
 import { useApp } from './app-context';
@@ -27,18 +27,40 @@ export function TripReceipt({ tripId }: { tripId: string }) {
   }
 
   if (!r) return <>{note ? <Banner text={note.text} tone={note.tone} /> : null}<Button title={s.viewReceipt} variant="secondary" onPress={load} loading={busy} /></>;
-  const label = (code: string, fallback: string) => (code === 'FARE' ? s.fare : code === 'TIP' ? s.tip : fallback);
+  // Quebec receipts are French first, with the English name after it.
+  const fr = r.primary_language === 'fr';
+  const label = (l: Receipt['lines'][number]) => {
+    if (fr && l.label_fr) return locale === 'en' && l.label_en && l.label_en !== l.label_fr ? `${l.label_fr} / ${l.label_en}` : l.label_fr;
+    const own = locale === 'en' ? l.label_en : l.label_fr;
+    return own ?? (l.code === 'FARE' ? s.fare : l.code === 'TIP' ? s.tip : l.label);
+  };
+  const qi = r.qc_invoice;
+  const qt = r.qc_transaction;
   return (
     <>
       <Divider />
       <Text style={{ fontWeight: '700' }}>{s.receiptNumber} {r.receipt_number}</Text>
-      {r.lines.map((l) => <Row key={l.code} label={label(l.code, l.label)} value={money(l.amount_cents, locale)} />)}
+      {qi ? <Text style={{ color: colors.muted, fontSize: 13 }}>{qi.pricing_type_label} · {qi.tax_mention}</Text> : null}
+      {r.lines.map((l) => <Row key={l.code} label={label(l)} value={money(l.amount_cents, locale)} />)}
       <Row label={s.paid} value={money(r.total_cents, locale)} strong />
       {r.capped_by_meter ? <Text style={{ color: colors.muted }}>{s.cappedByMeter}</Text> : null}
       {r.tip_after_trip_cents ? <Row label={s.tip} value={money(r.tip_after_trip_cents, locale)} /> : null}
       {r.refunds.map((x, i) => <Row key={i} label={`${s.refunded} · ${x.reason}`} value={`−${money(x.amount_cents, locale)}`} />)}
       {r.refunds.length || r.tip_after_trip_cents ? <Row label={s.netPaid} value={money(r.net_paid_cents, locale)} strong /> : null}
       {r.supplier.gst_hst_number ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.supplier}: {r.supplier.name ?? '—'} · {s.taxNumbers} {r.supplier.gst_hst_number}{r.supplier.qst_number ? ` · TVQ/QST ${r.supplier.qst_number}` : ''}</Text> : null}
+      {qi && qt ? (
+        <>
+          <Text style={{ color: colors.muted, fontSize: 13 }}>{qi.payment_mention} · {qi.document_label}</Text>
+          <Text style={{ color: colors.muted, fontSize: 13 }}>No transaction SEV {qt.sev_number} · {qt.device_id}</Text>
+          {qt.notice ? <Text style={{ fontWeight: '700' }}>{qt.notice}</Text> : (
+            <>
+              {qt.qr_png ? <Image source={{ uri: qt.qr_png }} style={{ width: 120, height: 120 }} accessibilityLabel="Code QR Revenu Québec" /> : null}
+              {qt.qr_url ? <Text style={{ color: colors.brand }} onPress={() => Linking.openURL(qt.qr_url!)}>{qt.online_link_label}</Text> : null}
+              <Text style={{ color: colors.muted, fontSize: 13 }}>MEV-WEB {qt.rq_transaction_id} · {qt.rq_processed_at ? new Date(qt.rq_processed_at).toLocaleString('fr-CA') : ''}</Text>
+            </>
+          )}
+        </>
+      ) : null}
       {!r.tip_after_trip_cents ? (
         <>
           <Text style={{ fontWeight: '600' }}>{s.addTip}</Text>

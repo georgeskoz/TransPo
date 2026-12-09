@@ -32,11 +32,16 @@ export function paymentsConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Omi
   }
 
   const remitter = (env.PAYMENTS_TAX_REMITTER ?? 'driver') as TaxRemitter;
-  if (remitter !== 'driver' && remitter !== 'platform') throw new Error('PAYMENTS_TAX_REMITTER must be driver or platform.');
+  if (!['driver', 'platform', 'agent'].includes(remitter)) throw new Error('PAYMENTS_TAX_REMITTER must be driver, platform or agent.');
+  // Quebec: the répondant collects fares electronically, so it needs an agreement with Revenu Québec
+  // and collects and remits GST/QST for its drivers ('agent'). See docs/QUEBEC.md.
+  const qcRemitter = (env.QC_TAX_REMITTER || 'agent') as TaxRemitter;
+  if (!['driver', 'platform', 'agent'].includes(qcRemitter)) throw new Error('QC_TAX_REMITTER must be agent, platform or driver.');
   const base = env.DRIVER_PAYOUT_RETURN_URL ?? 'transpodriver://payouts';
   return {
     gateway,
     taxRemitter: remitter,
+    quebecTaxRemitter: qcRemitter,
     driverReturnUrl: base,
     driverRefreshUrl: env.DRIVER_PAYOUT_REFRESH_URL ?? base,
     platform: {

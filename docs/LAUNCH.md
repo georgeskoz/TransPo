@@ -131,7 +131,7 @@ once the driver app's meter is connected to trips (gap A1). Each item below says
     them, and sending the driver and vehicle registry to the SAAQ electronically;
   - with app pricing, an automatic **digital ride registry** (date and time, amount charged, amount
     paid to the driver), kept 3 years and available at a Quebec office. The `trips`, `payments` and
-    `receipts` tables hold this; an export for the CTQ is not built yet (gap A2);
+    `receipts` tables hold this; the CTQ exports are in the portal's **Québec** page ([QUEBEC.md](QUEBEC.md));
   - an annual activity report to the CTQ, quarterly reports to the transport ministry (MTMD), and
     accessible-vehicle obligations;
   - a new authorization before changing directors, territory, or dispatch and pricing methods.
@@ -139,7 +139,8 @@ once the driver app's meter is connected to trips (gap A1). Each item below says
   Quebec onboarding form already asks for them.
 - **Mandatory billing (Revenu Québec)** for paid passenger transport: receipts must go through
   Revenu Québec's billing system ([Revenu Québec](https://www.revenuquebec.ca/fr/entreprises/mesures-particulieres/facturation-obligatoire/transport-remunere-de-personnes-facturation-obligatoire/)).
-  Not built (gap A2). Ask Revenu Québec which obligations fall on the répondant and which on drivers.
+  Invoices, credit notes and the 48-hour retry are built, but sending to Revenu Québec needs a
+  certified sales-recording system (gap A2, [QUEBEC.md](QUEBEC.md)).
 - **Redevance** of $0.90 per ride plus GST/QST (in the seed). Ask your accountant who remits it.
 
 ### Company and tax
@@ -322,7 +323,7 @@ for more iPhone testers use TestFlight (`eas build --profile production` then `e
 | # | Gap | Why it matters | My recommendation |
 |---|---|---|---|
 | A1 | **Metered taxi dispatch isn't ready.** The driver app's meter isn't linked to trips, so every rider pays the upfront price. | Ottawa allows app-booked taxis to charge the meter *or less*, never more; without the meter we can't prove that. | Pilot as an **app platform** (Ottawa PTC + Quebec répondant, upfront prices). Add taxi dispatch after the meter link is built. |
-| A2 | **Quebec reporting isn't built**: Revenu Québec mandatory billing for receipts, and the CTQ / SAAQ registries and reports. | Required to carry paying passengers from Gatineau. | Ask Revenu Québec and the CTQ what applies to a répondant, then I build it. Meanwhile, a phased pilot is possible: **Ottawa rides + parcels on both sides** first, Gatineau rides once this is done. |
+| A2 | **Quebec: one piece left.** Registers, CTQ reports, French-first invoices, GST/QST as agent and drivers' statements are built ([QUEBEC.md](QUEBEC.md)). Sending invoices to Revenu Québec (MEV-WEB) needs a sales-recording system Revenu Québec certifies. | Production keeps Gatineau rides closed until then (`QC_PILOT_WITHOUT_BILLING=1` for a closed test-card pilot). | Ask Revenu Québec (partners) whether TransPo should be certified or use a certified commercial system; the open questions are in QUEBEC.md §5. Pilot **Ottawa rides + parcels on both sides** first. |
 | A3 | **Parcel delivery is still in PR 8** (not merged), and its tier, express and surge amounts are placeholders. | No parcel service in the pilot without it. | Give me your parcel prices; I update PR 8 and it can merge (it merges cleanly now). |
 | A4 | **No in-app account deletion.** | Apple and Google reject apps without it. | Build it next: delete the profile, sign-in data and push tokens, keep trips, payments and receipts anonymised for the 3 to 6 years the CTQ, the City and CRA require. Needs your OK on that retention rule. |
 | A5 | **Tax and fee settings unconfirmed** (who remits tax and the redevance, commission rate, Ottawa HST, YOW fee). | Wrong receipts and wrong payouts. | One meeting with an accountant; the settings are already there. |
