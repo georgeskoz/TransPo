@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import websocket from '@fastify/websocket';
 import type pg from 'pg';
 import { z } from 'zod';
-import { canTransition, type TripStatus } from '@transpo/dispatch';
+import { canTransition, type EtaProvider, type TripStatus } from '@transpo/dispatch';
 import type { Repo } from '../repo';
 import { LiveHub } from './hub';
 import { Dispatcher, toLiveTrip, type DispatcherOptions } from './dispatcher';
@@ -12,7 +12,7 @@ import { isExpoPushToken, Notifier } from '../push';
 import { haversineM } from '@transpo/dispatch';
 import type { PaymentsService } from '../payments/service';
 
-export interface LiveOptions extends DispatcherOptions { staleAfterMs?: number }
+export interface LiveOptions extends DispatcherOptions { staleAfterMs?: number; eta?: EtaProvider }
 
 /** One GPS fix. `at` is epoch ms on the device (background batches arrive late). */
 export interface Fix { lat: number; lng: number; heading?: number | null; speed_kmh?: number | null; accuracy_m?: number | null; at?: number }
@@ -60,7 +60,7 @@ const PushTokenBody = z.object({ token: z.string().max(200).refine(isExpoPushTok
 
 /** Live dispatch: websocket feed, driver location, offers, and trip status changes. */
 export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; options?: LiveOptions; notifier?: Notifier | null; payments?: PaymentsService | null }) {
-  const hub = new LiveHub({ staleAfterMs: deps.options?.staleAfterMs });
+  const hub = new LiveHub({ staleAfterMs: deps.options?.staleAfterMs, eta: deps.options?.eta });
   const dispatcher = new Dispatcher(deps.db, deps.repo, hub, deps.options);
   const { db } = deps;
   const notifier = deps.notifier ?? undefined;

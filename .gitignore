@@ -3,3 +3,6 @@ dist
 .env
 coverage
 .data/
+.env.production
+.env.local
+.ci-ca.crt
