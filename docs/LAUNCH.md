@@ -112,8 +112,8 @@ ride-sharing (PTC / répondant) platform, so the licences below are the taxi-dis
 through the app, runs and updates the apps, and keeps a fee on each paid trip. **Pro Taxi** (about 20
 taxis in Gatineau, holder of the Quebec licences) is the first **operator** on it: Quebec riders see
 "Pro Taxi, propulsé par TransPo" in the app, on receipts and in texts; elsewhere the app is TransPo.
-The fee is set per market in the portal (**Frais plateforme**); the Quebec values are placeholders until
-agreed. The legal questions this raises (who is the CTQ dispatcher, who is the merchant of record on
+The fee is set per market in the portal (**Frais plateforme**): 25 % on Quebec taxi rides and 25 % on
+deliveries, taken from the driver's share. The legal questions this raises (who is the CTQ dispatcher, who is the merchant of record on
 Stripe, how GST/QST and the fee are invoiced, whether Pro Taxi must be on receipts) are listed in
 [QUEBEC.md §7](QUEBEC.md#7-platform-and-operator-transpo-and-pro-taxi) and stay settings until answered.
 
@@ -385,7 +385,7 @@ for more iPhone testers use TestFlight (`eas build --profile production` then `e
 | A2 | **Quebec: one piece left.** Registers, CTQ reports, French-first invoices, GST/QST handling and drivers' statements are built ([QUEBEC.md](QUEBEC.md)). Sending invoices to Revenu Québec (MEV-WEB) needs a sales-recording system Revenu Québec certifies. | Production keeps Gatineau rides closed until then (`QC_PILOT_WITHOUT_BILLING=1` for a closed test-card pilot). | Ask Revenu Québec (partners) whether TransPo should be certified or use a certified commercial system; the open questions are in QUEBEC.md §5. Ask Pro Taxi which certified system its drivers already use: connecting to it may be quicker than certifying TransPo. Ottawa is on hold, so a paid launch waits for this; a closed Gatineau pilot with test cards can run now. |
 | A3 | ~~Parcel delivery prices~~ **Done in PR 8 (merged):** $4.50 minimum (first km), $1.00 per additional km, plus demand pricing up to 2x. See [DELIVERY.md](DELIVERY.md). | None. | None. |
 | A4 | ~~No in-app account deletion.~~ **Done**: in both apps and on the web, keeping trip and payment records anonymised for 6 years after the tax year (CRA, Revenu Québec). | | See [ACCOUNT-DELETION.md](ACCOUNT-DELETION.md). Ask the accountant/lawyer to confirm no rule needs longer. |
-| A5 | **Tax and fee settings unconfirmed** (who remits tax and the redevance, TransPo's platform fee, which is a placeholder in Quebec, Ottawa HST, YOW fee). | Wrong receipts and wrong payouts. | One meeting with an accountant; the settings are already there. |
+| A5 | **Tax and fee settings unconfirmed** (who remits tax and the redevance, how TransPo's 25 % platform fee is invoiced and taxed, Ottawa HST, YOW fee). | Wrong receipts and wrong payouts. | One meeting with an accountant; the settings are already there. |
 | A7 | **TransPo and Pro Taxi roles** (CTQ dispatcher, merchant of record on Stripe, supplier on receipts, fee invoicing, agreement). Branding and the fee are built as settings. | Who registers with whom, whose Stripe account takes the money, what receipts say. | Pro Taxi + accountant + lawyer, questions Q10-Q15 in [QUEBEC.md §7](QUEBEC.md#7-platform-and-operator-transpo-and-pro-taxi). |
 | A6 | **Privacy policy, terms, driver agreement, insurance.** | Store listings, licences and the first ride all need them. | Lawyer + insurance broker (section 3). |
 

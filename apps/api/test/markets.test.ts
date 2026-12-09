@@ -59,22 +59,22 @@ describe.skipIf(!url)('markets: brand and platform fee (PostGIS)', () => {
     const q = (await app.inject({ method: 'POST', url: '/v1/quotes', payload: { service_type: 'taxi', pickup: HULL, dropoff: GATINEAU_NORTH } })).json();
     expect(q.brand.name).toBe('Pro Taxi');
     const e = q.estimate;
-    expect(e.driver_payout).toMatchObject({ platform_fee_rate: 0.1, platform_fee_flat_cents: 0, platform_fee_cents: Math.round(e.fare_cents * 0.1) });
+    expect(e.driver_payout).toMatchObject({ platform_fee_rate: 0.25, platform_fee_flat_cents: 0, platform_fee_cents: Math.round(e.fare_cents * 0.25) });
     expect(e.total_cents).toBe(e.total_before_tip_cents + e.tip_cents);
     const parcel = (await app.inject({ method: 'POST', url: '/v1/quotes', payload: { service_type: 'parcel', pickup: HULL, dropoff: GATINEAU_NORTH, parcel: { size: 'small', weight_kg: 1 } } })).json();
-    expect(parcel.estimate.driver_payout.platform_fee_rate).toBe(0.2);
+    expect(parcel.estimate.driver_payout.platform_fee_rate).toBe(0.25);
     // Ottawa has no market row: TransPo, PLATFORM_FEE_RATE (unset here, so 0).
     const on = (await app.inject({ method: 'POST', url: '/v1/quotes', payload: { service_type: 'parcel', pickup: OTTAWA, dropoff: OTTAWA_EAST, parcel: { size: 'small', weight_kg: 1 } } })).json();
     expect(on.brand.name).toBe('TransPo');
     expect(on.estimate.driver_payout.platform_fee_cents).toBe(0);
   });
 
-  it('staff see the markets and can set real fees; the placeholder flag goes away', async () => {
+  it('staff see the markets and can change the fees', async () => {
     const res = await app.inject({ method: 'GET', url: '/v1/admin/markets', headers: staff });
     expect(res.body).toContain('markets');
     const list = res.json();
     const qc = list.markets.find((m: any) => m.market === 'CA-QC');
-    expect(qc.platform_fee.placeholder).toBe(true);
+    expect(qc.platform_fee).toMatchObject({ taxi: { rate: 0.25, flat_cents: 0 }, parcel: { rate: 0.25, flat_cents: 0 }, placeholder: false });
     expect(qc.operator.code).toBe('PRO_TAXI');
     const bad = await app.inject({ method: 'PUT', url: '/v1/admin/markets/CA-QC/fees', headers: staff, payload: { taxi: { rate: 2, flat_cents: 0 }, parcel: { rate: 0.2, flat_cents: 0 } } });
     expect(bad.statusCode).toBe(400);
@@ -85,7 +85,7 @@ describe.skipIf(!url)('markets: brand and platform fee (PostGIS)', () => {
     const q = (await app.inject({ method: 'POST', url: '/v1/quotes', payload: { service_type: 'taxi', pickup: HULL, dropoff: GATINEAU_NORTH } })).json();
     expect(q.estimate.driver_payout.platform_fee_cents).toBe(Math.round(q.estimate.fare_cents * 0.08) + 50);
     const after = (await app.inject({ method: 'GET', url: '/v1/admin/markets', headers: staff })).json();
-    expect(after.markets.find((m: any) => m.market === 'CA-QC').platform_fee.placeholder).toBe(false);
+    expect(after.markets.find((m: any) => m.market === 'CA-QC').platform_fee.taxi).toEqual({ rate: 0.08, flat_cents: 50 });
     // The brand stays with the new version.
     expect((await app.inject({ method: 'GET', url: '/v1/brand?market=CA-QC' })).json().name).toBe('Pro Taxi');
     await db.query(`DELETE FROM market_settings WHERE id = $1`, [put.json().id]);

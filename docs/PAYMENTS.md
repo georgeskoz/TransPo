@@ -94,8 +94,8 @@ us the account can receive transfers (the `account.updated` webhook), or when th
    For local testing: `stripe listen --forward-to localhost:3000/v1/payments/webhook` prints a secret to use.
 5. **Your own tax numbers** for receipts: `PLATFORM_LEGAL_NAME`, `PLATFORM_GST_HST_NUMBER`, `PLATFORM_QST_NUMBER`.
 6. **Platform fee**: set per market in the admin portal (**Frais plateforme**): a percentage of the pre-tax
-   fare and/or a flat amount, separately for taxis and deliveries. Quebec starts with *placeholder*
-   values (10 % taxi, 20 % delivery) until you agree them with Pro Taxi. `PLATFORM_FEE_RATE` (for example
+   fare and/or a flat amount, separately for taxis and deliveries. Quebec: 25 % on taxis and 25 % on
+   deliveries. `PLATFORM_FEE_RATE` (for example
    `0.20`) applies where no market is set up (default 0). Each trip keeps the fee it was booked under;
    `trips.platform_fee_cents` holds the fee on the price actually charged.
 7. **For Apple Pay / Google Pay later (optional)**: an Apple merchant id (`merchant.ca.transpo` is
