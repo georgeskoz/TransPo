@@ -141,7 +141,9 @@ export async function deleteAccount(
       // Driver side: off the road, documents and the data read from them, tax numbers, payout link.
       // Permit rows keep only type, place, dates and review outcome (licensing audit trail).
       await client.query(
-        `UPDATE drivers SET status = 'suspended', active_mode = 'offline', gst_hst_number = NULL, qst_number = NULL, deleted_at = $2
+        `UPDATE drivers SET status = 'suspended', active_mode = 'offline', gst_hst_number = NULL, qst_number = NULL, deleted_at = $2,
+                -- Leaves the Quebec drivers register (kept until the purge, like the trips).
+                struck_off_at = COALESCE(struck_off_at, $2)
           WHERE id = $1`, [driverId, now]);
       const docs = await client.query(
         `UPDATE driver_permits p SET document_data = '{}', storage_key = NULL, review_note = NULL
@@ -226,6 +228,7 @@ export async function purgeExpiredAccounts(db: pg.Pool, now = new Date()): Promi
         `SELECT id FROM trips WHERE customer_id = $1 OR driver_id = $2`, [d.user_id, d.driver_id])).rows.map((r) => r.id);
       if (trips.length) {
         for (const sql of [
+          `DELETE FROM qc_sales_transactions WHERE trip_id = ANY($1)`,
           `DELETE FROM refunds WHERE trip_id = ANY($1)`,
           `DELETE FROM driver_transfers WHERE trip_id = ANY($1)`,
           `DELETE FROM payments WHERE trip_id = ANY($1)`,
@@ -234,10 +237,19 @@ export async function purgeExpiredAccounts(db: pg.Pool, now = new Date()): Promi
         ]) await client.query(sql, [trips]);
       }
       await client.query(`UPDATE refunds SET created_by = NULL WHERE created_by = $1`, [d.user_id]);
+      await client.query(`UPDATE vehicles SET verified_by = NULL WHERE verified_by = $1`, [d.user_id]);
       if (d.driver_id) {
         await client.query(`DELETE FROM driver_transfers WHERE driver_id = $1`, [d.driver_id]);
         await client.query(`DELETE FROM trip_locations WHERE driver_id = $1`, [d.driver_id]);
-        await client.query(`DELETE FROM drivers WHERE id = $1`, [d.driver_id]); // permits, payout link cascade
+        await client.query(`DELETE FROM qc_sales_transactions WHERE driver_id = $1`, [d.driver_id]);
+        const car = (await client.query(`SELECT current_vehicle_id AS id FROM drivers WHERE id = $1`, [d.driver_id])).rows[0]?.id ?? null;
+        await client.query(`DELETE FROM drivers WHERE id = $1`, [d.driver_id]); // permits, payout link, shifts cascade
+        // The car's owner details go too, unless another driver or a kept trip still points at it.
+        if (car) {
+          await client.query(
+            `DELETE FROM vehicles v WHERE v.id = $1 AND NOT EXISTS (SELECT 1 FROM trips WHERE vehicle_id = v.id)
+                AND NOT EXISTS (SELECT 1 FROM drivers WHERE current_vehicle_id = v.id)`, [car]);
+        }
       }
       await client.query(`DELETE FROM users WHERE id = $1`, [d.user_id]);
       await client.query(`UPDATE account_deletions SET purged_at = $2 WHERE user_id = $1`, [d.user_id, now]);
