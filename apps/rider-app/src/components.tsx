@@ -17,12 +17,24 @@ export function TipPicker({ value, onChange }: { value: number; onChange: (v: nu
   );
 }
 
-/** Itemised price: fare, surcharges, regulatory fees, each tax line, tip, total. */
+/**
+ * Itemised price: fare, surcharges, regulatory fees, each tax line, tip, total.
+ * Taxi: an estimate of the meter, shown as a range, with the card hold; the meter decides the fare.
+ */
 export function QuoteSummary({ q }: { q: QuoteResponse }) {
   const { s, locale } = useApp();
   const e = q.estimate;
+  const metered = q.pricing?.basis === 'meter';
   return (
     <Card>
+      {metered && q.pricing.basis === 'meter' ? (
+        <View>
+          <Text style={{ color: colors.muted }}>{s.estimatedFare}</Text>
+          <Text style={{ fontSize: 28, fontWeight: '800' }}>{money(q.pricing.range.low_cents, locale)} – {money(q.pricing.range.high_cents, locale)}</Text>
+          <Text style={{ color: colors.muted }}>{s.meterFareNote}</Text>
+          <Divider />
+        </View>
+      ) : null}
       <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
         <Text style={{ color: colors.muted }}>{s.distance}: {km(q.route.distance_m, locale)}</Text>
         <Text style={{ color: colors.muted }}>{s.duration}: {minutes(q.route.duration_s)}</Text>
@@ -34,7 +46,8 @@ export function QuoteSummary({ q }: { q: QuoteResponse }) {
       {e.taxes.filter((x) => x.amount_cents > 0).map((x) => <Row key={x.code} label={x.label} value={money(x.amount_cents, locale)} />)}
       {e.tip_cents > 0 ? <Row label={s.tip} value={money(e.tip_cents, locale)} /> : null}
       <Divider />
-      <Row strong label={s.total} value={money(e.total_cents, locale)} />
+      <Row strong label={metered ? `${s.total} (${s.estimate.toLowerCase()})` : s.total} value={money(e.total_cents, locale)} />
+      {metered ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.holdUpTo} {money(q.pricing.hold_cents, locale)}.</Text> : null}
     </Card>
   );
 }

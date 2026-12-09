@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { driverShare, fareTaxes, finalCharge, isQuebec, reversalFor, type Quote, type TaxRemitter, type TaxRules } from '@transpo/pricing';
+import { driverShare, fareTaxes, finalCharge, isQuebec, meterHoldCents, reversalFor, type Quote, type TaxRemitter, type TaxRules } from '@transpo/pricing';
 import { GatewayError, type GatewayEvent, type IntentResult, type PaymentGateway, type PayoutAccountStatus } from './gateway';
 import { buildReceipt } from './receipts';
 
@@ -50,8 +50,10 @@ export class PaymentError extends Error {
 
 /**
  * Money flows for trips:
- *  booking   -> a hold for the upfront price (+ tip) on the rider's default card
- *  drop-off  -> capture the final price (taxi: never above the upfront price, lower if the meter was)
+ *  booking   -> a hold on the rider's default card: parcels the upfront price (+ tip);
+ *               taxis the estimate with room for traffic (meterHoldCents), since they pay the meter
+ *  drop-off  -> capture the final price (taxi: the checked meter; parcel: the upfront price);
+ *               a taxi meter above the hold is charged as a second payment ('fare_extra')
  *               -> receipt -> transfer the driver's share to their Stripe account
  *  cancel    -> release the hold
  *  refunds   -> back to the card, optionally taking the driver's share back proportionally
@@ -116,13 +118,14 @@ export class PaymentsService {
    */
   async authorizeTrip(tripId: string, card: { customer_id: string; payment_method_id: string }) {
     const trip = await this.trip(tripId);
+    const amount = holdCents(trip);
     const pay = (await this.db.query(
       `INSERT INTO payments (trip_id, kind, authorized_cents) VALUES ($1, 'fare', $2)
-       ON CONFLICT (trip_id, kind) DO UPDATE SET updated_at = now() RETURNING id`, [tripId, trip.quote.total_cents])).rows[0];
+       ON CONFLICT (trip_id, kind) DO UPDATE SET updated_at = now() RETURNING id`, [tripId, amount])).rows[0];
     const intent = await this.gateway.authorize({
       customer_id: card.customer_id,
       payment_method_id: card.payment_method_id,
-      amount_cents: trip.quote.total_cents,
+      amount_cents: amount,
       description: `TransPo ${trip.service_type === 'taxi' ? 'ride' : 'delivery'} ${tripId.slice(0, 8)}`,
       metadata: { trip_id: tripId, payment_id: pay.id, kind: 'fare' },
       idempotency_key: `authorize:${pay.id}`,
@@ -159,19 +162,18 @@ export class PaymentsService {
    * completed; repeated calls pick up where an earlier one stopped.
    */
   async settleTrip(tripId: string, meter: MeterReading | null) {
-    const trip = await this.trip(tripId);
+    let trip = await this.trip(tripId);
     const pay = await this.payment(tripId, 'fare');
     if (!pay?.stripe_payment_intent_id) return { status: 'no_payment' as const };
 
-    let final: Quote = trip.final_quote ?? trip.quote;
     let rules: TaxRules | null = null;
     if (pay.status === 'authorized') {
       const p = await this.pricing(trip, meter);
       rules = p.rules;
       const f = finalCharge(trip.service_type, trip.quote, p.metered);
-      final = f.quote;
+      // charged_cents = what the rider owes; the hold covers it, or the rest is a second charge.
+      await this.db.query(`UPDATE trips SET final_quote = $2, charged_cents = $3 WHERE id = $1`, [tripId, { ...f.quote, fare_basis: f.basis }, f.amount_cents]);
       const amount = Math.min(f.amount_cents, pay.authorized_cents);
-      await this.db.query(`UPDATE trips SET final_quote = $2, charged_cents = $3 WHERE id = $1`, [tripId, { ...final, capped_by_meter: f.capped_by_meter }, amount]);
       try {
         const intent = await this.gateway.capture(pay.stripe_payment_intent_id, amount, `capture:${pay.id}`);
         await this.applyIntent(pay.id, intent);
@@ -181,19 +183,57 @@ export class PaymentsService {
         await this.applyIntent(pay.id, await this.gateway.getIntent(pay.stripe_payment_intent_id));
         return { status: 'capture_failed' as const };
       }
+      trip = await this.trip(tripId);
     }
     const fresh = await this.payment(tripId, 'fare');
     if (fresh.status !== 'captured') return { status: fresh.status as string };
 
+    // Meter above the hold: charge the difference to the same card, off-session.
+    const owedExtra = Math.max(0, (trip.charged_cents ?? 0) - fresh.captured_cents);
+    const extra = owedExtra > 0 ? await this.chargeExtra(trip, owedExtra) : null;
+
     await this.issueReceipt(tripId);
     if (trip.driver_id) {
       rules ??= (await this.pricing(trip, null)).rules;
+      const final = trip.final_quote ?? trip.quote;
       const share = driverShare(final, rules, await this.remitterFor(tripId));
       // GST/QST on the fare, kept with the transfer for the drivers' tax statements (Quebec agent model).
       const ft = fareTaxes(final, rules);
-      await this.queueTransfer(fresh.id, tripId, trip.driver_id, share.amount_cents, { ...share, platform_fee_cents: final.driver_payout.platform_fee_cents, fare_gst_cents: ft.gst_cents, fare_qst_cents: ft.qst_cents });
+      const breakdown = { ...share, platform_fee_cents: final.driver_payout.platform_fee_cents, fare_gst_cents: ft.gst_cents, fare_qst_cents: ft.qst_cents };
+      // A transfer can't exceed the charge it is paid from: the part above the hold comes from the extra charge.
+      const fromFare = Math.min(share.amount_cents, fresh.captured_cents);
+      await this.queueTransfer(fresh.id, tripId, trip.driver_id, fromFare, breakdown);
+      if (fromFare < share.amount_cents && extra?.status === 'captured') {
+        await this.queueTransfer(extra.id, tripId, trip.driver_id, share.amount_cents - fromFare, { part_of: 'fare', amount_cents: share.amount_cents - fromFare });
+      } else if (fromFare < share.amount_cents) {
+        this.log('payments: driver share above the captured hold is unpaid until the extra charge succeeds', { trip_id: tripId, unpaid_cents: share.amount_cents - fromFare });
+      }
     }
-    return { status: 'captured' as const, charged_cents: fresh.captured_cents };
+    return { status: 'captured' as const, charged_cents: fresh.captured_cents + (extra?.status === 'captured' ? extra.captured_cents : 0), ...(extra ? { extra_status: extra.status } : {}) };
+  }
+
+  /** The part of a metered fare above the card hold, charged once to the rider's default card. */
+  private async chargeExtra(trip: TripRow, amountCents: number) {
+    const existing = await this.payment(trip.id, 'fare_extra');
+    if (existing && ['captured', 'pending'].includes(existing.status)) return existing;
+    if (existing?.status === 'failed') return existing; // staff retry it from the portal; never charge twice on our own
+    const pay = existing ?? (await this.db.query(
+      `INSERT INTO payments (trip_id, kind, authorized_cents) VALUES ($1, 'fare_extra', $2) ON CONFLICT (trip_id, kind) DO UPDATE SET updated_at = now() RETURNING *`,
+      [trip.id, amountCents])).rows[0];
+    try {
+      const card = await this.defaultCard(trip.customer_id);
+      const intent = await this.gateway.authorize({
+        ...card, amount_cents: amountCents, capture: true, off_session: true,
+        description: `TransPo ride ${trip.id.slice(0, 8)} (meter above the hold)`,
+        metadata: { trip_id: trip.id, payment_id: pay.id, kind: 'fare_extra' },
+        idempotency_key: `fare_extra:${pay.id}`,
+      });
+      await this.applyIntent(pay.id, intent);
+    } catch (e) {
+      this.log('payments: extra meter charge failed', { trip_id: trip.id, amount_cents: amountCents, error: (e as Error).message });
+      await this.db.query(`UPDATE payments SET status = 'failed', failure_code = $2, updated_at = now() WHERE id = $1`, [pay.id, (e as { code?: string }).code ?? 'charge_failed']);
+    }
+    return this.payment(trip.id, 'fare_extra');
   }
 
   // ------------------------------------------------------------------ tips after the trip
@@ -221,7 +261,7 @@ export class PaymentsService {
   }
 
   // ------------------------------------------------------------------ refunds (staff)
-  async refund(input: { trip_id: string; kind: 'fare' | 'tip'; amount_cents?: number; reason: string; reverse_driver: boolean; staff_user_id: string }) {
+  async refund(input: { trip_id: string; kind: 'fare' | 'fare_extra' | 'tip'; amount_cents?: number; reason: string; reverse_driver: boolean; staff_user_id: string }) {
     const pay = await this.payment(input.trip_id, input.kind);
     if (!pay || pay.status !== 'captured') throw new PaymentError('nothing_to_refund', 409);
     const left = pay.captured_cents - pay.refunded_cents;
@@ -366,7 +406,7 @@ export class PaymentsService {
     if (existing) return;
     const t = (await this.db.query(
       `SELECT t.id, t.service_type, t.operator_type, t.pickup_address, t.dropoff_address, t.requested_at, t.completed_at, t.distance_m,
-              t.quote, t.final_quote, t.charged_cents, j.code AS jurisdiction_code,
+              t.quote, t.final_quote, t.charged_cents, t.meter, j.code AS jurisdiction_code,
               du.full_name AS driver_name, d.gst_hst_number AS driver_gst_hst_number, d.qst_number AS driver_qst_number
          FROM trips t JOIN jurisdictions j ON j.id = t.jurisdiction_id
          LEFT JOIN drivers d ON d.id = t.driver_id LEFT JOIN users du ON du.id = d.user_id
@@ -452,7 +492,7 @@ export class PaymentsService {
   }
 
   // ------------------------------------------------------------------ helpers
-  async payment(tripId: string, kind: 'fare' | 'tip') {
+  async payment(tripId: string, kind: 'fare' | 'fare_extra' | 'tip') {
     return (await this.db.query(`SELECT * FROM payments WHERE trip_id = $1 AND kind = $2`, [tripId, kind])).rows[0] ?? null;
   }
 
@@ -488,6 +528,11 @@ export class PaymentsService {
       ...(i.failure_code ? { failure_code: i.failure_code } : {}),
     };
   }
+}
+
+/** Card hold at booking: parcels the upfront total; metered taxis the estimate plus room for traffic. */
+export function holdCents(trip: Pick<TripRow, 'service_type' | 'quote'>): number {
+  return trip.service_type === 'taxi' ? meterHoldCents(trip.quote) : trip.quote.total_cents;
 }
 
 export { GatewayError };

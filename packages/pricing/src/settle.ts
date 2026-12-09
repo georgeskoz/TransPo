@@ -17,34 +17,53 @@ import type { Quote, ServiceType, TaxRules } from './types';
  */
 export type TaxRemitter = 'driver' | 'platform' | 'agent';
 
+/** What a trip is charged on: the taxi meter, or the upfront price (parcels). */
+export type FareBasis = 'meter' | 'upfront' | 'estimate';
+
 export interface FinalCharge {
-  /** The itemised price charged (the upfront quote, or the meter when it came in lower). */
+  /** The itemised price charged. */
   quote: Quote;
-  /** True when the meter came in below the upfront price and the rider pays the meter. */
-  capped_by_meter: boolean;
+  basis: FareBasis;
   /** What the rider pays: total before tip + the tip chosen at booking. */
   amount_cents: number;
 }
 
 /**
  * The price a trip is charged at drop-off.
- * Taxi: the upfront price is a ceiling. If the meter for the distance actually driven is lower,
- * the rider pays the meter; if it is higher, the rider still pays the upfront price.
+ * Taxi: the meter for the trip actually driven (the price shown at booking was only an estimate).
+ *   Without any meter reading (no phone meter and no GPS trail) the estimate is charged, and
+ *   staff see basis 'estimate'.
  * Parcels: the upfront price is final.
- * The tip chosen at booking is kept as an amount, never more than was authorised.
+ * The tip chosen at booking is kept as an amount.
  */
-export function finalCharge(serviceType: ServiceType, upfront: Quote, metered: Quote | null): FinalCharge {
-  const tip = upfront.tip_cents;
-  if (serviceType === 'taxi' && metered && metered.total_before_tip_cents < upfront.total_before_tip_cents) {
+export function finalCharge(serviceType: ServiceType, booked: Quote, metered: Quote | null): FinalCharge {
+  const tip = booked.tip_cents;
+  if (serviceType === 'taxi' && metered) {
     const q: Quote = {
       ...metered,
       tip_cents: tip,
       total_cents: metered.total_before_tip_cents + tip,
       driver_payout: { ...metered.driver_payout, net_to_driver_cents: metered.driver_payout.net_to_driver_cents - metered.tip_cents + tip },
     };
-    return { quote: q, capped_by_meter: true, amount_cents: q.total_cents };
+    return { quote: q, basis: 'meter', amount_cents: q.total_cents };
   }
-  return { quote: upfront, capped_by_meter: false, amount_cents: upfront.total_cents };
+  return { quote: booked, basis: serviceType === 'taxi' ? 'estimate' : 'upfront', amount_cents: booked.total_cents };
+}
+
+/**
+ * The card hold for a metered taxi trip: the estimate plus room for traffic and detours
+ * (25%, at least $10), rounded up to the dollar. If the meter still ends above it, the
+ * difference is charged separately to the same card.
+ */
+export function meterHoldCents(estimate: Quote, factor = 1.25, minExtraCents = 1000): number {
+  const t = estimate.total_cents;
+  return Math.ceil(Math.max(t * factor, t + minExtraCents) / 100) * 100;
+}
+
+/** The price range shown to riders for a metered trip: the estimate, up to 20% more. */
+export function meterEstimateRange(estimate: Quote): { low_cents: number; high_cents: number } {
+  const t = estimate.total_cents;
+  return { low_cents: Math.floor(t / 100) * 100, high_cents: Math.ceil((t * 1.2) / 100) * 100 };
 }
 
 /** Sales tax charged on the regulatory fees in a quote (kept by the platform with the fee). */

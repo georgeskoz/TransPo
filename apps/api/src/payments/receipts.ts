@@ -33,7 +33,8 @@ function line(code: string, fallback: string, amount: number, labelCode = code):
 export function buildReceipt(
   t: {
     id: string; service_type: 'taxi' | 'parcel'; operator_type: string; pickup_address: string | null; dropoff_address: string | null;
-    requested_at: Date; completed_at: Date | null; distance_m: number; quote: Quote; final_quote: (Quote & { capped_by_meter?: boolean; pricing_basis?: string }) | null;
+    requested_at: Date; completed_at: Date | null; distance_m: number; quote: Quote; final_quote: (Quote & { fare_basis?: string }) | null;
+    meter?: { distance_m: number; wait_seconds: number; source: string } | null;
     charged_cents: number | null; jurisdiction_code: string; driver_name: string | null;
     driver_gst_hst_number: string | null; driver_qst_number: string | null;
   },
@@ -74,8 +75,12 @@ export function buildReceipt(
     total_cents: t.charged_cents ?? q.total_cents,
     /** On a tax-included (CTQ) meter, what the meter showed. */
     meter_display_cents: q.meter_display_cents,
-    upfront_total_cents: t.quote.total_cents,
-    capped_by_meter: !!t.final_quote?.capped_by_meter,
+    /** Taxi: the estimate shown at booking. Parcel: the upfront price. */
+    estimate_total_cents: t.quote.total_cents,
+    /** 'meter' (taxi), 'upfront' (parcel), or 'estimate' (taxi with no meter reading at all). */
+    fare_basis: t.final_quote?.fare_basis ?? (t.service_type === 'taxi' ? 'estimate' : 'upfront'),
+    /** Taxi: what the meter measured. */
+    meter: t.meter ? { distance_m: t.meter.distance_m, wait_seconds: t.meter.wait_seconds } : null,
     supplier,
     tax_remitter: opts.remitter,
     /** Regulatory fees are collected and remitted by the platform. */

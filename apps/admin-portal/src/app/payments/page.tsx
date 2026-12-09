@@ -65,7 +65,7 @@ export default function PaymentsPage() {
             {data.payments.length === 0 ? <p className="sub">Aucun paiement.</p> : null}
             {data.payments.map((p) => (
               <p key={p.kind}>
-                <strong>{p.kind === "fare" ? "Course" : "Pourboire"}</strong> · {STATUS[p.status] ?? p.status}
+                <strong>{p.kind === "fare" ? "Course" : p.kind === "fare_extra" ? "Course (taximètre au-delà de la réserve)" : "Pourboire"}</strong> · {STATUS[p.status] ?? p.status}
                 {p.disputed ? <span className="pill" style={{ marginLeft: 8 }}>Contestation</span> : null}<br />
                 Réservé {$(p.authorized_cents)} · Débité {$(p.captured_cents)} · Remboursé {$(p.refunded_cents)}
                 {p.failure_code ? <><br />Motif du refus : {p.failure_code}</> : null}
@@ -73,7 +73,7 @@ export default function PaymentsPage() {
             ))}
             <h2>Versements au chauffeur</h2>
             {data.transfers.map((t, i) => (
-              <p key={i}>{t.kind === "fare" ? "Course" : "Pourboire"} · {STATUS[t.status] ?? t.status} · {$(t.amount_cents - t.reversed_cents)}
+              <p key={i}>{t.kind === "fare" ? "Course" : t.kind === "fare_extra" ? "Course (complément)" : "Pourboire"} · {STATUS[t.status] ?? t.status} · {$(t.amount_cents - t.reversed_cents)}
                 {t.reversed_cents ? ` (repris ${$(t.reversed_cents)})` : ""}</p>
             ))}
           </div>
@@ -91,7 +91,7 @@ export default function PaymentsPage() {
             <div className="card">
               <h2>Reçu no {receipt.receipt_number}</h2>
               {receipt.lines.map((l) => <p key={l.code} style={{ margin: 2 }}>{LINE[l.code] ?? l.label} : {$(l.amount_cents)}</p>)}
-              <p><strong>Total : {$(receipt.total_cents)}</strong> (prix fixe {$(receipt.upfront_total_cents)}{receipt.capped_by_meter ? ", taximètre plus bas" : ""})</p>
+              <p><strong>Total : {$(receipt.total_cents)}</strong> ({receipt.fare_basis === "meter" ? `taximètre${receipt.meter ? ` ${(receipt.meter.distance_m / 1000).toFixed(1)} km, ${Math.round(receipt.meter.wait_seconds / 60)} min d’attente` : ""} · estimation ${$(receipt.estimate_total_cents)}` : receipt.fare_basis === "estimate" ? "aucune lecture du taximètre : estimation facturée" : `prix fixe ${$(receipt.estimate_total_cents)}`})</p>
               <p className="sub">Net payé après remboursements et pourboire : {$(receipt.net_paid_cents)}</p>
             </div>
           ) : null}

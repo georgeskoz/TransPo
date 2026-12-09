@@ -3,6 +3,7 @@ import websocket from '@fastify/websocket';
 import type pg from 'pg';
 import { z } from 'zod';
 import { canTransition, type EtaProvider, type TripStatus } from '@transpo/dispatch';
+import { checkMeter, type CheckedMeter, type MeterReading } from '@transpo/pricing';
 import type { Repo } from '../repo';
 import { LiveHub } from './hub';
 import { Dispatcher, toLiveTrip, type DispatcherOptions } from './dispatcher';
@@ -48,7 +49,7 @@ const StatusBody = z.object({
   /** Parcels: the recipient's delivery PIN, or a doorstep photo, to complete (see proof_required). */
   pin: z.string().regex(/^\d{4}$/).optional(),
   photo_key: z.string().max(200).optional(),
-  /** Taxi: the meter reading at drop-off. The rider pays this if it is below the upfront price. */
+  /** Taxi: the phone meter's reading at drop-off. Checked against the GPS trail; the rider pays the checked meter. */
   meter: z.object({ distance_m: z.number().int().min(0).max(1_000_000), wait_seconds: z.number().int().min(0).max(86_400) }).optional(),
 });
 const FixBody = z.object({
@@ -119,6 +120,23 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
         rows.map((r) => (r[1] as Fix).accuracy_m ?? null), rows.map((r) => (r[1] as Fix & { at: number }).at)],
     ).catch((e) => app.log.error(e, 'trip trail write failed')).finally(() => crumbWrites.delete(w));
     crumbWrites.add(w);
+  }
+
+  /** Compares the phone meter with the trail since the meter started, and stores the result on the trip. */
+  async function checkTripMeter(tripId: string, device: MeterReading | null): Promise<CheckedMeter> {
+    await settleTrail();
+    const t = (await db.query(
+      `SELECT extract(epoch FROM COALESCE(started_at, requested_at)) * 1000 AS started, extract(epoch FROM COALESCE(completed_at, now())) * 1000 AS ended
+         FROM trips WHERE id = $1`, [tripId])).rows[0];
+    const started = Number(t.started), ended = Number(t.ended);
+    const trail = (await db.query(
+      `SELECT ST_Y(point::geometry) AS lat, ST_X(point::geometry) AS lng, extract(epoch FROM recorded_at) * 1000 AS at, accuracy_m
+         FROM trip_locations WHERE trip_id = $1 AND recorded_at >= to_timestamp($2 / 1000.0) ORDER BY recorded_at`,
+      [tripId, started])).rows.map((r) => ({ lat: r.lat, lng: r.lng, at: Number(r.at), accuracy_m: r.accuracy_m }));
+    const checked = checkMeter(device, trail, started, ended);
+    await db.query(`UPDATE trips SET meter = $2, distance_m = $3, wait_seconds = $4 WHERE id = $1`,
+      [tripId, checked, checked.distance_m, checked.wait_seconds]);
+    return checked;
   }
 
   /** Tests: wait for trail writes. */
@@ -317,10 +335,17 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     if (body.status === 'arrived') nearbySent.add(id); // no "almost there" after "here"
     if (body.status === 'picked_up' || body.status === 'in_progress') hub.markPickedUp(driverId, id);
     if (body.status === 'completed') { hub.detachTrip(driverId, id); nearbySent.delete(id); }
+    // Taxi: the fare is the meter. Check the phone's reading against the GPS trail recorded since "start trip".
+    let meter: MeterReading | null = null;
+    if (body.status === 'completed' && row.service_type === 'taxi') {
+      const checked = await checkTripMeter(id, body.meter ?? null);
+      meter = checked.source === 'none' ? null : { distance_m: checked.distance_m, wait_seconds: checked.wait_seconds };
+      if (checked.source === 'device_adjusted' || checked.source === 'none') app.log.warn({ trip: id, meter: checked }, 'meter reading not backed by the GPS trail');
+    }
     let payment: Awaited<ReturnType<PaymentsService['settleTrip']>> | undefined;
     if (body.status === 'completed' && deps.payments) {
       // A failed capture never blocks the drop-off; it shows up for staff in the payment summary.
-      payment = await deps.payments.settleTrip(id, body.meter ?? null).catch((e) => {
+      payment = await deps.payments.settleTrip(id, meter).catch((e) => {
         app.log.error(e);
         return { status: 'settle_failed' as const };
       });

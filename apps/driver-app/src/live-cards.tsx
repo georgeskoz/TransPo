@@ -3,6 +3,7 @@ import { Image, Platform, Text, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { Banner, Button, Card, Field, Row, colors } from '@transpo/ui';
 import { ApiError, money, nextStep, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
+import { TaxiMeter } from './taxi-meter';
 import type { LiveOffer } from './use-live-dispatch';
 
 export function OfferCard({ offer, s, locale, onRespond }: { offer: LiveOffer; s: Strings; locale: Locale; onRespond: (accept: boolean) => void }) {
@@ -22,7 +23,7 @@ export function OfferCard({ offer, s, locale, onRespond }: { offer: LiveOffer; s
       <Row label={s.to} value={offer.trip.dropoff_address ?? fmt(offer.trip.dropoff)} />
       <Row label="ETA" value={`${Math.max(1, Math.round(offer.eta_sec / 60))} ${s.minutes}`} />
       {offer.trip.parcel ? <ParcelBadges p={offer.trip.parcel} s={s} /> : null}
-      {offer.trip.payout_cents != null ? <Row strong label={s.earnings} value={money(offer.trip.payout_cents, locale)} /> : null}
+      {offer.trip.payout_cents != null ? <Row strong label={taxi ? `${s.earnings} (${s.estimate.toLowerCase()})` : s.earnings} value={money(offer.trip.payout_cents, locale)} /> : null}
       <View style={{ flexDirection: 'row', gap: 8 }}>
         <View style={{ flex: 2 }}><Button variant="secondary" title={s.decline} onPress={() => onRespond(false)} /></View>
         <View style={{ flex: 3 }}><Button title={s.accept} onPress={() => onRespond(true)} /></View>
@@ -115,7 +116,8 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance }: {
       {/* Show the instructions for the stop the courier is heading to. */}
       {beforePickup ? <Notes label={s.pickupNotes} text={trip.parcel?.pickup_instructions} /> : null}
       {!beforePickup ? <Notes label={s.dropoffNotes} text={trip.parcel?.dropoff_instructions ?? trip.parcel?.instructions} /> : null}
-      {trip.payout_cents != null ? <Row label={s.earnings} value={money(trip.payout_cents, locale)} /> : null}
+      {trip.payout_cents != null ? <Row label={taxi ? `${s.earnings} (${s.estimate.toLowerCase()})` : s.earnings} value={money(trip.payout_cents, locale)} /> : null}
+      {taxi ? <TaxiMeter trip={trip} api={api} s={s} locale={locale} /> : null}
       <Text style={{ color: colors.muted }}>→ {fmt(headedTo)}</Text>
       {pinAllowed ? <Field label={s.deliveryPin} hint={rule === 'pin_or_photo' ? s.proofEitherHint : undefined} value={pin} onChangeText={setPin} keyboardType="number-pad" maxLength={4} /> : null}
       {photoAllowed ? (

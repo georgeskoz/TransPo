@@ -12,8 +12,8 @@ ids, statuses and amounts in cents.
 | When | What happens |
 | --- | --- |
 | Rider saves a card | The rider app opens Stripe's card sheet (PaymentSheet in setup mode). The card is saved to the rider's Stripe customer for later charges. |
-| Booking | The API puts a **hold** on the rider's default card for the upfront total (fare, fees, tax and the tip chosen at booking). No driver gets an offer until the hold succeeds. If the bank asks for 3-D Secure, the app runs it and calls `POST /v1/trips/:id/payment/confirm`. A declined card cancels the booking (402 `payment_declined`). |
-| Drop-off | The API **captures** the final price, and the rest of the hold is released. **Taxi:** the upfront price is a ceiling. If the driver's meter reading for the trip comes in lower, the rider pays the meter. If it comes in higher, the rider still pays the upfront price. **Parcels:** the upfront price is final. |
+| Booking | The API puts a **hold** on the rider's default card. **Parcels:** the upfront total (fare, fees, tax and the tip chosen at booking). **Taxis:** the trip is paid on the meter, so the quote is only an estimate; the hold is the estimate plus room for traffic and detours (25%, at least $10, rounded up to the dollar; `meterHoldCents`). The rider app shows the estimate as a range and the hold amount. No driver gets an offer until the hold succeeds. If the bank asks for 3-D Secure, the app runs it and calls `POST /v1/trips/:id/payment/confirm`. A declined card cancels the booking (402 `payment_declined`). |
+| Drop-off | The API **captures** the final price, and the rest of the hold is released. **Taxi:** the rider pays the **meter**. The driver app's meter starts at "Start trip", runs on GPS (also in the background), and its reading is sent with the drop-off. The API checks it against the GPS trail it recorded since the start (see below) and charges the checked reading at the trip's tariff, plus the tip chosen at booking. If the meter ends **above the hold**, the hold is captured in full and the difference is charged right away to the same card as a second payment (`fare_extra`). **Parcels:** the upfront price is final. |
 | Right after capture | An immutable **receipt** is stored (sequential number, itemised lines, taxes, the tax numbers of whoever files the tax). Then the driver's share is **transferred** to their Stripe account. |
 | Cancellation / nobody took it | The hold is released in full. Cancellation fees are not charged yet. |
 | Tip after the trip | `POST /v1/trips/:id/tip` charges the card right away. All of the tip goes to the driver (voluntary tips are not taxable). |
@@ -24,6 +24,20 @@ Stripe's **separate charges and transfers**. The rider is charged on the TransPo
 transfer is tied to its charge (`source_transaction`), so a driver is never paid before the rider's
 money is available.
 
+### Checking the meter
+
+The phone's reading is used when the server's own GPS trail backs it up (`checkMeter` in
+`packages/pricing/src/meter.ts`). The trail is sampled (about one point every 10 s / 20 m) and
+joins points in straight lines, so it reads a little short: the phone may exceed it by 15% + 500 m
+of distance and 3 minutes of waiting. Above that, the reading is cut down to that limit. Neither
+can exceed the time between "Start trip" and drop-off (waiting) or 130 km/h on average (distance).
+With no phone reading the trail is used; with no trail, the phone reading capped by the time. The
+result is stored on the trip (`trips.meter`: phone reading, trail reading, charged reading and
+`source`), and readings that were cut down are logged for staff.
+
+If the extra charge fails (card declined after the trip), the rider owes the difference: it shows
+in the admin portal, the driver's share above the hold waits, and nothing is retried automatically.
+
 ### The driver's share
 
 ```
@@ -32,8 +46,9 @@ driver share = fare + surcharges − platform commission      (PLATFORM_FEE_RATE
              + tip
 ```
 
-Regulatory fees (Quebec $0.90 redevance, Ottawa PTC fee) and the GST/QST on them stay with the
-platform, which remits them.
+Regulatory fees (Quebec $0.90 redevance) and the GST/QST on them stay with the platform, which
+remits them. When a taxi meter ran above the hold, the share is paid in two transfers: from the
+fare charge, then the rest from the `fare_extra` charge (a transfer can't exceed its charge).
 
 `PAYMENTS_TAX_REMITTER=driver` (the default) means the driver is the supplier and files the GST/HST
 (and QST) collected on their fares, as CRA requires of taxi and ride-share drivers from their
@@ -108,7 +123,8 @@ stand-in. The rider app then shows "Ajouter une carte de test" instead of Stripe
 | `GET /v1/payments/methods` · `POST …/:id/default` · `DELETE …/:id` | rider | Saved cards |
 | `POST /v1/trips` | rider | Now also holds the fare (`payment` in the response, 402 `no_payment_method` / `payment_declined`) |
 | `POST /v1/trips/:id/payment/confirm` | rider | After 3-D Secure |
-| `POST /v1/trips/:id/status` | driver | `completed` captures. Optional `meter: { distance_m, wait_seconds }` for taxis |
+| `POST /v1/trips/:id/status` | driver | `completed` captures. Taxis send `meter: { distance_m, wait_seconds }` from the phone meter |
+| `GET /v1/trips/:id/meter` | the trip's driver | Tariff and tax rules the trip was booked under, for the live meter on the phone |
 | `POST /v1/trips/:id/tip` | rider | Tip after the trip |
 | `GET /v1/trips/:id/receipt` | rider, the trip's driver, staff | Receipt + tips + refunds |
 | `GET /v1/drivers/me/payouts` · `POST …/onboarding` · `POST …/refresh` · `POST …/dashboard` | driver | Stripe payout setup and status |
@@ -118,10 +134,10 @@ stand-in. The rider app then shows "Ajouter une carte de test" instead of Stripe
 
 ## Not built yet
 
-- **Meter reading from the driver app.** The API accepts `meter` at drop-off, but the driver app's
-  meter screen isn't linked to live trips yet, so riders pay the upfront price for now. A driver can
-  only lower their own fare this way, never raise it, so it is safe to trust the device until the
-  server-side signed meter sync replaces it.
+- **A day/night tariff change during a trip.** A trip is metered at the tariff in force at booking
+  (for example a Gatineau ride booked at 22:50 stays on the day rate after 23:00).
+- **Live meter for the rider.** The rider sees the estimate during the ride and the metered fare on the receipt.
+- **Refunding a `fare_extra` charge from the portal.** The API accepts `kind: "fare_extra"`; the portal refunds the main fare only.
 - **Scheduled rides more than 7 days ahead.** A card hold lasts about 7 days. Those trips will need a
   new hold closer to pickup when the scheduler is built.
 - **Cancellation and no-show fees.** Holds are released in full.

@@ -38,9 +38,9 @@ describe('Quebec helpers', () => {
   it('names the pricing type Revenu Québec wants on the invoice', () => {
     const q = gatineau(5_000);
     expect(qcPricingType(q, 'taxi')).toBe('application');
-    expect(qcPricingType({ ...q, pricing_basis: 'meter' }, 'taxi')).toBe('taximeter');
-    expect(qcPricingType({ ...q, capped_by_meter: true }, 'taxi')).toBe('taximeter');
-    expect(qcPricingType({ ...q, pricing_basis: 'meter' }, 'parcel')).toBe('application');
+    expect(qcPricingType({ ...q, fare_basis: 'meter' }, 'taxi')).toBe('taximeter');
+    expect(qcPricingType({ ...q, fare_basis: 'estimate' }, 'taxi')).toBe('application');
+    expect(qcPricingType({ ...q, fare_basis: 'meter' }, 'parcel')).toBe('application');
   });
 
   it('computes Quick Method amounts on tax-included sales', () => {

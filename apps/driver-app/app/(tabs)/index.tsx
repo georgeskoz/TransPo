@@ -71,7 +71,7 @@ export default function HomeScreen() {
       {live.offer ? <OfferCard key={live.offer.trip.id} offer={live.offer} s={s} locale={locale} onRespond={live.respond} /> : null}
 
       {live.trips.length ? <Label>{s.activeTrips}</Label> : null}
-      {live.trips.map((t) => <ActiveTripCard key={t.id} trip={t} s={s} locale={locale} api={api} onAdvance={live.advance} />)}
+      {live.trips.map((t) => <ActiveTripCard key={t.id} trip={t} api={api} s={s} locale={locale} onAdvance={live.advance} />)}
     </Screen>
   );
 }

@@ -23,13 +23,13 @@ export const QC_PRICING_TYPES = {
 export type QcPricingType = keyof typeof QC_PRICING_TYPES;
 
 /**
- * Which pricing type a trip's final price used. A taxi ride charged on its meter reading is
- * "taximeter"; a price set by the app before the ride is "application".
+ * Which pricing type a trip's final price used. A taxi ride charged on its meter (fare_basis
+ * 'meter') is "taximeter"; a price set by the app (estimate or upfront) is "application".
  * Caution: whether the driver app's GPS meter counts as a taximeter for Revenu Québec and the CTQ
  * (which seal physical taximeters) is an open question, see docs/QUEBEC.md.
  */
-export function qcPricingType(q: Quote & { pricing_basis?: string; capped_by_meter?: boolean }, serviceType: 'taxi' | 'parcel'): QcPricingType {
-  if (serviceType === 'taxi' && (q.pricing_basis === 'meter' || q.capped_by_meter)) return 'taximeter';
+export function qcPricingType(q: Quote & { fare_basis?: string }, serviceType: 'taxi' | 'parcel'): QcPricingType {
+  if (serviceType === 'taxi' && q.fare_basis === 'meter') return 'taximeter';
   return 'application';
 }
 
