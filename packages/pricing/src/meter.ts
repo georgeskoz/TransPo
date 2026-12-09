@@ -1,0 +1,80 @@
+/**
+ * The taxi meter, shared by the driver app (live display, reading sent at drop-off) and the API
+ * (checking that reading against the GPS trail it recorded). Same rule as a physical meter:
+ * distance is charged while moving, waiting time while the car is slower than WAIT_SPEED_KMH.
+ */
+export const WAIT_SPEED_KMH = 15;
+/** Fixes vaguer than this are skipped (their position jumps would add phantom distance). */
+export const MAX_ACCURACY_M = 50;
+/** A gap this long between fixes (GPS lost, app killed) is not charged as waiting. */
+export const MAX_GAP_S = 300;
+
+export interface MeterFix { lat: number; lng: number; at: number; accuracy_m?: number | null }
+export interface MeterReading { distance_m: number; wait_seconds: number }
+export interface MeterState extends MeterReading { last: MeterFix | null; started_at: number }
+
+function haversineM(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
+  const R = 6_371_000, r = (x: number) => (x * Math.PI) / 180;
+  const h = Math.sin(r(b.lat - a.lat) / 2) ** 2 + Math.cos(r(a.lat)) * Math.cos(r(b.lat)) * Math.sin(r(b.lng - a.lng) / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+export function startMeter(at: number): MeterState {
+  return { distance_m: 0, wait_seconds: 0, last: null, started_at: at };
+}
+
+/** Adds fixes (any order) to a running meter. Fixes from before the start or already counted are ignored. */
+export function addFixes(state: MeterState, fixes: MeterFix[]): MeterState {
+  let { distance_m, wait_seconds, last } = state;
+  for (const f of [...fixes].sort((a, b) => a.at - b.at)) {
+    if (f.at < state.started_at || (last && f.at <= last.at)) continue;
+    if (f.accuracy_m != null && f.accuracy_m > MAX_ACCURACY_M) continue;
+    if (last) {
+      const dt = (f.at - last.at) / 1000;
+      const d = haversineM(last, f);
+      if ((d / dt) * 3.6 >= WAIT_SPEED_KMH) distance_m += d;
+      else if (dt <= MAX_GAP_S) wait_seconds += dt;
+    }
+    last = f;
+  }
+  return { ...state, distance_m, wait_seconds, last };
+}
+
+/** Whole metres and seconds, as sent to the API. */
+export function meterReading(s: MeterReading): MeterReading {
+  return { distance_m: Math.round(s.distance_m), wait_seconds: Math.round(s.wait_seconds) };
+}
+
+export type MeterSource = 'device' | 'device_adjusted' | 'device_unverified' | 'trail' | 'none';
+
+export interface CheckedMeter extends MeterReading {
+  source: MeterSource;
+  device: MeterReading | null;
+  trail: MeterReading | null;
+  elapsed_seconds: number;
+}
+
+/**
+ * Decides the reading a trip is charged on. The driver's phone meter is used when the server's
+ * own GPS trail backs it up; above that, it is cut down to what the trail supports.
+ *  - The trail is sampled (about one point per 10 s / 20 m) and joins points in straight lines,
+ *    so it reads a little short: the device may exceed it by 15% + 500 m of distance and 3 minutes
+ *    of waiting before it is adjusted.
+ *  - Neither can exceed the time between "start trip" and drop-off (waiting), or 130 km/h on
+ *    average over that time (distance).
+ */
+export function checkMeter(device: MeterReading | null, trailFixes: MeterFix[], startedAt: number, endedAt: number): CheckedMeter {
+  const elapsed = Math.max(0, (endedAt - startedAt) / 1000);
+  const maxDistance = (elapsed / 3600) * 130_000;
+  const trailState = trailFixes.length >= 2 ? addFixes(startMeter(startedAt), trailFixes) : null;
+  const trail = trailState ? meterReading(trailState) : null;
+  const cap = (r: MeterReading, d: number, w: number) => ({ distance_m: Math.round(Math.min(r.distance_m, d)), wait_seconds: Math.round(Math.min(r.wait_seconds, w)) });
+
+  if (!device && !trail) return { distance_m: 0, wait_seconds: 0, source: 'none', device: null, trail: null, elapsed_seconds: Math.round(elapsed) };
+  if (!device) return { ...cap(trail!, maxDistance, elapsed), source: 'trail', device: null, trail, elapsed_seconds: Math.round(elapsed) };
+  if (!trail) return { ...cap(device, maxDistance, elapsed), source: 'device_unverified', device, trail: null, elapsed_seconds: Math.round(elapsed) };
+
+  const allowed = cap(device, Math.min(maxDistance, trail.distance_m * 1.15 + 500), Math.min(elapsed, trail.wait_seconds + 180));
+  const adjusted = allowed.distance_m < device.distance_m || allowed.wait_seconds < device.wait_seconds;
+  return { ...allowed, source: adjusted ? 'device_adjusted' : 'device', device, trail, elapsed_seconds: Math.round(elapsed) };
+}

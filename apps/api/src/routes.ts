@@ -8,6 +8,8 @@ import { bundledSchema } from './schemas';
 import { requireDriver, requireRole } from './auth';
 import { DocumentError, persistDocuments } from './documents';
 import type { ObjectStore } from './storage';
+import { parcelTier } from '@transpo/pricing';
+import { ParcelBody, needsPin, newTrackingToken, recipientText, toE164, trackingUrl, type TextSender } from './parcels';
 import type { PaymentsService } from './payments/service';
 
 type Priced =
@@ -17,21 +19,14 @@ type Priced =
 const point = z.object({ lat: z.number(), lng: z.number() });
 const TripBody = z.object({
   service_type: z.enum(['taxi', 'parcel']),
-  operator_type: z.enum(['taxi', 'ptc']).default('ptc'),
+  operator_type: z.enum(['taxi', 'ptc']).default('taxi'),
   conditions: z.array(z.string()).default([]),
   pickup: point,
   dropoff: point,
   pickup_address: z.string().max(300).optional(),
   dropoff_address: z.string().max(300).optional(),
   scheduled_for: z.string().datetime().optional(),
-  parcel: z.object({
-    size: z.enum(['small', 'medium', 'large']),
-    weight_kg: z.number().positive().max(50),
-    recipient_name: z.string().min(1).max(120),
-    recipient_phone: z.string().min(7).max(30),
-    instructions: z.string().max(500).optional(),
-    is_express: z.boolean().default(false),
-  }).optional(),
+  parcel: ParcelBody.optional(),
 }).passthrough();
 
 const NewDriverBody = z.object({
@@ -46,7 +41,7 @@ const SubmissionBody = z.object({
 });
 
 /** Trips, driver profile, onboarding submissions and admin endpoints used by the apps. */
-export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; store: ObjectStore; price: (body: unknown) => Promise<Priced>; onTripCreated?: (tripId: string) => void; payments?: PaymentsService | null }) {
+export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; store: ObjectStore; price: (body: unknown) => Promise<Priced>; onTripCreated?: (tripId: string) => void; payments?: PaymentsService | null; texts?: TextSender }) {
   const { db, repo } = deps;
 
   async function schemaFor(lat: number, lng: number, cls: string): Promise<OnboardingSchema | null> {
@@ -69,6 +64,8 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
 
     const client = await db.connect();
     let trip: Record<string, any>;
+    // Text the recipient once the booking stands (after commit and, with payments on, the card hold).
+    let notify: (() => Promise<void>) | null = null;
     try {
       await client.query('BEGIN');
       const { rows } = await client.query(
@@ -84,20 +81,34 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
           body.pickup_address ?? null, body.dropoff_address ?? null, body.scheduled_for ?? null, p.q, p.route.distance_m,
           p.q.fare_cents, p.q.fees.reduce((a, f) => a + f.amount_cents, 0),
           Object.fromEntries(p.q.taxes.map((t) => [t.code, t.amount_cents])), p.q.tip_cents, p.q.total_cents,
-          p.q.driver_payout.platform_fee_cents, body.operator_type, body.conditions,
+          p.q.driver_payout.platform_fee_cents, body.service_type === 'taxi' ? 'taxi' : body.operator_type, body.conditions,
         ],
       );
       trip = rows[0];
       if (body.parcel) {
-        const otp = String(Math.floor(1000 + Math.random() * 9000));
+        const parcel = body.parcel;
+        const tier = parcelTier(parcel);
+        const pin = needsPin(parcel.proof_required) ? String(Math.floor(1000 + Math.random() * 9000)) : null;
+        const tracking = newTrackingToken();
         await client.query(
-          `INSERT INTO parcels (trip_id, size, weight_kg, is_express, recipient_name, recipient_phone, instructions, otp_hash)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, crypt($8, gen_salt('bf')))`,
-          [trip.id, body.parcel.size, body.parcel.weight_kg, body.parcel.is_express, body.parcel.recipient_name,
-            body.parcel.recipient_phone, body.parcel.instructions ?? null, otp],
+          `INSERT INTO parcels (trip_id, size, weight_kg, is_express, recipient_name, recipient_phone, instructions, pickup_instructions,
+                                otp_hash, tier, is_heavy, proof_required, tracking_token_hash)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9::text IS NULL THEN NULL ELSE crypt($9, gen_salt('bf')) END, $10, $11, $12, $13)`,
+          [trip.id, parcel.size, parcel.weight_kg, parcel.is_express, parcel.recipient_name, parcel.recipient_phone,
+            parcel.dropoff_instructions ?? parcel.instructions ?? null, parcel.pickup_instructions ?? null,
+            pin, tier.tier, tier.heavy, parcel.proof_required, tracking.hash],
         );
-        trip.delivery_pin = otp; // shown once to the sender, who shares it with the recipient
+        if (pin) trip.delivery_pin = pin; // shown once to the sender; also texted to the recipient
+        trip.tracking_token = tracking.token;
+        trip.tracking_url = trackingUrl(tracking.token);
+        trip.parcel = { size: parcel.size, tier: tier.tier, heavy: tier.heavy, upgraded: tier.upgraded, proof_required: parcel.proof_required };
+        if (parcel.notify_recipient && deps.texts) {
+          const sender = (await client.query(`SELECT full_name FROM users WHERE id = $1`, [userId])).rows[0]?.full_name ?? null;
+          const texts = deps.texts;
+          notify = () => texts.send({ to: toE164(parcel.recipient_phone), body: recipientText({ sender, url: trip.tracking_url, pin: pin ?? undefined }) });
+        }
       }
+      trip.estimate = p.q;
       await client.query('COMMIT');
     } catch (e) {
       await client.query('ROLLBACK');
@@ -123,6 +134,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
       // 3-D Secure: the app completes it with client_secret, then calls /payment/confirm.
       if (pay.status === 'requires_action') return reply.status(201).send(trip);
     }
+    notify?.().catch((e) => app.log.warn({ err: e, trip: trip.id }, 'recipient text failed'));
     // Scheduled trips are dispatched later by a scheduler (not built yet); on-demand ones now.
     if (!body.scheduled_for) deps.onTripCreated?.(trip.id);
     return reply.status(201).send(trip);

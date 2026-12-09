@@ -15,6 +15,16 @@ describe('demo mode', () => {
     expect(q.estimate.taxes.map((x) => x.code)).toEqual(['HST']);
   });
 
+  it('reports the parcel tier and prices by distance only', () => {
+    const base = { service_type: 'parcel', pickup: place('Parliament'), dropoff: place('Casino'), requested_at: '2026-12-07T15:00:00Z' } as const;
+    const small = demoQuote({ ...base, parcel: { size: 'small', weight_kg: 1 } });
+    const large = demoQuote({ ...base, parcel: { size: 'medium', weight_kg: 25 } });
+    expect(small.parcel_tier).toEqual({ tier: 'small', heavy: false, upgraded: false });
+    expect(large.parcel_tier).toEqual({ tier: 'large', heavy: false, upgraded: true });
+    expect(large.estimate.subtotal_cents).toBe(small.estimate.subtotal_cents);
+    expect(small.estimate.fare_cents).toBe(450 + Math.round((small.route.distance_m - 1000) / 10));
+  });
+
   it('blocks taxi mode for a delivery-only demo account the same way as the API', async () => {
     const c = createClient();
     expect(c.demo).toBe(true);

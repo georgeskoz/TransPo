@@ -122,12 +122,15 @@ export async function deleteAccount(
     // Saved cards: the Stripe customer is deleted after commit.
     stripeCustomer = (await client.query(`DELETE FROM payment_customers WHERE user_id = $1 RETURNING stripe_customer_id`, [userId])).rows[0]?.stripe_customer_id ?? null;
 
-    // Rider side: recipients' details and delivery photos on their parcels (not needed for tax records).
+    // Rider side: recipients' details, instructions, tracking links and delivery photos on their parcels
+    // (not needed for tax records).
     const pods = await client.query(
-      `UPDATE parcels p SET recipient_name = NULL, recipient_phone = NULL, instructions = NULL, pod_storage_key = NULL
+      `UPDATE parcels p SET recipient_name = NULL, recipient_phone = NULL, instructions = NULL, pickup_instructions = NULL,
+              tracking_token_hash = NULL, pod_storage_key = NULL,
+              pod_erased_at = CASE WHEN old.pod_storage_key IS NOT NULL THEN $2::timestamptz ELSE p.pod_erased_at END
          FROM trips t, parcels old
         WHERE t.id = p.trip_id AND t.customer_id = $1 AND old.id = p.id
-        RETURNING old.pod_storage_key`, [userId]);
+        RETURNING old.pod_storage_key`, [userId, now]);
     storageKeys.push(...pods.rows.map((r) => r.pod_storage_key).filter(Boolean));
     // GPS trails of their trips (rider or driver). Fares and distances stay on the trip rows.
     await client.query(

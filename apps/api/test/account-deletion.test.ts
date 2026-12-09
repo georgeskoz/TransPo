@@ -118,8 +118,8 @@ describe.skipIf(!url)('account deletion (PostGIS)', () => {
   it('blocks a rider with a trip in progress, then deletes once it is over', async () => {
     const rider = await signIn({ phone: PHONE.rider }, 'rider');
     await trip(TRIP.done, U.rider, DRIVER, 'completed', 'now()');
-    await db.query(`INSERT INTO parcels (trip_id, size, weight_kg, recipient_name, recipient_phone, pod_storage_key)
-                    VALUES ($1, 'small', 1, 'Rob Recipient', '+18195559999', 'pod/rita.jpg')`, [TRIP.done]);
+    await db.query(`INSERT INTO parcels (trip_id, size, weight_kg, recipient_name, recipient_phone, pickup_instructions, tracking_token_hash, pod_method, pod_storage_key)
+                    VALUES ($1, 'small', 1, 'Rob Recipient', '+18195559999', 'Side door', 'hash-rita', 'photo', 'pod/rita.jpg')`, [TRIP.done]);
     await db.query(`INSERT INTO trip_locations (trip_id, driver_id, point, recorded_at) VALUES ($1, $2, 'SRID=4326;POINT(-75.7 45.42)', now())`, [TRIP.done, DRIVER]);
     await db.query(`INSERT INTO payments (trip_id, kind, status, authorized_cents, captured_cents) VALUES ($1, 'fare', 'captured', 1500, 1500)`, [TRIP.done]);
     await db.query(`INSERT INTO receipts (trip_id, payload) VALUES ($1, '{"total_cents": 1500}')`, [TRIP.done]);
@@ -159,8 +159,10 @@ describe.skipIf(!url)('account deletion (PostGIS)', () => {
     expect((await db.query(`SELECT 1 FROM payment_customers WHERE user_id = $1`, [U.rider])).rowCount).toBe(0);
 
     // Recipient details, delivery photo and GPS trail removed; trip, payment and receipt kept for tax.
-    expect((await db.query(`SELECT recipient_name, recipient_phone, pod_storage_key FROM parcels WHERE trip_id = $1`, [TRIP.done])).rows[0])
-      .toEqual({ recipient_name: null, recipient_phone: null, pod_storage_key: null });
+    const parcel = (await db.query(`SELECT recipient_name, recipient_phone, pickup_instructions, tracking_token_hash, pod_method, pod_storage_key, pod_erased_at
+                                      FROM parcels WHERE trip_id = $1`, [TRIP.done])).rows[0];
+    expect(parcel).toMatchObject({ recipient_name: null, recipient_phone: null, pickup_instructions: null, tracking_token_hash: null, pod_method: 'photo', pod_storage_key: null });
+    expect(parcel.pod_erased_at).not.toBeNull();
     expect(store.deleted).toContain('pod/rita.jpg');
     expect((await db.query(`SELECT 1 FROM trip_locations WHERE trip_id = $1`, [TRIP.done])).rowCount).toBe(0);
     expect((await db.query(`SELECT total_cents, customer_id FROM trips WHERE id = $1`, [TRIP.done])).rows[0]).toEqual({ total_cents: 1500, customer_id: U.rider });

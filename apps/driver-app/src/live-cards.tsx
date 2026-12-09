@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Text, View } from 'react-native';
+import { Image, Platform, Text, View } from 'react-native';
+import * as ImagePicker from 'expo-image-picker';
 import { Banner, Button, Card, Field, Row, colors } from '@transpo/ui';
-import { ApiError, money, nextStep, type Locale, type LiveTrip, type Strings } from '@transpo/client';
+import { ApiError, money, nextStep, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
+import { TaxiMeter } from './taxi-meter';
 import type { LiveOffer } from './use-live-dispatch';
 
 export function OfferCard({ offer, s, locale, onRespond }: { offer: LiveOffer; s: Strings; locale: Locale; onRespond: (accept: boolean) => void }) {
@@ -20,7 +22,8 @@ export function OfferCard({ offer, s, locale, onRespond }: { offer: LiveOffer; s
       <Row label={s.from} value={offer.trip.pickup_address ?? fmt(offer.trip.pickup)} />
       <Row label={s.to} value={offer.trip.dropoff_address ?? fmt(offer.trip.dropoff)} />
       <Row label="ETA" value={`${Math.max(1, Math.round(offer.eta_sec / 60))} ${s.minutes}`} />
-      {offer.trip.payout_cents != null ? <Row strong label={s.earnings} value={money(offer.trip.payout_cents, locale)} /> : null}
+      {offer.trip.parcel ? <ParcelBadges p={offer.trip.parcel} s={s} /> : null}
+      {offer.trip.payout_cents != null ? <Row strong label={taxi ? `${s.earnings} (${s.estimate.toLowerCase()})` : s.earnings} value={money(offer.trip.payout_cents, locale)} /> : null}
       <View style={{ flexDirection: 'row', gap: 8 }}>
         <View style={{ flex: 2 }}><Button variant="secondary" title={s.decline} onPress={() => onRespond(false)} /></View>
         <View style={{ flex: 3 }}><Button title={s.accept} onPress={() => onRespond(true)} /></View>
@@ -31,24 +34,75 @@ export function OfferCard({ offer, s, locale, onRespond }: { offer: LiveOffer; s
 
 const STEP_LABEL = { arrived: 'stepArrived', in_progress: 'stepStartTaxi', picked_up: 'stepPickedUp' } as const;
 
-export function ActiveTripCard({ trip, s, locale, onAdvance }: {
-  trip: LiveTrip; s: Strings; locale: Locale;
-  onAdvance: (t: LiveTrip, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', pin?: string) => Promise<void>;
+function ParcelBadges({ p, s }: { p: NonNullable<LiveTrip['parcel']>; s: Strings }) {
+  const size = { small: s.small, medium: s.medium, large: s.large }[p.size];
+  const proof = p.proof_required === 'photo' ? s.proofPhoto : p.proof_required === 'pin_or_photo' ? s.proofEither : s.proofPin;
+  return (
+    <Text style={{ color: colors.muted }}>
+      {size}{p.heavy ? ` · ${s.heavy}` : ''}{p.is_express ? ' · Express' : ''} · {proof}
+    </Text>
+  );
+}
+
+function Notes({ label, text }: { label: string; text?: string | null }) {
+  if (!text) return null;
+  return (
+    <View style={{ backgroundColor: colors.warnSoft, borderRadius: 10, padding: 8 }}>
+      <Text style={{ fontWeight: '700' }}>{label}</Text>
+      <Text>{text}</Text>
+    </View>
+  );
+}
+
+export function ActiveTripCard({ trip, s, locale, api, onAdvance }: {
+  trip: LiveTrip; s: Strings; locale: Locale; api: TransPoClient;
+  onAdvance: (t: LiveTrip, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', proof?: { pin?: string; photo_key?: string }) => Promise<void>;
 }) {
   const [pin, setPin] = useState('');
+  const [photo, setPhoto] = useState<{ key: string; uri: string }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const step = nextStep(trip);
   const taxi = trip.service_type === 'taxi';
-  const needsPin = !taxi && step === 'completed';
+  const delivering = !taxi && step === 'completed';
+  const rule = trip.parcel?.proof_required ?? 'pin';
+  const pinAllowed = delivering && rule !== 'photo';
+  const photoAllowed = delivering && rule !== 'pin';
+  const hasProof = (pinAllowed && pin.length === 4) || (photoAllowed && !!photo);
   const label = step === 'completed' ? (taxi ? s.stepCompleteTaxi : s.stepDeliver) : step ? s[STEP_LABEL[step]] : '';
-  const headedTo = trip.status === 'matched' || trip.status === 'arrived' ? trip.pickup : trip.dropoff;
+  const beforePickup = trip.status === 'matched' || trip.status === 'arrived';
+  const headedTo = beforePickup ? trip.pickup : trip.dropoff;
+
+  const explain = (e: unknown) => {
+    const code = e instanceof ApiError ? e.code : (e as Error).message;
+    return (s.proofErrors as Record<string, string>)[code] ?? (e as Error).message;
+  };
+
+  async function takePhoto() {
+    setError(undefined);
+    if (Platform.OS !== 'web') {
+      const perm = await ImagePicker.requestCameraPermissionsAsync();
+      if (!perm.granted) { setError(s.cameraDenied); return; }
+    }
+    const r = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.6, exif: false });
+    const a = r.canceled ? undefined : r.assets[0];
+    if (!a) return;
+    setBusy(true);
+    try {
+      const { storage_key } = await api.uploadProofPhoto(trip.id, { uri: a.uri, content_type: a.mimeType ?? 'image/jpeg' });
+      setPhoto({ key: storage_key, uri: a.uri });
+    } catch (e) { setError(explain(e)); } finally { setBusy(false); }
+  }
 
   async function go() {
     if (!step) return;
     setBusy(true); setError(undefined);
-    try { await onAdvance(trip, step, needsPin ? pin : undefined); setPin(''); }
-    catch (e) { setError(e instanceof ApiError && e.code === 'wrong_delivery_pin' ? `${s.deliveryPin} ✗` : (e as Error).message); }
+    try {
+      // A PIN wins when both are given: it proves the recipient was there.
+      const proof = delivering ? (pinAllowed && pin.length === 4 ? { pin } : { photo_key: photo?.key }) : undefined;
+      await onAdvance(trip, step, proof);
+      setPin(''); setPhoto(undefined);
+    } catch (e) { setError(explain(e)); }
     finally { setBusy(false); }
   }
 
@@ -57,13 +111,28 @@ export function ActiveTripCard({ trip, s, locale, onAdvance }: {
       <Text style={{ fontSize: 18, fontWeight: '800' }}>{taxi ? '🚕' : '📦'} {s.tripStatus[trip.status]}</Text>
       <Row label={s.pickupAt} value={trip.pickup_address ?? fmt(trip.pickup)} />
       <Row label={s.to} value={trip.dropoff_address ?? fmt(trip.dropoff)} />
+      {trip.parcel ? <ParcelBadges p={trip.parcel} s={s} /> : null}
       {trip.parcel?.recipient_name ? <Row label={s.recipient} value={trip.parcel.recipient_name} /> : null}
-      {trip.parcel?.instructions ? <Text style={{ color: colors.muted }}>{trip.parcel.instructions}</Text> : null}
-      {trip.payout_cents != null ? <Row label={s.earnings} value={money(trip.payout_cents, locale)} /> : null}
+      {/* Show the instructions for the stop the courier is heading to. */}
+      {beforePickup ? <Notes label={s.pickupNotes} text={trip.parcel?.pickup_instructions} /> : null}
+      {!beforePickup ? <Notes label={s.dropoffNotes} text={trip.parcel?.dropoff_instructions ?? trip.parcel?.instructions} /> : null}
+      {trip.payout_cents != null ? <Row label={taxi ? `${s.earnings} (${s.estimate.toLowerCase()})` : s.earnings} value={money(trip.payout_cents, locale)} /> : null}
+      {taxi ? <TaxiMeter trip={trip} api={api} s={s} locale={locale} /> : null}
       <Text style={{ color: colors.muted }}>→ {fmt(headedTo)}</Text>
-      {needsPin ? <Field label={s.deliveryPin} value={pin} onChangeText={setPin} keyboardType="number-pad" maxLength={4} /> : null}
+      {pinAllowed ? <Field label={s.deliveryPin} hint={rule === 'pin_or_photo' ? s.proofEitherHint : undefined} value={pin} onChangeText={setPin} keyboardType="number-pad" maxLength={4} /> : null}
+      {photoAllowed ? (
+        <View style={{ gap: 8 }}>
+          {photo ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+              <Image source={{ uri: photo.uri }} style={{ width: 72, height: 54, borderRadius: 6, backgroundColor: colors.line }} accessibilityIgnoresInvertColors />
+              <Text style={{ color: colors.parcel, fontWeight: '700' }}>✓ {s.doorPhotoReady}</Text>
+            </View>
+          ) : null}
+          <Button variant={photo ? 'secondary' : rule === 'photo' ? 'primary' : 'secondary'} title={photo ? s.retakeDoorPhoto : s.takeDoorPhoto} onPress={takePhoto} disabled={busy} />
+        </View>
+      ) : null}
       {error ? <Banner tone="danger" text={error} /> : null}
-      {step ? <Button title={label} onPress={go} loading={busy} disabled={needsPin && pin.length !== 4} /> : null}
+      {step ? <Button title={label} onPress={go} loading={busy} disabled={delivering && !hasProof} /> : null}
     </Card>
   );
 }

@@ -4,6 +4,7 @@ import * as Location from 'expo-location';
 import { applyTripMessage, isActive, type LiveConnection, type LiveServerMessage, type LiveTrip, type LocationFix, type Strings, type TransPoClient } from '@transpo/client';
 import { colors } from '@transpo/ui';
 import { setForegroundSink, startTracking, stopTracking, toFix, type TrackingState } from './background-location';
+import { clearTripMeter, feedTripMeter, startTripMeter, tripMeterReading } from './trip-meter';
 
 export interface LiveOffer { trip: LiveTrip; eta_sec: number; expires_at: number; timeout_sec: number }
 
@@ -74,7 +75,12 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
     if (gps !== 'foreground_only') return;
     let sub: Location.LocationSubscription | undefined;
     let stopped = false;
-    Location.watchPositionAsync({ accuracy: Location.Accuracy.High, timeInterval: 5000, distanceInterval: 20 }, (p) => viaSocket(toFix(p)))
+    // Without the background task this watch is the only GPS source, so it also feeds the taxi meter.
+    Location.watchPositionAsync({ accuracy: Location.Accuracy.High, timeInterval: 2000, distanceInterval: 0 }, (p) => {
+      const f = toFix(p);
+      void feedTripMeter([f]);
+      viaSocket(f);
+    })
       .then((x) => { if (stopped) x.remove(); else sub = x; })
       .catch(() => undefined);
     return () => { stopped = true; sub?.remove(); };
@@ -86,8 +92,13 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
     show(undefined);
   }, []);
 
-  const advance = useCallback(async (trip: LiveTrip, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', pin?: string) => {
-    const next = await api.updateTripStatus(trip.id, status, pin);
+  const advance = useCallback(async (trip: LiveTrip, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', proof?: { pin?: string; photo_key?: string }) => {
+    const taxi = trip.service_type === 'taxi';
+    // Taxi: the meter's reading goes with the drop-off; the API checks it and charges the rider.
+    const meter = taxi && status === 'completed' ? await tripMeterReading(trip.id) : null;
+    const next = await api.updateTripStatus(trip.id, status, proof, meter ?? undefined);
+    if (taxi && status === 'in_progress') await startTripMeter(trip.id);
+    if (status === 'completed') await clearTripMeter(trip.id);
     setTrips((list) => list.map((t) => (t.id === next.id ? { ...t, ...next } : t)).filter(isActive));
   }, [api]);
 

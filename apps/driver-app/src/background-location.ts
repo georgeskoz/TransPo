@@ -3,6 +3,7 @@ import * as Location from 'expo-location';
 import * as TaskManager from 'expo-task-manager';
 import { createClient, type LocationFix, type Strings, type TransPoClient } from '@transpo/client';
 import { deviceStore } from './session-store';
+import { feedTripMeter } from './trip-meter';
 
 /**
  * Driver GPS that keeps running with the app in the background or the screen off, so the
@@ -38,6 +39,8 @@ if (Platform.OS !== 'web') {
   TaskManager.defineTask<{ locations: Location.LocationObject[] }>(LOCATION_TASK, async ({ data, error }) => {
     if (error || !data?.locations?.length) return;
     const fixes = data.locations.map(toFix).sort((a, b) => (a.timestamp ?? 0) - (b.timestamp ?? 0));
+    // Every fix counts for a running taxi meter, even when only the latest goes to the socket.
+    await feedTripMeter(fixes).catch(() => undefined);
     if (foregroundSink) {
       foregroundSink(fixes[fixes.length - 1]!);
       return;

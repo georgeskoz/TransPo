@@ -15,9 +15,9 @@ function haversineM(a: { latitude: number; longitude: number }, b: { latitude: n
 }
 
 /**
- * Digital taxi meter. Distance comes from GPS breadcrumbs; time below 15 km/h counts as waiting.
- * This on-device reading is only a live display: the server recomputes the authoritative fare
- * from the signed telemetry batches (POST /v1/trips/{id}/meter/sync, next step).
+ * Stand-alone meter for a street hail (not booked in the app). Distance comes from GPS;
+ * time below 15 km/h counts as waiting. App trips use the meter on the trip card instead
+ * (src/taxi-meter.tsx), which is priced with the trip's tariff and sent to the API at drop-off.
  */
 export default function MeterScreen() {
   const { s, locale, driver } = useDriver();

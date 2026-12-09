@@ -44,7 +44,8 @@ Disputed card payments do **not** block deletion: the payment records are kept a
   expires: the API now checks that the session still exists on each request), push tokens, and the
   sign-in codes sent to that phone/email.
 - Saved cards: the Stripe customer is deleted.
-- Rider's parcels: recipient name, phone, instructions and the proof-of-delivery photo.
+- Rider's parcels: recipient name, phone, pickup and drop-off instructions, the public tracking link
+  and the proof-of-delivery photo (the parcel still records that a photo was the proof).
 - GPS trails (`trip_locations`) of all their trips.
 - Drivers: document photos (deleted from the bucket), the data read from them, review notes, GST/HST
   and QST numbers, and the link to their Stripe payout account. The driver row is set offline and
@@ -92,7 +93,7 @@ first. Set `NEXT_PUBLIC_SUPPORT_EMAIL` (admin portal build) to show that address
 ## Code
 
 - `apps/api/src/account-deletion.ts`: blockers, deletion, retry, purge, routes.
-- `db/migrations/0008_account_deletion.sql`: `deleted_at` columns, `account_deletions` table.
+- `db/migrations/0009_account_deletion.sql`: `deleted_at` columns, `account_deletions` table.
 - `packages/client`: `auth.deletionStatus()`, `auth.requestDeletionCode()`, `auth.deleteAccount()`.
 - `packages/ui/src/delete-account.tsx`: the in-app card (both apps).
 - `apps/admin-portal/src/app/delete-account/page.tsx`: the public web page.

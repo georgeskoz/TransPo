@@ -1,7 +1,10 @@
 import Fastify, { type FastifyInstance } from 'fastify';
 import pg from 'pg';
 import { z } from 'zod';
-import { mergeTaxRules, quote, selectTariff } from '@transpo/pricing';
+import { mergeTaxRules, meterEstimateRange, meterHoldCents, quote, selectTariff } from '@transpo/pricing';
+import { availableCouriers, type LatLng } from '@transpo/dispatch';
+import { demandSurge, parcelTier, MAX_PARCEL_KG, type DemandSnapshot } from '@transpo/pricing';
+import { registerParcels, textSenderFromEnv, type TextSender } from './parcels';
 import { Repo } from './repo';
 import { bundledSchema } from './schemas';
 import { registerV2 } from './routes';
@@ -23,7 +26,8 @@ const point = z.object({ lat: z.number().min(-90).max(90), lng: z.number().min(-
 
 const QuoteBody = z.object({
   service_type: z.enum(['taxi', 'parcel']),
-  operator_type: z.enum(['taxi', 'ptc']).default('ptc'),
+  /** Taxi trips are always metered taxis ('taxi'); 'ptc' (upfront app price) is no longer offered for taxis. */
+  operator_type: z.enum(['taxi', 'ptc']).default('taxi'),
   pickup: point,
   dropoff: point,
   requested_at: z.string().datetime().optional(),
@@ -31,6 +35,12 @@ const QuoteBody = z.object({
   tip_rate: z.number().min(0).max(1).default(0),
   /** Expected traffic/wait minutes on top of the route. */
   expected_wait_seconds: z.number().int().min(0).default(0),
+  /** Parcels: size and weight set the tier; express skips batching. */
+  parcel: z.object({
+    size: z.enum(['small', 'medium', 'large']),
+    weight_kg: z.number().positive().max(MAX_PARCEL_KG),
+    is_express: z.boolean().default(false),
+  }).optional(),
 });
 
 const ModeBody = z.object({ mode: z.enum(['offline', 'taxi', 'parcel', 'both']) });
@@ -43,6 +53,11 @@ const OnboardingQuery = z.object({
 
 export { QuoteBody };
 
+/** Taxi trips are metered taxis whatever the app asks for; parcels keep the requested type. */
+export function operatorFor(b: { service_type: 'taxi' | 'parcel'; operator_type?: 'taxi' | 'ptc' }): 'taxi' | 'ptc' {
+  return b.service_type === 'taxi' ? 'taxi' : (b.operator_type ?? 'ptc');
+}
+
 export interface BuildOptions {
   db: pg.Pool; routes?: RouteProvider;
   /** Road ETAs for dispatch ranking. Default: the routing provider's matrix when it has one, else straight line. */
@@ -52,6 +67,9 @@ export interface BuildOptions {
   payments?: Omit<PaymentsConfig, 'log'> | null;
   /** Platform commission as a fraction of the pre-tax fare. Default: PLATFORM_FEE_RATE. */
   platformFeeRate?: number;
+  texts?: TextSender;
+  /** Override demand measurement (tests). */
+  demand?: (pickup: LatLng) => Promise<DemandSnapshot>;
 }
 
 export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnType<typeof registerLive>; payments: PaymentsService | null } {
@@ -115,17 +133,24 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     } catch (e) {
       return { error: { status: 422, body: { error: 'service_not_available', detail: (e as Error).message } } } as const;
     }
-    const r = await routes.route(body.pickup, body.dropoff);
+    const tier = body.service_type === 'parcel' && body.parcel ? parcelTier(body.parcel) : null;
+    // Deliveries are priced on demand near the pickup; taxis never are.
+    const [r, surge] = await Promise.all([
+      routes.route(body.pickup, body.dropoff),
+      body.service_type === 'parcel' ? demand(body.pickup).then(demandSurge) : Promise.resolve(1),
+    ]);
     const q = quote(tariff, mergeTaxRules(tax.rules), {
       service_type: body.service_type,
-      operator_type: body.operator_type,
+      operator_type: operatorFor(body),
       distance_m: r.distance_m,
       wait_seconds: body.expected_wait_seconds,
-      conditions: body.conditions,
+      // Tier conditions are derived from the parcel only; a client can't switch them on or off.
+      conditions: [...body.conditions.filter((c) => !c.startsWith('parcel_')), ...(tier?.conditions ?? [])],
       tip_rate: body.tip_rate,
+      surge_multiplier: surge,
       platform_fee_rate: feeRate,
     });
-    return { chain, tariff, tax, route: r, q } as const;
+    return { chain, tariff, tax, route: r, q, tier } as const;
   }
 
   // ---------------------------------------------------------------- payments
@@ -149,10 +174,32 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   const payments = payCfg ? new PaymentsService(opts.db, { ...payCfg, log: (m, x) => app.log.warn(x ?? {}, m) }, tripPricing) : null;
 
   app.post('/v1/quotes', async (req, reply) => {
-    const p = await price(QuoteBody.parse(req.body));
+    const body = QuoteBody.parse(req.body);
+    const p = await price(body);
     if ('error' in p && p.error) return reply.status(p.error.status).send(p.error.body);
-    return { jurisdiction: p.chain.map((c) => c.code), route: p.route, estimate: p.q, tax_profile_ids: p.tax.ids };
+    return {
+      jurisdiction: p.chain.map((c) => c.code), route: p.route, estimate: p.q, tax_profile_ids: p.tax.ids,
+      // Taxis pay the meter: the estimate is shown as a range, and the card hold leaves room above it.
+      pricing: body.service_type === 'taxi'
+        ? { basis: 'meter', range: meterEstimateRange(p.q), hold_cents: meterHoldCents(p.q) }
+        : { basis: 'upfront', hold_cents: p.q.total_cents },
+      ...(p.tier ? { parcel_tier: { tier: p.tier.tier, heavy: p.tier.heavy, upgraded: p.tier.upgraded } } : {}),
+    };
   });
+
+  /** Waiting parcel requests and free couriers within ~3.5 km of a pickup. */
+  async function measureDemand(at: LatLng): Promise<DemandSnapshot> {
+    const [{ rows }, available] = await Promise.all([
+      opts.db.query(
+        `SELECT count(*)::int AS n FROM trips
+          WHERE status = 'requested' AND service_type = 'parcel' AND scheduled_for IS NULL
+            AND requested_at > now() - interval '30 minutes'
+            AND ST_DWithin(pickup_point, ST_MakePoint($1, $2)::geography, 3500)`, [at.lng, at.lat]),
+      availableCouriers(live.hub.store, at),
+    ]);
+    return { open_requests: rows[0].n, available_couriers: available };
+  }
+  const demand = opts.demand ?? measureDemand;
 
   // Push notifications: PUSH_PROVIDER=expo|log|off (see push.ts). Tests pass a MemoryPushSender.
   const pushSender = opts.push !== undefined ? opts.push : pushSenderFromEnv(process.env, (m) => app.log.info(m));
@@ -163,9 +210,35 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     app.addHook('onClose', async () => clearInterval(timer));
   }
   const release = (id: string) => { payments?.releaseTrip(id).catch((e) => app.log.error(e)); };
-  const live = registerLive(app, { db: opts.db, repo, options: { eta, ...opts.live, onUnfulfilled: release }, notifier, payments });
-  registerV2(app, { db: opts.db, repo, store, price: (b) => price(QuoteBody.parse(b)), onTripCreated: (id) => live.dispatcher.start(id), payments });
+  const live = registerLive(app, { db: opts.db, repo, store, options: { eta, ...opts.live, onUnfulfilled: release }, notifier, payments });
+  const texts = opts.texts ?? textSenderFromEnv(process.env, (m) => app.log.info(m));
+  registerV2(app, { db: opts.db, repo, store, texts, price: (b) => price(QuoteBody.parse(b)), onTripCreated: (id) => live.dispatcher.start(id), payments });
   registerPayments(app, { db: opts.db, payments, onAuthorized: (id) => live.dispatcher.start(id) });
+  registerParcels(app, { db: opts.db, store, hub: live.hub, dispatcher: live.dispatcher });
+
+  // Driver app meter: the tariff and tax rules this taxi trip was booked under, so the phone
+  // shows exactly what the API will charge for the distance and waiting it measures.
+  app.get('/v1/trips/:id/meter', async (req, reply) => {
+    const me = await requireDriver(req, reply, opts.db);
+    if (!me) return reply;
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const t = (await opts.db.query(
+      `SELECT t.id, t.service_type, t.tariff_id, t.operator_type, t.conditions, t.requested_at, t.started_at, t.quote,
+              ST_Y(t.pickup_point::geometry) AS lat, ST_X(t.pickup_point::geometry) AS lng
+         FROM trips t WHERE t.id = $1 AND t.driver_id = $2`, [id, me.driverId])).rows[0];
+    if (!t) return reply.status(404).send({ error: 'trip_not_found' });
+    if (t.service_type !== 'taxi') return reply.status(409).send({ error: 'not_metered' });
+    const chain = await repo.jurisdictionChain(t.lat, t.lng);
+    return {
+      trip_id: t.id,
+      tariff: await repo.tariffById(t.tariff_id),
+      tax_rules: mergeTaxRules((await repo.taxRulesForChain(chain, t.requested_at)).rules),
+      operator_type: t.operator_type,
+      conditions: t.conditions,
+      tip_cents: t.quote?.tip_cents ?? 0,
+      started_at: t.started_at,
+    };
+  });
 
   registerDocuments(app, { db: opts.db, store });
   const deletionDeps = {

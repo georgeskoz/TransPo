@@ -4,13 +4,15 @@
  * approached and completed on a timer.
  */
 import type { LiveConnection, LiveHandlers, LiveServerMessage, LiveTrip, TripStatus } from './live';
-import type { LatLng } from './index';
+import type { DeliveryProof, LatLng, ProofRequired, TrackingView } from './index';
+
+interface DemoParcel { proof: ProofRequired; recipient: string; dropoff_address: string | null; size: 'small' | 'medium' | 'large' }
 
 type Listener = (m: LiveServerMessage) => void;
 
 export class DemoLive {
   private listeners = new Set<Listener>();
-  private trips = new Map<string, LiveTrip & { pin?: string }>();
+  private trips = new Map<string, LiveTrip & { pin?: string; requested_at?: string; picked_up_at?: string; recipient?: string }>();
   private timers: ReturnType<typeof setTimeout>[] = [];
   private offerTimer?: ReturnType<typeof setTimeout>;
 
@@ -39,8 +41,13 @@ export class DemoLive {
     const t = this.trips.get(id);
     if (!t) return;
     Object.assign(t, extra, { status });
-    const { pin: _pin, ...trip } = t;
-    this.emit({ type: 'trip', trip });
+    if (status === 'picked_up') t.picked_up_at = new Date().toISOString();
+    this.emit({ type: 'trip', trip: this.public(t) });
+  }
+
+  private public(t: LiveTrip & { pin?: string; requested_at?: string; picked_up_at?: string; recipient?: string }): LiveTrip {
+    const { pin: _pin, requested_at: _r, picked_up_at: _p, recipient: _n, ...trip } = t;
+    return { ...trip, parcel: trip.parcel ? { ...trip.parcel } : undefined };
   }
 
   /** Driver demo: offer a nearby trip once they go online. */
@@ -55,7 +62,11 @@ export class DemoLive {
         pickup: { lat: 45.4255, lng: -75.6925 }, dropoff: parcel ? { lat: 45.4019, lng: -75.6835 } : { lat: 45.3225, lng: -75.6692 },
         pickup_address: 'Rideau Centre', dropoff_address: parcel ? 'Lansdowne Park' : 'Ottawa Airport (YOW)',
         total_cents: parcel ? 1475 : 2854, payout_cents: parcel ? 1180 : 2283,
-        parcel: parcel ? { size: 'small', is_express: false, recipient_name: 'Marie', instructions: null } : undefined,
+        parcel: parcel ? {
+          size: 'small', is_express: false, proof_required: 'pin_or_photo', recipient_name: 'Marie',
+          pickup_instructions: 'Comptoir du service à la clientèle, niveau 1', dropoff_instructions: 'Porte de côté, sonner deux fois',
+          instructions: 'Porte de côté, sonner deux fois',
+        } : undefined,
       };
       this.trips.set(id, { ...trip, pin: parcel ? '1234' : undefined });
       this.emit({ type: 'offer', trip, eta_sec: 240, batched: false, expires_at: Date.now() + 15_000, timeout_sec: 15 });
@@ -65,24 +76,62 @@ export class DemoLive {
     }, 3000 / this.speedup);
   }
 
-  /** Driver demo: move a trip along. Parcels need the PIN 1234. */
-  advance(id: string, status: TripStatus, pin?: string): LiveTrip {
+  /** Driver demo: move a trip along. Parcels need the PIN 1234 or a doorstep photo. */
+  advance(id: string, status: TripStatus, proof: { pin?: string; photo_key?: string } = {}): LiveTrip {
     const t = this.trips.get(id);
     if (!t) throw new Error('trip_not_found');
-    if (t.service_type === 'parcel' && status === 'completed' && pin !== t.pin) throw new Error('wrong_delivery_pin');
+    if (t.service_type === 'parcel' && status === 'completed') {
+      const rule = t.parcel?.proof_required ?? 'pin';
+      if (proof.photo_key && rule !== 'pin') this.deliver(t, 'photo');
+      else if (proof.pin && rule !== 'photo') {
+        if (proof.pin !== t.pin) throw new Error('wrong_delivery_pin');
+        this.deliver(t, 'pin');
+      } else throw new Error(rule === 'photo' ? 'delivery_photo_required' : 'delivery_pin_required');
+    }
     this.set(id, status);
-    const { pin: _pin, ...trip } = t;
-    return trip;
+    return this.public(t);
+  }
+
+  private deliver(t: LiveTrip, method: 'pin' | 'photo') {
+    if (t.parcel) Object.assign(t.parcel, { pod_method: method, delivered_at: new Date().toISOString() });
+  }
+
+  proof(id: string): DeliveryProof {
+    const t = this.trips.get(id);
+    if (!t?.parcel?.delivered_at) throw new Error('not_delivered_yet');
+    return { method: t.parcel.pod_method ?? 'pin', delivered_at: t.parcel.delivered_at, picked_up_at: t.picked_up_at ?? null, photo_url: null, photo_expires_at: null };
+  }
+
+  /** Demo tracking page: the token is the trip id. */
+  track(token: string): TrackingView {
+    const t = this.trips.get(token);
+    if (!t || t.service_type !== 'parcel') throw new Error('tracking_not_found');
+    const s = t.status;
+    const onTheWay = s === 'picked_up';
+    return {
+      status: s === 'requested' ? 'finding_courier' : s === 'matched' || s === 'arrived' ? 'courier_assigned' : onTheWay ? 'on_the_way'
+        : s === 'completed' ? 'delivered' : s === 'cancelled' ? 'cancelled' : 'not_delivered',
+      trip_status: s,
+      parcel: { size: t.parcel?.size ?? 'small', is_express: !!t.parcel?.is_express },
+      sender_first_name: null, recipient_first_name: t.recipient?.split(' ')[0] ?? null,
+      dropoff_address: t.dropoff_address, dropoff: t.dropoff,
+      courier_location: onTheWay ? t.driver_location ?? null : null, eta_sec: onTheWay ? 300 : null,
+      proof_method: t.parcel?.pod_method ?? null,
+      needs_pin: t.parcel?.proof_required !== 'photo' && !t.parcel?.delivered_at && s !== 'cancelled',
+      timeline: { requested_at: t.requested_at ?? new Date().toISOString(), picked_up_at: t.picked_up_at ?? null, delivered_at: t.parcel?.delivered_at ?? null, cancelled_at: null },
+    };
   }
 
   /** Rider demo: a driver accepts, drives over, picks up and completes on a timer. */
-  riderRequested(trip: { id: string; service_type: 'taxi' | 'parcel'; total_cents: number }, pickup: LatLng, dropoff: LatLng) {
+  riderRequested(trip: { id: string; service_type: 'taxi' | 'parcel'; total_cents: number }, pickup: LatLng, dropoff: LatLng, parcel?: DemoParcel) {
     const start = { lat: pickup.lat - 0.012, lng: pickup.lng + 0.01 };
     this.trips.set(trip.id, {
       id: trip.id, service_type: trip.service_type, status: 'requested', driver_id: null, pickup, dropoff,
-      pickup_address: null, dropoff_address: null, total_cents: trip.total_cents,
+      pickup_address: null, dropoff_address: parcel?.dropoff_address ?? null, total_cents: trip.total_cents,
+      requested_at: new Date().toISOString(), recipient: parcel?.recipient,
+      parcel: parcel ? { size: parcel.size, is_express: false, proof_required: parcel.proof } : undefined,
     });
-    this.emit({ type: 'trip', trip: { ...this.trips.get(trip.id)! } });
+    this.emit({ type: 'trip', trip: this.public(this.trips.get(trip.id)!) });
     this.later(3000, () => this.set(trip.id, 'matched', { driver_id: 'demo-driver', driver_location: start }));
     for (let i = 1; i <= 4; i++) {
       this.later(3000 + i * 2000, () => {
@@ -95,14 +144,19 @@ export class DemoLive {
     }
     this.later(13_000, () => this.trips.get(trip.id)?.status === 'matched' && this.set(trip.id, 'arrived', { driver_location: pickup }));
     this.later(18_000, () => this.trips.get(trip.id)?.status === 'arrived' && this.set(trip.id, trip.service_type === 'taxi' ? 'in_progress' : 'picked_up'));
-    this.later(30_000, () => ['in_progress', 'picked_up'].includes(this.trips.get(trip.id)?.status ?? '') && this.set(trip.id, 'completed', { driver_location: dropoff }));
+    this.later(30_000, () => {
+      const t = this.trips.get(trip.id);
+      if (!t || !['in_progress', 'picked_up'].includes(t.status)) return;
+      if (t.parcel) this.deliver(t, t.parcel.proof_required === 'photo' ? 'photo' : 'pin');
+      this.set(trip.id, 'completed', { driver_location: dropoff });
+    });
   }
 
   cancel(id: string): LiveTrip {
     const t = this.trips.get(id);
     if (!t || !['requested', 'matched', 'arrived'].includes(t.status)) throw new Error('invalid_transition');
     this.set(id, 'cancelled');
-    return { ...t };
+    return this.public(t);
   }
 
   stop() { this.timers.forEach(clearTimeout); clearTimeout(this.offerTimer); }

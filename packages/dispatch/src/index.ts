@@ -5,3 +5,4 @@ export * from './memory-store';
 export * from './border';
 export * from './offers';
 export * from './trip-status';
+export * from './supply';

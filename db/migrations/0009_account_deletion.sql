@@ -27,3 +27,10 @@ CREATE TABLE account_deletions (
     pending_external JSONB NOT NULL DEFAULT '[]'
 );
 CREATE INDEX account_deletions_due_idx ON account_deletions (retain_until) WHERE purged_at IS NULL;
+
+-- A delivery photo is erased when the rider deletes their account; the parcel still records that a
+-- photo was the proof (pod_method = 'photo'), and when it was erased.
+ALTER TABLE parcels ADD COLUMN IF NOT EXISTS pod_erased_at TIMESTAMPTZ;
+ALTER TABLE parcels DROP CONSTRAINT IF EXISTS chk_pod_photo_key;
+ALTER TABLE parcels ADD CONSTRAINT chk_pod_photo_key
+    CHECK (pod_method IS DISTINCT FROM 'photo' OR pod_storage_key IS NOT NULL OR pod_erased_at IS NOT NULL);
