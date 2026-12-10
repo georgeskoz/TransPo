@@ -268,7 +268,7 @@ $C run --rm --entrypoint node api /app/scripts/add-staff.mjs you@<domain>
 ```
 
 **8. Stripe webhook.** Add the endpoint `https://api.<domain>/v1/payments/webhook` with the events
-listed in [PAYMENTS.md](PAYMENTS.md), put the `whsec_…` secret in `.env.production`, and `$C up -d` again.
+listed in [PAYMENTS.md](PAYMENTS.md) (two destinations: "Your account" and "Connected accounts"), put their `whsec_…` secrets in `STRIPE_WEBHOOK_SECRET` and `STRIPE_CONNECT_WEBHOOK_SECRET`, and `$C up -d` again.
 
 **9. Smoke test** (test cards, test phones):
 1. Rider app (preview build, section 5): sign in by SMS, search an address in Gatineau and in Ottawa, get a quote.

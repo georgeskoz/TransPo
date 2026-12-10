@@ -9,6 +9,9 @@ export class StripeGateway implements PaymentGateway {
   readonly name = 'stripe' as const;
   private stripe: Stripe;
 
+  /** webhookSecret: one or more signing secrets, comma-separated. Stripe gives each webhook destination its own:
+   *  one for "Your account" events (payments, refunds) and one for "Connected accounts" events
+   *  (account.updated, the drivers' payout accounts). An event is accepted if any of them verifies it. */
   constructor(private cfg: { secretKey: string; publishableKey: string | null; webhookSecret: string | null }) {
     this.stripe = new Stripe(cfg.secretKey, { maxNetworkRetries: 2, appInfo: { name: 'TransPo' } });
   }
@@ -160,12 +163,14 @@ export class StripeGateway implements PaymentGateway {
 
   parseWebhook(rawBody: Buffer, signature: string | undefined): GatewayEvent {
     if (!this.cfg.webhookSecret) throw new GatewayError('STRIPE_WEBHOOK_SECRET is not set', 'webhook_not_configured', 500);
-    let ev: Stripe.Event;
-    try {
-      ev = this.stripe.webhooks.constructEvent(rawBody, signature ?? '', this.cfg.webhookSecret);
-    } catch {
-      throw new GatewayError('Bad webhook signature', 'bad_signature', 400);
+    let ev: Stripe.Event | null = null;
+    for (const secret of this.cfg.webhookSecret.split(',').map((x) => x.trim()).filter(Boolean)) {
+      try {
+        ev = this.stripe.webhooks.constructEvent(rawBody, signature ?? '', secret);
+        break;
+      } catch { /* try the next destination's secret */ }
     }
+    if (!ev) throw new GatewayError('Bad webhook signature', 'bad_signature', 400);
     const obj = ev.data.object as unknown;
     switch (ev.type) {
       case 'payment_intent.amount_capturable_updated':
