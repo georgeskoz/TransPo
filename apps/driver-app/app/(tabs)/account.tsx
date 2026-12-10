@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { router } from 'expo-router';
 import { LegalLinks } from '@transpo/ui/src/legal';
 import { legalPath } from '@transpo/client';
-import { Banner, Button, Card, DeleteAccount, Field, Label, Row, Screen, Segmented, Title } from '@transpo/ui';
+import { Banner, Button, Card, ContactSettings, DeleteAccount, Field, Label, Row, Screen, Segmented, Title } from '@transpo/ui';
 import { stopTracking } from '@/src/background-location';
 import { useDriver } from '@/src/driver-context';
 import { Payouts } from '@/src/payouts';
@@ -27,12 +27,12 @@ export default function AccountScreen() {
     <Screen>
       <Title>{s.account}</Title>
       <Card>
-        <Row label={s.signedInAs} value={account?.phone ?? account?.email ?? ''} />
         {driver ? <Row label={s.status} value={s[driver.status]} /> : null}
         <Field label={s.yourName} value={name} onChangeText={(v) => { setName(v); setSaved(false); }} autoComplete="name" />
         <Button title={s.save} onPress={() => save({ full_name: name.trim() })} loading={busy} disabled={!name.trim()} />
         {saved ? <Banner text={s.saved} /> : null}
       </Card>
+      {account ? <ContactSettings api={api} s={s} locale={locale === 'en' ? 'en-CA' : 'fr-CA'} account={account} onChanged={setAccount} /> : null}
       {driver ? <Payouts /> : null}
       {driver?.driver_class === 'taxi_and_delivery' && !api.demo ? <VehicleCard /> : null}
       <Card>

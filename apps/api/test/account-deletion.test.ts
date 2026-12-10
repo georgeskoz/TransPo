@@ -143,7 +143,8 @@ describe.skipIf(!url)('account deletion (PostGIS)', () => {
     // Wrong code, and a code sent to someone else, are refused. The earlier code is still good.
     expect((await del(rider, { challenge_id: c.challenge_id, code: c.dev_code === '000000' ? '111111' : '000000' })).json().error).toBe('wrong_code');
     const otherCode = (await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { phone: PHONE.other, role: 'rider' } })).json();
-    expect((await del(rider, otherCode)).json().error).toBe('wrong_code');
+    // A sign-in code is never a confirmation code (it looks expired), whoever it went to.
+    expect((await del(rider, otherCode)).json().error).toBe('code_expired');
 
     const ok = await del(rider, c);
     expect(ok.statusCode).toBe(200);

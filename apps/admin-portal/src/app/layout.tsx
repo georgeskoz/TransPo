@@ -25,6 +25,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <Link href="/payments">Paiements</Link>
               <Link href="/quebec">Québec</Link>
               <Link href="/fees">Frais plateforme</Link>
+              <Link href="/settings">Paramètres</Link>
             </nav>
           </StaffNav>
           <StaffNav><AccountBox /></StaffNav>

@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { driverShare, fareTaxes, finalCharge, isQuebec, meterHoldCents, reversalFor, type MarketSettings, type Quote, type TaxRemitter, type TaxRules } from '@transpo/pricing';
+import { driverShare, fareTaxes, finalCharge, isQuebec, isTaxRemitter, meterHoldCents, resolveTaxRemitter, reversalFor, type MarketSettings, type Quote, type TaxRemitter, type TaxRules } from '@transpo/pricing';
 import { GatewayError, type GatewayEvent, type IntentResult, type PaymentGateway, type PayoutAccountStatus } from './gateway';
 import { buildReceipt } from './receipts';
 
@@ -40,8 +40,10 @@ export interface PaymentsConfig {
   /** Called once a receipt exists / a refund went through (Quebec mandatory billing hooks in). */
   afterReceipt?: (tripId: string) => Promise<void>;
   afterRefund?: (tripId: string, refundId: string) => Promise<void>;
-  /** Market settings a trip was booked under (brand and operator on the receipt). */
+  /** Market settings a trip was booked under (brand and operator on the receipt, GST/QST mode). */
   marketFor?: (marketSettingId: string) => Promise<MarketSettings | null>;
+  /** Market settings in force where a driver is based (their GST/QST mode in the driver app). */
+  marketForDriver?: (driverId: string) => Promise<MarketSettings | null>;
   /** Extra fields shown with a receipt when it is read (Revenu Québec transaction details). */
   receiptExtras?: (tripId: string) => Promise<Record<string, unknown> | null>;
 }
@@ -200,10 +202,11 @@ export class PaymentsService {
     if (trip.driver_id) {
       rules ??= (await this.pricing(trip, null)).rules;
       const final = trip.final_quote ?? trip.quote;
-      const share = driverShare(final, rules, await this.remitterFor(tripId));
+      const remitter = await this.remitterFor(tripId);
+      const share = driverShare(final, rules, remitter);
       // GST/QST on the fare, kept with the transfer for the drivers' tax statements (Quebec agent model).
       const ft = fareTaxes(final, rules);
-      const breakdown = { ...share, platform_fee_cents: final.driver_payout.platform_fee_cents, fare_gst_cents: ft.gst_cents, fare_qst_cents: ft.qst_cents };
+      const breakdown = { ...share, tax_remitter: remitter, platform_fee_cents: final.driver_payout.platform_fee_cents, fare_gst_cents: ft.gst_cents, fare_qst_cents: ft.qst_cents };
       // A transfer can't exceed the charge it is paid from: the part above the hold comes from the extra charge.
       const fromFare = Math.min(share.amount_cents, fresh.captured_cents);
       await this.queueTransfer(fresh.id, tripId, trip.driver_id, fromFare, breakdown);
@@ -319,6 +322,8 @@ export class PaymentsService {
       ready: !!row?.transfers_active && !!row?.payouts_enabled,
       held_cents: by('held').cents,
       sent_cents: by('sent').cents,
+      /** Who remits the GST/QST on this driver's fares: 'driver' = paid out to them, they remit it. */
+      ...(await this.driverTaxRemitter(driverId)),
     };
   }
 
@@ -416,19 +421,48 @@ export class PaymentsService {
          LEFT JOIN drivers d ON d.id = t.driver_id LEFT JOIN users du ON du.id = d.user_id
         WHERE t.id = $1`, [tripId])).rows[0];
     const market = t.market_setting_id && this.cfg.marketFor ? await this.cfg.marketFor(t.market_setting_id) : null;
-    const payload = buildReceipt(t, { remitter: this.remitterForCode(t.jurisdiction_code), platform: this.cfg.platform, market });
+    const remitter = await this.freezeRemitter(tripId, market);
+    const payload = buildReceipt(t, { remitter, platform: this.cfg.platform, market });
     await this.db.query(`INSERT INTO receipts (trip_id, payload) VALUES ($1, $2) ON CONFLICT (trip_id) DO NOTHING`, [tripId, payload]);
     await this.hook('afterReceipt', () => this.cfg.afterReceipt?.(tripId));
   }
 
-  /** Who remits the tax on a trip's fare: Quebec trips follow quebecTaxRemitter. */
+  /** The environment default for a place: Quebec trips follow quebecTaxRemitter. */
   remitterForCode(jurisdictionCode: string): TaxRemitter {
     return isQuebec(jurisdictionCode) ? (this.cfg.quebecTaxRemitter ?? 'driver') : this.cfg.taxRemitter;
   }
 
-  private async remitterFor(tripId: string): Promise<TaxRemitter> {
-    const j = (await this.db.query(`SELECT j.code FROM trips t JOIN jurisdictions j ON j.id = t.jurisdiction_id WHERE t.id = $1`, [tripId])).rows[0];
-    return this.remitterForCode(j?.code ?? '');
+  /**
+   * Who remits the GST/QST on a trip's fare, decided once and stored on the trip (at receipt time):
+   * the driver's own exception set by staff, else the market's setting in the portal, else the
+   * environment default. The receipt, the driver's transfer and the statements all read the stored value.
+   */
+  private async freezeRemitter(tripId: string, market?: MarketSettings | null): Promise<TaxRemitter> {
+    const t = (await this.db.query(
+      `SELECT t.tax_remitter, t.market_setting_id, j.code, d.tax_remitter AS driver_tax_remitter
+         FROM trips t JOIN jurisdictions j ON j.id = t.jurisdiction_id LEFT JOIN drivers d ON d.id = t.driver_id
+        WHERE t.id = $1`, [tripId])).rows[0];
+    if (!t) return this.cfg.taxRemitter;
+    if (isTaxRemitter(t.tax_remitter)) return t.tax_remitter;
+    if (market === undefined) market = t.market_setting_id && this.cfg.marketFor ? await this.cfg.marketFor(t.market_setting_id) : null;
+    const r = resolveTaxRemitter(t.driver_tax_remitter, market, this.remitterForCode(t.code));
+    const row = (await this.db.query(
+      `UPDATE trips SET tax_remitter = COALESCE(tax_remitter, $2) WHERE id = $1 RETURNING tax_remitter`, [tripId, r])).rows[0];
+    return row?.tax_remitter ?? r;
+  }
+
+  private remitterFor(tripId: string): Promise<TaxRemitter> {
+    return this.freezeRemitter(tripId);
+  }
+
+  /** The GST/QST mode that applies to a driver's next trips, shown in the driver app. */
+  async driverTaxRemitter(driverId: string): Promise<{ tax_remitter: TaxRemitter; source: 'driver' | 'market' | 'default' }> {
+    const d = (await this.db.query(
+      `SELECT d.tax_remitter, j.code FROM drivers d LEFT JOIN jurisdictions j ON j.id = d.home_jurisdiction_id WHERE d.id = $1`, [driverId])).rows[0];
+    if (isTaxRemitter(d?.tax_remitter)) return { tax_remitter: d.tax_remitter, source: 'driver' };
+    const market = this.cfg.marketForDriver ? await this.cfg.marketForDriver(driverId).catch(() => null) : null;
+    if (isTaxRemitter(market?.tax.remitter)) return { tax_remitter: market!.tax.remitter, source: 'market' };
+    return { tax_remitter: this.remitterForCode(d?.code ?? market?.market ?? ''), source: 'default' };
   }
 
   /** A hook failure (e.g. Revenu Québec unreachable) never undoes a payment; it is logged and retried elsewhere. */

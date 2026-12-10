@@ -209,13 +209,19 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     if (!requireRole(req, reply, 'admin')) return reply;
   });
 
+  /** The tariff in force for each territory, service and period (latest version); edits make a new version (PUT /v1/admin/tariffs/:id). */
   app.get('/v1/admin/tariffs', async () => {
     const { rows } = await db.query(
-      `SELECT t.id, j.code AS jurisdiction_code, t.service_type, t.period, to_char(t.window_start, 'HH24:MI') AS window_start,
-              to_char(t.window_end, 'HH24:MI') AS window_end, t.base_fare_cents, t.per_km_cents::float AS per_km_cents,
-              t.per_min_wait_cents::float AS per_min_wait_cents, t.taxes_included, t.max_surge_multiplier::float AS max_surge_multiplier, t.multiplier::float AS multiplier, t.version
-         FROM tariff_profiles t JOIN jurisdictions j ON j.id = t.jurisdiction_id
-        WHERE t.is_active ORDER BY j.code, t.service_type, t.period, t.version DESC`);
+      `SELECT * FROM (
+         SELECT DISTINCT ON (t.jurisdiction_id, t.service_type, t.period)
+                t.id, j.code AS jurisdiction_code, t.service_type, t.period, to_char(t.window_start, 'HH24:MI') AS window_start,
+                to_char(t.window_end, 'HH24:MI') AS window_end, t.base_fare_cents, t.per_km_cents::float AS per_km_cents,
+                t.per_min_wait_cents::float AS per_min_wait_cents, t.min_fare_cents, t.taxes_included,
+                t.max_surge_multiplier::float AS max_surge_multiplier, t.multiplier::float AS multiplier, t.version, t.effective_from
+           FROM tariff_profiles t JOIN jurisdictions j ON j.id = t.jurisdiction_id
+          WHERE t.is_active AND t.effective_from <= now() AND (t.effective_to IS NULL OR t.effective_to > now())
+          ORDER BY t.jurisdiction_id, t.service_type, t.period, t.version DESC) x
+        ORDER BY jurisdiction_code, service_type, period`);
     return rows;
   });
 

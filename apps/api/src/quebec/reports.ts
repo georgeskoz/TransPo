@@ -202,15 +202,19 @@ export class QuebecReports {
   }
 
   /**
-   * Revenu Québec, operator under agreement: what each driver reports on their GST/QST return for
-   * the period. Amounts are for the fares of Quebec rides (tips and the redevance excluded), net of refunds.
+   * What each driver reports on their GST/QST return for the period. Amounts are for the fares of
+   * Quebec rides (tips and the redevance excluded), net of refunds. Each trip follows the GST/QST
+   * mode it was settled under (set in the portal, frozen on the trip):
+   *  - 'agent': TransPo collected the tax and remitted it to Revenu Québec for the driver;
+   *  - 'driver': the tax was paid out to the driver, who remits it to Revenu Québec;
+   *  - 'platform': TransPo is the supplier: the trip is TransPo's sale, not the driver's (left out).
    */
   async driverTaxStatements(period: string): Promise<Report> {
     const p = parsePeriod(period);
     const rates = this.opts.quickMethod ?? DEFAULT_QC_QUICK_METHOD;
     const { rows } = await this.db.query(
       `SELECT d.id, u.full_name, d.gst_hst_number, d.qst_number, x.breakdown, x.amount_cents, x.reversed_cents,
-              fp.captured_cents, fp.refunded_cents
+              fp.captured_cents, fp.refunded_cents, t.tax_remitter
          FROM trips t JOIN jurisdictions j ON j.id = t.jurisdiction_id
          JOIN payments fp ON fp.trip_id = t.id AND fp.kind = 'fare' AND fp.status = 'captured'
          JOIN driver_transfers x ON x.payment_id = fp.id
@@ -225,34 +229,43 @@ export class QuebecReports {
          JOIN driver_transfers x ON x.payment_id = tp.id
         WHERE ${QC_TRIPS} AND t.completed_at >= ($1::timestamp AT TIME ZONE '${TZ}') AND t.completed_at < ($2::timestamp AT TIME ZONE '${TZ}')
         GROUP BY x.driver_id`, this.range(p))).rows;
-    const by = new Map<string, { name: string; gst_no: string; qst_no: string; trips: number; sales: number; gst: number; qst: number; paid: number }>();
+    const by = new Map<string, { name: string; gst_no: string; qst_no: string; trips: number; sales: number; gst: number; qst: number; byTranspo: number; byDriver: number; paid: number; modes: Set<string> }>();
+    let platformTrips = 0;
     for (const r of rows) {
       const b = r.breakdown ?? {};
+      // Trips from before the setting existed carry no mode: the transfer tells (tax paid out = driver).
+      const mode: string = b.tax_remitter ?? r.tax_remitter ?? (b.tax_cents > 0 ? 'driver' : 'agent');
+      if (mode === 'platform') { platformTrips += 1; continue; }
       // A refund on the fare reduces the driver's sales and the tax in the same proportion.
       const keep = r.captured_cents > 0 ? 1 - Math.min(r.refunded_cents, r.captured_cents) / r.captured_cents : 0;
       const gst = roundCents((b.fare_gst_cents ?? 0) * keep);
       const qst = roundCents((b.fare_qst_cents ?? 0) * keep);
       const net = roundCents((b.net_cents ?? 0) * keep) + roundCents((b.platform_fee_cents ?? 0) * keep);
-      const e = by.get(r.id) ?? { name: r.full_name ?? '', gst_no: r.gst_hst_number ?? '', qst_no: r.qst_number ?? '', trips: 0, sales: 0, gst: 0, qst: 0, paid: 0 };
+      const e = by.get(r.id) ?? { name: r.full_name ?? '', gst_no: r.gst_hst_number ?? '', qst_no: r.qst_number ?? '', trips: 0, sales: 0, gst: 0, qst: 0, byTranspo: 0, byDriver: 0, paid: 0, modes: new Set<string>() };
       e.trips += 1;
       e.sales += net + gst + qst;
       e.gst += gst; e.qst += qst;
+      if (mode === 'agent') e.byTranspo += gst + qst; else e.byDriver += gst + qst;
+      e.modes.add(mode);
       e.paid += r.amount_cents - r.reversed_cents;
       by.set(r.id, e);
     }
     for (const t of tipRows) { const e = by.get(t.driver_id); if (e) e.paid += t.paid; }
     const out = [...by.values()].sort((a, b) => a.name.localeCompare(b.name)).map((e) => {
       const qm = quickMethodAmounts(e.sales, rates);
+      const mode = [...e.modes].map((m) => (m === 'agent' ? 'TransPo remet' : 'chauffeur remet')).join(' + ');
       return [e.name, e.gst_no, e.qst_no, e.trips, money(e.sales), money(e.gst), money(e.qst), money(qm.gst_cents), money(qm.qst_cents),
-        money(e.gst + e.qst), money(e.paid)];
+        money(e.byTranspo), money(e.paid), money(e.byDriver), mode];
     });
     return {
-      title: 'Relevé des chauffeurs – exploitant sous entente avec Revenu Québec',
+      title: 'Relevé TPS/TVQ des chauffeurs',
       period: p.label,
       columns: ['chauffeur', 'no_tps', 'no_tvq', 'courses', 'montant_percu_taxes_incluses', 'tps_percue', 'tvq_percue',
-        'tps_a_declarer_methode_rapide', 'tvq_a_declarer_methode_rapide', 'montant_remis_a_revenu_quebec', 'montant_remis_au_chauffeur'],
+        'tps_a_declarer_methode_rapide', 'tvq_a_declarer_methode_rapide', 'montant_remis_a_revenu_quebec', 'montant_remis_au_chauffeur',
+        'tps_tvq_versees_au_chauffeur_a_remettre_par_lui', 'qui_remet'],
       rows: out,
       warnings: [
+        ...(platformTrips ? [`${platformTrips} course(s) réglée(s) avec TransPo comme fournisseur : ventes de TransPo, absentes de ce relevé.`] : []),
         `Taux de la méthode rapide utilisés : TPS ${(rates.gst * 100).toFixed(1)} %, TVQ ${(rates.qst * 100).toFixed(1)} %. À confirmer avec l'entente et le comptable.`,
         ...[...by.values()].filter((e) => !e.gst_no || !e.qst_no).map((e) => `${e.name} : numéro de TPS ou de TVQ manquant.`),
       ],

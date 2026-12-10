@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import { deviceStore } from './session-store';
 import { usePush, type PushState } from './push';
 import { createGeoProvider, type GeoProvider } from '@transpo/geo';
+import { useAccountSetup, type AccountSetup } from '@transpo/ui';
 
 type SavedTrip = Trip & { summary: string };
 
@@ -18,6 +19,8 @@ interface Ctx {
   account: Account | null | undefined;
   setAccount: (a: Account | null) => void;
   reloadAccount: () => Promise<void>;
+  /** Sign-up still to do: name and email, or legal documents to accept (new account or new version). */
+  setup: AccountSetup;
   signOut: () => Promise<void>;
 
   addTrip: (t: SavedTrip) => void;
@@ -45,7 +48,7 @@ const AppContext = createContext<Ctx | null>(null);
  * EXPO_PUBLIC_MARKET: the market shown before a pickup is chosen (default CA-QC, the launch market:
  * Pro Taxi). The brand then follows the pickup's market.
  */
-const MARKET = process.env.EXPO_PUBLIC_MARKET || 'CA-QC';
+export const MARKET = process.env.EXPO_PUBLIC_MARKET || 'CA-QC';
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
   const [locale, setLocale] = useState<Locale>('fr');
@@ -83,6 +86,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (session?.user.locale) setLocale(session.user.locale === 'en-CA' ? 'en' : 'fr');
   }, [api]);
   useEffect(() => { reloadAccount().catch(() => setAccount(null)); }, [reloadAccount]);
+  const setup = useAccountSetup(api, account, 'rider', MARKET);
 
   // Live trip status while signed in (simulated in demo mode).
   const signedIn = !!account || api.demo;
@@ -120,12 +124,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const value = useMemo<Ctx>(
     () => ({
-      locale, setLocale, s: t(locale), api, geo, account, setAccount, reloadAccount,
+      locale, setLocale, s: t(locale), api, geo, account, setAccount, reloadAccount, setup,
       signOut: () => api.auth.signOut(),
       trips, addTrip: (x) => setTrips((prev) => [x, ...prev]), live, liveConnected, cancelTrip, loadTrail, pushState,
       brand, setBrand, brandAt,
     }),
-    [locale, api, geo, account, reloadAccount, trips, live, liveConnected, cancelTrip, loadTrail, pushState, brand, brandAt],
+    [locale, api, geo, account, reloadAccount, setup, trips, live, liveConnected, cancelTrip, loadTrail, pushState, brand, brandAt],
   );
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }

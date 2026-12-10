@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import type { AdminDriver, DriverAccountStatus } from "@transpo/client";
+import type { AdminDriver, DriverAccountStatus, TaxRemitterMode } from "@transpo/client";
 import { adminClient } from "../api";
 
 const STATUS_LABEL: Record<DriverAccountStatus, string> = {
@@ -9,6 +9,7 @@ const STATUS_LABEL: Record<DriverAccountStatus, string> = {
   suspended: "Suspendu",
 };
 const CLASS_LABEL = { taxi_and_delivery: "Taxi + livraison", delivery_only: "Livraison" } as const;
+const TAX_LABEL: Record<TaxRemitterMode, string> = { driver: "Le chauffeur remet", agent: "TransPo remet pour lui", platform: "TransPo fournisseur" };
 const FILTERS: (DriverAccountStatus | "all")[] = ["pending_review", "approved", "suspended", "all"];
 
 export default function DriversPage() {
@@ -42,6 +43,19 @@ export default function DriversPage() {
     }
   }
 
+  async function setTax(d: AdminDriver, value: string) {
+    const name = d.full_name ?? d.phone ?? d.id.slice(0, 8);
+    const mode = value === "" ? null : (value as TaxRemitterMode);
+    const reason = window.prompt(`TPS/TVQ de ${name} : ${mode ? TAX_LABEL[mode] : "comme le marché"}. Raison du changement (gardée dans l’historique) :`);
+    if (reason === null) return;
+    setBusy(d.id);
+    try {
+      await adminClient().admin.setDriverTaxRemitter(d.id, mode, reason || undefined);
+      setNotice(`${name} : TPS/TVQ ${mode ? `« ${TAX_LABEL[mode]} »` : "comme le marché"} pour ses prochaines courses.`);
+      load();
+    } catch (e) { setNotice(`Erreur : ${String((e as Error).message ?? e)}`); } finally { setBusy(undefined); }
+  }
+
   return (
     <>
       <h1>Chauffeurs</h1>
@@ -57,7 +71,7 @@ export default function DriversPage() {
       </div>
       <div className="card">
         <table>
-          <thead><tr><th>Chauffeur</th><th>Type</th><th>Documents</th><th>Taxi</th><th>Statut</th><th>Inscrit</th><th></th></tr></thead>
+          <thead><tr><th>Chauffeur</th><th>Type</th><th>Documents</th><th>Taxi</th><th>Statut</th><th title="Qui remet la TPS/TVQ des courses de ce chauffeur. Par défaut : le réglage du marché (Paramètres).">TPS/TVQ</th><th>Inscrit</th><th></th></tr></thead>
           <tbody>
             {(rows ?? []).map((d) => (
               <tr key={d.id}>
@@ -66,6 +80,12 @@ export default function DriversPage() {
                 <td>{d.documents_verified} approuvé(s){d.documents_pending ? `, ${d.documents_pending} en attente` : ""}{d.documents_rejected ? `, ${d.documents_rejected} refusé(s)` : ""}</td>
                 <td>{d.driver_class === "delivery_only" ? "—" : d.taxi_approved ? "Déverrouillé" : "Non"}</td>
                 <td><span className="pill">{STATUS_LABEL[d.status]}</span></td>
+                <td>
+                  <select aria-label="TPS/TVQ" value={d.tax_remitter ?? ""} disabled={busy === d.id} onChange={(e) => setTax(d, e.target.value)}>
+                    <option value="">Comme le marché</option>
+                    {(Object.keys(TAX_LABEL) as TaxRemitterMode[]).map((k) => <option key={k} value={k}>{TAX_LABEL[k]}</option>)}
+                  </select>
+                </td>
                 <td>{new Date(d.created_at).toLocaleDateString("fr-CA")}</td>
                 <td style={{ whiteSpace: "nowrap" }}>
                   {d.status !== "approved" ? <button disabled={busy === d.id} onClick={() => setStatus(d, "approved")}>Approuver</button> : null}
@@ -73,8 +93,8 @@ export default function DriversPage() {
                 </td>
               </tr>
             ))}
-            {rows && rows.length === 0 ? <tr><td colSpan={7}>Aucun chauffeur.</td></tr> : null}
-            {!rows && !error ? <tr><td colSpan={7}>Chargement…</td></tr> : null}
+            {rows && rows.length === 0 ? <tr><td colSpan={8}>Aucun chauffeur.</td></tr> : null}
+            {!rows && !error ? <tr><td colSpan={8}>Chargement…</td></tr> : null}
           </tbody>
         </table>
       </div>

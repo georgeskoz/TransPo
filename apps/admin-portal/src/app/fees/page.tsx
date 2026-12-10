@@ -68,7 +68,7 @@ export default function FeesPage() {
       <h1>Frais de plateforme</h1>
       <p className="sub">
         TransPo perçoit le paiement dans l’application et garde des frais sur chaque course payée, pris sur la part du chauffeur.
-        Le client ne les paie jamais. Ailleurs que dans les marchés ci-dessous : TransPo, {pct(defaultRate)} (PLATFORM_FEE_RATE).
+        Le client ne les paie jamais. Ailleurs que dans les marchés ci-dessous : TransPo, {pct(defaultRate)} (PLATFORM_FEE_RATE). Tous les réglages (frais, TPS/TVQ, tarifs, marque) et leur historique sont dans <a href="/settings">Paramètres</a>.
       </p>
       {error ? <div className="banner danger">API : {error}</div> : null}
       {notice ? <div className="banner">{notice}</div> : null}

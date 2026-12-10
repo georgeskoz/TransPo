@@ -1,4 +1,5 @@
 import { roundCents } from './quote';
+import type { TaxRemitter } from './settle';
 import type { ServiceType } from './types';
 
 /**
@@ -64,6 +65,14 @@ export interface MarketReceipt {
   show_operator: boolean;
 }
 
+/**
+ * Who remits the sales tax (GST/QST, or HST) on fares in a market. null = the environment default
+ * (QC_TAX_REMITTER in Quebec, PAYMENTS_TAX_REMITTER elsewhere). See TaxRemitter.
+ */
+export interface MarketTax {
+  remitter: TaxRemitter | null;
+}
+
 export interface MarketSettings {
   /** market_settings row id (null for the built-in default). */
   id: string | null;
@@ -73,6 +82,7 @@ export interface MarketSettings {
   operator: Operator | null;
   platform_fee: PlatformFee;
   receipt: MarketReceipt;
+  tax: MarketTax;
 }
 
 export const TRANSPO_BRAND: MarketBrand = {
@@ -93,7 +103,24 @@ export function defaultMarket(feeRate = 0): MarketSettings {
     operator: null,
     platform_fee: { taxi: { rate: feeRate, flat_cents: 0 }, parcel: { rate: feeRate, flat_cents: 0 }, placeholder: false },
     receipt: { show_operator: false },
+    tax: { remitter: null },
   };
+}
+
+export const TAX_REMITTERS: readonly TaxRemitter[] = ['driver', 'agent', 'platform'];
+
+export function isTaxRemitter(x: unknown): x is TaxRemitter {
+  return typeof x === 'string' && (TAX_REMITTERS as readonly string[]).includes(x);
+}
+
+/**
+ * The GST/QST mode for one trip: the driver's own exception if staff set one, else the market's
+ * setting, else the environment default. Staff choose; the code never decides the legal answer.
+ */
+export function resolveTaxRemitter(driverOverride: string | null | undefined, market: Pick<MarketSettings, 'tax'> | null | undefined, envDefault: TaxRemitter): TaxRemitter {
+  if (isTaxRemitter(driverOverride)) return driverOverride;
+  if (isTaxRemitter(market?.tax?.remitter)) return market!.tax.remitter;
+  return envDefault;
 }
 
 export function feeRuleFor(m: MarketSettings, serviceType: ServiceType): FeeRule {
