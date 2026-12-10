@@ -251,8 +251,10 @@ curl https://api.<domain>/health/ready    # {"ok":true,"routing":"google"}
 ```
 
 Before deploying a new version, run the test suite against a scratch database; it includes the
-end-to-end pilot smoke test (`apps/api/test/smoke.test.ts`), which goes from driver sign-up to a
-refunded ride through the public API: `DATABASE_URL=postgres://... pnpm --filter @transpo/api test`.
+end-to-end pilot smoke tests, which go from driver sign-up to a paid ride through the public API:
+`apps/api/test/smoke.test.ts` (an Ottawa ride, refunded) and `apps/api/test/pilot-gatineau.test.ts`
+(the launch market with the pilot server's settings: Quebec driver and car, Pro Taxi receipt, simulated
+Revenu Québec invoice, CTQ report, Ottawa pickups closed). `DATABASE_URL=postgres://... pnpm --filter @transpo/api test`.
 
 If the API stops right away, `$C logs api` names the missing setting (it refuses to start in
 production without sign-in senders, S3, Stripe, Google Routes or `CORS_ORIGIN`).
@@ -272,6 +274,8 @@ listed in [PAYMENTS.md](PAYMENTS.md), put the `whsec_…` secret in `.env.produc
 1. Rider app (preview build, section 5): sign in by SMS, search an address in Gatineau and in Ottawa, get a quote.
 2. Driver app: sign in, fill in the onboarding form, upload documents.
 3. Admin portal: approve the documents in **Permis à vérifier**, then approve the driver in **Chauffeurs**.
+   Gatineau drivers also enter their car in the driver app (**Compte › Mon automobile**); verify it in the
+   portal's **Québec** page, or taxi mode stays locked ("Votre automobile doit être vérifiée").
 4. Driver goes online; rider books with test card `4242 4242 4242 4242`; driver gets the offer
    (also with the app in the background), taps **Start trip** (the meter starts), drives, then
    completes; rider sees the car move; the receipt shows the metered fare and the estimate.

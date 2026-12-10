@@ -133,8 +133,8 @@ warnings for missing data (no licence file number, no car, no `CTQ_OPERATOR_ID`)
 
 | Variable | Meaning |
 |---|---|
-| `QC_BILLING_PROVIDER` | `simulate` (default in development) or `off` (default in production). |
-| `QC_PILOT_WITHOUT_BILLING` | `1` opens Quebec rides in production without certified billing. **Closed pilot with test cards only.** |
+| `QC_BILLING_PROVIDER` | `simulate` (default in development and with `QC_PILOT_WITHOUT_BILLING=1`) or `off` (default in production). |
+| `QC_PILOT_WITHOUT_BILLING` | `1` opens Quebec rides in production without certified billing; invoices are simulated (receipts say SIMULATION) so none wait for sending. **Closed pilot with test cards only.** |
 | `QC_SEV_DEVICE_ID` | Device id printed on invoices (our SEV server). |
 | `QC_TAX_REMITTER` | `driver` (default), `agent` or `platform`. Only the fallback now: the portal's **Paramètres** page sets it per market and per driver (§8). |
 | `CTQ_OPERATOR_ID` | Identifier the CTQ gives TransPo, on the trip report. |

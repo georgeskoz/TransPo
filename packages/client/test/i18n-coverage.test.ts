@@ -184,9 +184,9 @@ describe('screens use the dictionaries', () => {
   });
 
   it('portal pages keep their French in the dictionary', () => {
-    // Every portal word lives in src/i18n/strings.ts. The login and account deletion pages carry their
-    // own small fr/en dictionaries (typed, so both languages are required).
-    const own = new Set(['login/page.tsx', 'delete-account/page.tsx']);
+    // Every portal word lives in src/i18n/strings.ts. The login, account deletion and public legal index
+    // pages carry their own small fr/en dictionaries (typed, so both languages are required).
+    const own = new Set(['login/page.tsx', 'delete-account/page.tsx', 'legal/page.tsx']);
     const found: string[] = [];
     for (const f of files(join(ROOT, 'apps/admin-portal/src/app'), /\.tsx?$/)) {
       if ([...own].some((o) => f.endsWith(o))) continue;
@@ -209,5 +209,13 @@ describe('language detection', () => {
     expect(localeFromTag('')).toBe('fr');
     expect(localeFromTag(undefined)).toBe('fr');
     expect(['fr', 'en']).toContain(deviceLocale());
+  });
+});
+
+describe('messages already written for the user', () => {
+  it('errorText shows them as they are instead of "something went wrong"', async () => {
+    const { UserMessage, errorText } = await import('../src/errors');
+    expect(errorText(new UserMessage('Ajoutez une carte dans Compte avant de réserver.'), 'fr')).toBe('Ajoutez une carte dans Compte avant de réserver.');
+    expect(errorText(new Error('boom'), 'en')).not.toBe('boom');
   });
 });

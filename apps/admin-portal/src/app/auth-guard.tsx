@@ -5,6 +5,11 @@ import type { Account } from "@transpo/client";
 import { adminClient } from "./api";
 import { useLang } from "./i18n";
 
+/** Pages anyone may open: account deletion for riders and drivers without the app, legal documents. */
+function isPublicPage(path: string) {
+  return path === "/delete-account" || path === "/legal" || path.startsWith("/legal/");
+}
+
 /** Sends anyone without a staff session to /login, and shows who is signed in. */
 export function AuthGuard({ children }: { children: React.ReactNode }) {
   const path = usePathname();
@@ -18,8 +23,7 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("transpo-session", check);
   }, []);
 
-  // Public pages: staff sign-in, account deletion for riders and drivers without the app, legal documents.
-  const onLogin = path === "/login" || path === "/delete-account" || path === "/legal" || path.startsWith("/legal/");
+  const onLogin = path === "/login" || isPublicPage(path);
   useEffect(() => {
     if (account === null && !onLogin) router.replace(`/login?next=${encodeURIComponent(path)}`);
   }, [account, onLogin, path, router]);
@@ -47,7 +51,7 @@ export function AccountBox() {
   );
 }
 
-/** Staff-only header parts, hidden on the public account deletion page. */
+/** Staff-only header parts, hidden on the public pages (account deletion, legal documents). */
 export function StaffNav({ children, fallback = null }: { children: React.ReactNode; fallback?: React.ReactNode }) {
-  return usePathname() === "/delete-account" ? <>{fallback}</> : <>{children}</>;
+  return isPublicPage(usePathname()) ? <>{fallback}</> : <>{children}</>;
 }

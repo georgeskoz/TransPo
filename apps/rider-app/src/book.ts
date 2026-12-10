@@ -1,4 +1,4 @@
-import { ApiError, type Strings, type TransPoClient, type Trip, type TripRequest } from '@transpo/client';
+import { ApiError, UserMessage, type Strings, type TransPoClient, type Trip, type TripRequest } from '@transpo/client';
 import { authenticatePayment } from './card-form';
 
 /**
@@ -10,18 +10,18 @@ export async function bookTrip(api: TransPoClient, s: Strings, req: TripRequest)
   try {
     trip = await api.createTrip(req);
   } catch (e) {
-    if (e instanceof ApiError && e.code === 'no_payment_method') throw new Error(s.needCard);
-    if (e instanceof ApiError && e.code === 'payment_declined') throw new Error(s.paymentDeclined);
+    if (e instanceof ApiError && e.code === 'no_payment_method') throw new UserMessage(s.needCard);
+    if (e instanceof ApiError && e.code === 'payment_declined') throw new UserMessage(s.paymentDeclined);
     throw e;
   }
   if (trip.payment?.status === 'requires_action' && trip.payment.client_secret) {
     const cfg = await api.payments.config();
     const ok = await authenticatePayment(trip.payment.client_secret, cfg.publishable_key);
-    if (!ok) throw new Error(s.paymentAuthFailed);
+    if (!ok) throw new UserMessage(s.paymentAuthFailed);
     try {
       trip = { ...trip, payment: await api.payments.confirmTrip(trip.id) };
     } catch (e) {
-      if (e instanceof ApiError && e.code === 'payment_declined') throw new Error(s.paymentDeclined);
+      if (e instanceof ApiError && e.code === 'payment_declined') throw new UserMessage(s.paymentDeclined);
       throw e;
     }
   }
