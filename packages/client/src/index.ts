@@ -292,12 +292,47 @@ export interface QuebecBillingStatus {
 }
 
 export interface FeeRule { rate: number; flat_cents: number }
+/**
+ * Who remits the GST/QST (or HST) on fares.
+ *  'driver'   the tax is paid out to the driver with their fare; the driver remits it.
+ *  'agent'    TransPo collects it and remits it to Revenu Québec for the driver (driver stays the supplier).
+ *  'platform' TransPo is the supplier and remits it as its own sale.
+ */
+export type TaxRemitterMode = 'driver' | 'agent' | 'platform';
+export interface MarketBrandSettings { name: string; tagline_fr: string | null; tagline_en: string | null; powered_by: boolean; logo_url: string | null; color: string | null }
+export interface OperatorSettings { code: string; legal_name: string; display_name: string; gst_hst_number: string | null; qst_number: string | null; neq: string | null; ctq_number: string | null }
 export interface AdminMarket {
-  id: string; market: string; jurisdiction_name: string; version: number; effective_from: string;
-  brand: { name: string; tagline_fr: string | null; tagline_en: string | null; powered_by: boolean; logo_url: string | null; color: string | null };
+  id: string; market: string; jurisdiction_name: string; version: number; effective_from: string; created_at?: string;
+  brand: MarketBrandSettings;
   platform_fee: { taxi: FeeRule; parcel: FeeRule; placeholder: boolean };
   receipt: { show_operator: boolean };
-  operator: { code: string; legal_name: string; display_name: string; gst_hst_number: string | null; qst_number: string | null; neq: string | null; ctq_number: string | null } | null;
+  /** remitter = set in the portal (null = environment default); in_force = what applies now. */
+  tax: { remitter: TaxRemitterMode | null; default_remitter: TaxRemitterMode; in_force: TaxRemitterMode };
+  /** Drivers in this market with their own GST/QST mode. */
+  driver_tax_exceptions: number;
+  operator: OperatorSettings | null;
+}
+export interface AdminMarkets {
+  markets: AdminMarket[];
+  default_fee_rate: number;
+  tax_defaults: { quebec: TaxRemitterMode; other: TaxRemitterMode };
+  available_jurisdictions: { code: string; name: string; level: string }[];
+}
+export interface MarketPatch {
+  platform_fee?: { taxi: FeeRule; parcel: FeeRule };
+  brand?: MarketBrandSettings;
+  receipt?: { show_operator: boolean };
+  tax?: { remitter: TaxRemitterMode | null };
+  reason?: string;
+}
+export interface TariffPatch {
+  base_fare_cents: number; per_km_cents: number; per_min_wait_cents: number; min_fare_cents: number;
+  multiplier: number; max_surge_multiplier: number; reason?: string;
+}
+export interface SettingsChange {
+  id: string; changed_at: string; changed_by: string | null; changed_by_name: string | null;
+  area: 'market' | 'platform_fee' | 'brand' | 'receipt' | 'tax' | 'operator' | 'tariff' | 'driver_tax';
+  target: string; before: unknown; after: unknown; reason: string | null;
 }
 export interface PlatformFeeReport {
   period: string;
@@ -368,6 +403,9 @@ export interface PayoutStatus {
   /** Earnings waiting for payout setup to finish. */
   held_cents: number;
   sent_cents: number;
+  /** Who remits the GST/QST on this driver's fares ('driver': it is paid out to them and they remit it). */
+  tax_remitter?: TaxRemitterMode;
+  source?: 'driver' | 'market' | 'default';
 }
 
 export interface DriverProfile {
@@ -395,6 +433,8 @@ export interface AdminDriver {
   documents_verified: number;
   documents_pending: number;
   documents_rejected: number;
+  /** The driver's own GST/QST mode (null = follows the market). */
+  tax_remitter?: TaxRemitterMode | null;
 }
 
 export interface PendingPermit {
@@ -447,10 +487,12 @@ export interface TariffRow {
   base_fare_cents: number;
   per_km_cents: number;
   per_min_wait_cents: number;
+  min_fare_cents?: number;
   taxes_included: boolean;
   max_surge_multiplier: number;
   multiplier: number;
   version: number;
+  effective_from?: string;
 }
 
 export class ApiError extends Error {
@@ -971,7 +1013,25 @@ export function createClient(opts: ClientOptions = {}) {
       quebecBilling: () => call<QuebecBillingStatus>('/v1/admin/quebec/billing'),
       retryQuebecBilling: () => call<{ retried: number }>('/v1/admin/quebec/billing/retry', { method: 'POST', body: '{}' }),
       /** Each market's brand, operator and TransPo fee in force. */
-      markets: () => call<{ markets: AdminMarket[]; default_fee_rate: number }>('/v1/admin/markets'),
+      markets: () => call<AdminMarkets>('/v1/admin/markets'),
+      /** Change a market's fees, brand, receipt or GST/QST mode (a new version; logged). */
+      updateMarket: (market: string, patch: MarketPatch) =>
+        call<{ id: string; version: number; unchanged?: boolean; changed?: string[] }>(`/v1/admin/markets/${encodeURIComponent(market)}`, { method: 'PUT', body: JSON.stringify(patch) }),
+      /** Start a market for a jurisdiction (TransPo brand, default fee). */
+      createMarket: (jurisdiction_code: string, reason?: string) =>
+        call<{ id: string; version: number }>('/v1/admin/markets', { method: 'POST', body: JSON.stringify({ jurisdiction_code, reason }) }),
+      updateOperator: (code: string, o: Omit<OperatorSettings, 'code'> & { reason?: string }) =>
+        call<OperatorSettings>(`/v1/admin/operators/${encodeURIComponent(code)}`, { method: 'PUT', body: JSON.stringify(o) }),
+      /** New version of a tariff from now on (taxi meter / parcel price). */
+      updateTariff: (id: string, t: TariffPatch) =>
+        call<{ id: string; version: number; unchanged?: boolean }>(`/v1/admin/tariffs/${id}`, { method: 'PUT', body: JSON.stringify(t) }),
+      setDriverTaxRemitter: (driverId: string, tax_remitter: TaxRemitterMode | null, reason?: string) =>
+        call<{ id: string; tax_remitter: TaxRemitterMode | null }>(`/v1/admin/drivers/${driverId}/tax-remitter`, { method: 'PUT', body: JSON.stringify({ tax_remitter, reason }) }),
+      /** Who changed which setting, when (newest first). */
+      settingsChanges: (opts: { target?: string; area?: string; limit?: number } = {}) => {
+        const q = new URLSearchParams(Object.entries(opts).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)]));
+        return call<{ changes: SettingsChange[] }>(`/v1/admin/settings/changes${q.size ? `?${q}` : ''}`);
+      },
       /** New fee amounts for a market (rate is a fraction, e.g. 0.10). Trips already booked keep theirs. */
       setMarketFees: (market: string, fees: { taxi: FeeRule; parcel: FeeRule }) =>
         call<{ id: string; version: number }>(`/v1/admin/markets/${encodeURIComponent(market)}/fees`, { method: 'PUT', body: JSON.stringify(fees) }),
