@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Text } from 'react-native';
 import { Banner, Button, Card, Field, Label, Segmented, colors } from '@transpo/ui';
-import { ApiError, type DriverVehicle, type VehicleInput } from '@transpo/client';
+import { ApiError, errorText, type DriverVehicle, type VehicleInput } from '@transpo/client';
 import { useDriver } from './driver-context';
 
-const T = {
-  fr: {
+const FR = {
     title: 'Mon automobile (courses au Québec)',
     hint: "Au Québec, TransPo doit garder l'autorisation de chaque automobile qui fait des courses. TransPo vérifie ces renseignements avant vos premières courses à Gatineau.",
     licence: 'Numéro de dossier du permis de conduire', owner: 'Propriétaire (nom)', ownerId: 'No de client SAAQ ou NEQ du propriétaire',
@@ -14,8 +13,8 @@ const T = {
     pending: 'En attente de vérification par TransPo.', registered: 'Automobile inscrite. Vous pouvez faire des courses au Québec.',
     struck_off: 'Automobile radiée du registre. Inscrivez une autre automobile.', invalid: 'Vérifiez les champs (NIV : 17 caractères, sans I, O ni Q).',
     taken: 'Cette automobile est déjà inscrite par un autre chauffeur.',
-  },
-  en: {
+};
+const EN: typeof FR = {
     title: 'My car (Quebec rides)',
     hint: "In Quebec TransPo must keep the authorization of every car that takes rides. TransPo checks these details before your first Gatineau rides.",
     licence: "Driver's licence file number", owner: 'Owner (name)', ownerId: "Owner's SAAQ client number or NEQ",
@@ -24,8 +23,8 @@ const T = {
     pending: 'Waiting for TransPo to verify it.', registered: 'Car registered. You can take Quebec rides.',
     struck_off: 'This car was struck off the register. Add another car.', invalid: 'Check the fields (VIN: 17 characters, no I, O or Q).',
     taken: 'Another driver already registered this car.',
-  },
 };
+const T = { fr: FR, en: EN };
 const ENGINES: { value: DriverVehicle['engine_type']; fr: string; en: string }[] = [
   { value: 'gasoline', fr: 'Essence', en: 'Gas' }, { value: 'hybrid', fr: 'Hybride', en: 'Hybrid' },
   { value: 'plug_in_hybrid', fr: 'Hybride rech.', en: 'Plug-in' }, { value: 'electric', fr: 'Électrique', en: 'Electric' },
@@ -64,7 +63,7 @@ export function VehicleCard() {
       });
       setStatus(r.vehicle.status);
     } catch (e) {
-      setError(e instanceof ApiError && e.status === 409 ? t.taken : e instanceof ApiError && e.status === 400 ? t.invalid : (e as Error).message);
+      setError(e instanceof ApiError && e.status === 409 ? t.taken : e instanceof ApiError && e.status === 400 ? t.invalid : errorText(e, locale));
     } finally { setBusy(false); }
   }
 

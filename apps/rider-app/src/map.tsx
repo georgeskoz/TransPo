@@ -115,7 +115,7 @@ export function MapPreview({ pickup, dropoff, path, onTap, hint, driver, heading
       ) : null}
       <View style={{ position: 'absolute', right: 8, top: 8, gap: 6 }}>
         {(['+', '−'] as const).map((k) => (
-          <Pressable key={k} onPress={() => setZoomDelta((z) => z + (k === '+' ? 1 : -1))} accessibilityLabel={k === '+' ? 'Zoom in' : 'Zoom out'}
+          <Pressable key={k} onPress={() => setZoomDelta((z) => z + (k === '+' ? 1 : -1))} accessibilityLabel={k === '+' ? s.zoomIn : s.zoomOut}
             style={{ width: 36, height: 36, borderRadius: 8, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.line }}>
             <Text style={{ fontSize: 20, color: colors.ink }}>{k}</Text>
           </Pressable>

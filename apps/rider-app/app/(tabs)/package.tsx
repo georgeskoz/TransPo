@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Linking, Share, Switch, Text, View } from 'react-native';
 import { Banner, Button, Card, Chip, Field, Label, Screen, colors } from '@transpo/ui';
-import { money, type ParcelSize, type Place, type ProofRequired, type QuoteResponse, type Trip } from '@transpo/client';
+import { errorText, money, type ParcelSize, type Place, type ProofRequired, type QuoteResponse, type Trip } from '@transpo/client';
 import { useApp } from '@/src/app-context';
 import { bookTrip } from '@/src/book';
 import { TripTracker } from '@/src/trip-tracker';
@@ -44,7 +44,7 @@ export default function PackageScreen() {
     if (!from || !to) return;
     setBusy(true); setError(undefined);
     try { setQuote(await api.quote({ service_type: 'parcel', pickup: from, dropoff: to, parcel: { size, weight_kg: weightKg, is_express: express } })); }
-    catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
   }
 
   async function confirm() {
@@ -61,7 +61,7 @@ export default function PackageScreen() {
       setBooked(trip);
       setTrackingUrl(trip.tracking_url);
       addTrip({ ...trip, summary: `📦 ${from.label} → ${to.label}` });
-    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
   }
 
   async function share() {
@@ -72,7 +72,7 @@ export default function PackageScreen() {
 
   async function rotateLink() {
     if (!booked) return;
-    try { setTrackingUrl((await api.newTrackingLink(booked.id)).tracking_url); } catch (e) { setError((e as Error).message); }
+    try { setTrackingUrl((await api.newTrackingLink(booked.id)).tracking_url); } catch (e) { setError(errorText(e, locale)); }
   }
 
   const sizes: { v: ParcelSize; label: string; hint: string }[] = [

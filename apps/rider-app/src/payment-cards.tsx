@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { Banner, Button, Card, Label, colors } from '@transpo/ui';
-import type { PaymentsConfig, SavedCard } from '@transpo/client';
+import { errorText, type PaymentsConfig, type SavedCard } from '@transpo/client';
 import { useApp } from './app-context';
 import { addCardWithSheet, nativeCardForm } from './card-form';
 
@@ -9,7 +9,7 @@ const BRAND: Record<string, string> = { visa: 'Visa', mastercard: 'Mastercard', 
 
 /** Saved cards: add (Stripe card sheet), pick the default, remove. */
 export function PaymentCards() {
-  const { s, api } = useApp();
+  const { s, api, locale } = useApp();
   const [cfg, setCfg] = useState<PaymentsConfig>();
   const [cards, setCards] = useState<SavedCard[]>([]);
   const [busy, setBusy] = useState(false);
@@ -20,13 +20,13 @@ export function PaymentCards() {
       const c = await api.payments.config();
       setCfg(c);
       if (c.enabled) setCards(await api.payments.cards());
-    } catch (e) { setError((e as Error).message); }
+    } catch (e) { setError(errorText(e, locale)); }
   }, [api]);
   useEffect(() => { load(); }, [load]);
 
   async function run(fn: () => Promise<SavedCard[] | void>) {
     setBusy(true); setError(undefined);
-    try { const r = await fn(); if (r) setCards(r); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    try { const r = await fn(); if (r) setCards(r); } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
   }
 
   async function add() {

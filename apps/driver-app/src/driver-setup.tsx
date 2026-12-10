@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ApiError, type DriverProfile } from '@transpo/client';
+import { ApiError, errorText, type DriverProfile } from '@transpo/client';
 import { Banner, Button, Card, Chip, FieldLabel, Screen, Title } from '@transpo/ui';
 import { View } from 'react-native';
 import { useDriver } from './driver-context';
@@ -20,7 +20,7 @@ export function DriverSetup() {
     try {
       setDriver(await api.createDriver({ driver_class: cls, vehicle_type: vehicle }));
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : s.authErrors.network);
+      setError(e instanceof ApiError ? errorText(e, s.lang) : s.authErrors.network);
     } finally { setBusy(false); }
   }
 

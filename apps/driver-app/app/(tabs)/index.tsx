@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Linking, Pressable, Text, View } from 'react-native';
 import { Banner, Card, Label, Screen, Segmented, colors } from '@transpo/ui';
-import { ApiError, type DriverMode } from '@transpo/client';
+import { ApiError, errorText, type DriverMode } from '@transpo/client';
 import { useDriver } from '@/src/driver-context';
 import { useLiveDispatch } from '@/src/use-live-dispatch';
 import { ActiveTripCard, OfferCard } from '@/src/live-cards';
@@ -26,7 +26,7 @@ export default function HomeScreen() {
       setDriver({ ...driver, active_mode: r.active_mode });
     } catch (e) {
       // The API (and the database) refuse taxi for delivery-only or unverified drivers.
-      setNotice(e instanceof ApiError && e.status === 403 ? `${s.taxiLocked}. ${lockReason}` : (e as Error).message);
+      setNotice(e instanceof ApiError && e.status === 403 ? `${s.taxiLocked}. ${lockReason}` : errorText(e, locale));
     } finally { setBusy(false); }
   }
 

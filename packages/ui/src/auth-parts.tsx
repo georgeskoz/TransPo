@@ -1,7 +1,7 @@
 /** Building blocks of the sign-in and sign-up screens: code boxes, countdown, phone formatting, errors, links. */
 import React, { useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import { ApiError, type Strings } from '@transpo/client';
+import { ApiError, errorText, type Strings } from '@transpo/client';
 import { colors, radius } from './theme';
 
 /** "8195550101" -> "819 555-0101" while typing. Numbers starting with + are left as typed. */
@@ -71,7 +71,7 @@ export function describeAuthError(e: unknown, s: Strings): AuthErrorInfo {
     case 'code_expired': return { text: errors.code_expired, codeDead: true };
     case 'resend_too_soon': return { text: s.auth.waitSeconds(retry ?? 30), retryAfter: retry };
     case 'too_many_codes': return { text: s.auth.tooManyCodes(Math.max(1, Math.ceil((retry ?? 900) / 60))), retryAfter: retry };
-    default: return { text: errors[e.code] ?? (e.status >= 500 ? errors.network : e.message) };
+    default: return { text: errors[e.code] ?? (e.status >= 500 ? errors.network : errorText(e, s.lang)) };
   }
 }
 

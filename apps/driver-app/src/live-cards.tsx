@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Image, Platform, Text, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { Banner, Button, Card, Field, Row, colors } from '@transpo/ui';
-import { ApiError, money, nextStep, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
+import { ApiError, errorText, money, nextStep, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
 import { TaxiMeter } from './taxi-meter';
 import type { LiveOffer } from './use-live-dispatch';
 
@@ -21,7 +21,7 @@ export function OfferCard({ offer, s, locale, onRespond }: { offer: LiveOffer; s
       </View>
       <Row label={s.from} value={offer.trip.pickup_address ?? fmt(offer.trip.pickup)} />
       <Row label={s.to} value={offer.trip.dropoff_address ?? fmt(offer.trip.dropoff)} />
-      <Row label="ETA" value={`${Math.max(1, Math.round(offer.eta_sec / 60))} ${s.minutes}`} />
+      <Row label={s.etaMinutes} value={`${Math.max(1, Math.round(offer.eta_sec / 60))} ${s.minutes}`} />
       {offer.trip.parcel ? <ParcelBadges p={offer.trip.parcel} s={s} /> : null}
       {offer.trip.payout_cents != null ? <Row strong label={taxi ? `${s.earnings} (${s.estimate.toLowerCase()})` : s.earnings} value={money(offer.trip.payout_cents, locale)} /> : null}
       <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -75,7 +75,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance }: {
 
   const explain = (e: unknown) => {
     const code = e instanceof ApiError ? e.code : (e as Error).message;
-    return (s.proofErrors as Record<string, string>)[code] ?? (e as Error).message;
+    return (s.proofErrors as Record<string, string>)[code] ?? errorText(e, locale);
   };
 
   async function takePhoto() {

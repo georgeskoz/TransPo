@@ -5,7 +5,7 @@
  */
 import React, { useState } from 'react';
 import { Text } from 'react-native';
-import { ApiError, DEMO_CODE, money, type DeletionBlocker, type DeletionStatus, type Locale, type OtpChallenge, type Strings, type TransPoClient } from '@transpo/client';
+import { ApiError, DEMO_CODE, errorText, money, type DeletionBlocker, type DeletionStatus, type Locale, type OtpChallenge, type Strings, type TransPoClient } from '@transpo/client';
 import { Banner, Button, Card, Field, Label, colors } from './index';
 
 export interface DeleteAccountProps {
@@ -30,7 +30,7 @@ export function DeleteAccount({ api, s, locale, driver, onDeleted }: DeleteAccou
 
   const message = (e: unknown) => {
     const key = e instanceof ApiError ? e.code : 'network';
-    return (d.errors as Record<string, string>)[key] ?? (e instanceof ApiError ? e.message : d.errors.network);
+    return (d.errors as Record<string, string>)[key] ?? (e instanceof ApiError ? errorText(e, locale) : d.errors.network);
   };
   const blockerText = (b: DeletionBlocker) =>
     b.code === 'unpaid_payouts' ? d.blockers.unpaid_payouts(money(b.amount_cents, locale)) : d.blockers[b.code];

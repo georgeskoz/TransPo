@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Platform, Text, View } from 'react-native';
 import * as Location from 'expo-location';
 import { Banner, Button, Card, Divider, Label, Row, Screen, Segmented, colors } from '@transpo/ui';
-import { km, money } from '@transpo/client';
+import { km, lineLabel, money } from '@transpo/client';
 import { mergeTaxRules, presets, quote, selectTariff } from '@transpo/pricing';
 import { useDriver } from '@/src/driver-context';
 
@@ -90,8 +90,8 @@ export default function MeterScreen() {
 
       <Card>
         <Row label={s.fare} value={money(q.fare_cents, locale)} />
-        {q.fees.map((f) => <Row key={f.code} label={f.label} value={money(f.amount_cents, locale)} />)}
-        {q.taxes.map((x) => <Row key={x.code} label={x.label} value={money(x.amount_cents, locale)} />)}
+        {q.fees.map((f) => <Row key={f.code} label={lineLabel(f.code, f.label, locale)} value={money(f.amount_cents, locale)} />)}
+        {q.taxes.map((x) => <Row key={x.code} label={lineLabel(x.code, x.label, locale)} value={money(x.amount_cents, locale)} />)}
         <Divider />
         <Row strong label={s.total} value={money(q.total_cents, locale)} />
       </Card>

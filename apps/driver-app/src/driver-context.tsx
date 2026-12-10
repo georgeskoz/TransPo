@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { ApiError, createClient, t, type Account, type DriverProfile, type Locale, type Strings, type TransPoClient } from '@transpo/client';
+import { ApiError, createClient, deviceLocale, t, type Account, type DriverProfile, type Locale, type Strings, type TransPoClient } from '@transpo/client';
 import { router } from 'expo-router';
 import { deviceStore } from './session-store';
 import { usePush, type PushState } from './push';
@@ -31,7 +31,7 @@ interface Ctx {
 const DriverContext = createContext<Ctx | null>(null);
 
 export function DriverProvider({ children }: { children: React.ReactNode }) {
-  const [locale, setLocale] = useState<Locale>('fr');
+  const [locale, setLocale] = useState<Locale>(deviceLocale); // the phone's language until the account has one
   const [account, setAccount] = useState<Account | null>();
   const [driver, setDriver] = useState<DriverProfile | null>();
   const api = useMemo(() => createClient({

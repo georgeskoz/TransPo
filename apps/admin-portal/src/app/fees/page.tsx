@@ -1,12 +1,9 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { money, type AdminMarket, type PlatformFeeReport } from "@transpo/client";
+import { errorText, money, type AdminMarket, type PlatformFeeReport } from "@transpo/client";
 import { adminClient } from "../api";
+import { tag, useLang } from "../i18n";
 
-const $ = (c: number) => money(c, "fr");
-const pct = (r: number) => `${(r * 100).toLocaleString("fr-CA", { maximumFractionDigits: 2 })} %`;
-const rule = (r: { rate: number; flat_cents: number }) => (r.flat_cents ? `${pct(r.rate)} + ${$(r.flat_cents)}` : pct(r.rate));
-const SERVICE: Record<string, string> = { taxi: "Taxi", parcel: "Livraison" };
 
 function currentMonth() {
   const d = new Date();
@@ -18,6 +15,12 @@ function currentMonth() {
  * The fee is taken from the driver's share of each paid trip; riders never pay it.
  */
 export default function FeesPage() {
+  const { lang, t } = useLang();
+  const x = t.fees;
+  const $ = (c: number) => money(c, lang);
+  const pct = (r: number) => `${(r * 100).toLocaleString(tag(lang), { maximumFractionDigits: 2 })}${lang === "en" ? "" : " "}%`;
+  const rule = (r: { rate: number; flat_cents: number }) => (r.flat_cents ? `${pct(r.rate)} + ${$(r.flat_cents)}` : pct(r.rate));
+  const SERVICE: Record<string, string> = { taxi: t.common.taxi, parcel: t.common.parcel };
   const [markets, setMarkets] = useState<AdminMarket[]>();
   const [defaultRate, setDefaultRate] = useState(0);
   const [period, setPeriod] = useState(currentMonth());
@@ -33,8 +36,8 @@ export default function FeesPage() {
       const m = await api.markets();
       setMarkets(m.markets); setDefaultRate(m.default_fee_rate);
       setReport(await api.platformFees(period));
-    } catch (e) { setError(String((e as Error).message ?? e)); }
-  }, [period]);
+    } catch (e) { setError(errorText(e, lang)); }
+  }, [period, lang]);
   useEffect(() => { void load(); }, [load]);
 
   function startEdit(m: AdminMarket) {
@@ -52,10 +55,10 @@ export default function FeesPage() {
     };
     try {
       await adminClient().admin.setMarketFees(edit.market!, fees);
-      setNotice(`Frais de ${edit.market} enregistrés. Les courses déjà réservées gardent leurs anciens frais.`);
+      setNotice(x.saved(edit.market!));
       setEdit({});
       await load();
-    } catch (e) { setNotice(`Erreur : ${String((e as Error).message ?? e)}`); }
+    } catch (e) { setNotice(t.common.error(errorText(e, lang))); }
   }
 
   const field = (k: string, label: string) => (
@@ -65,46 +68,45 @@ export default function FeesPage() {
 
   return (
     <>
-      <h1>Frais de plateforme</h1>
+      <h1>{x.title}</h1>
       <p className="sub">
-        TransPo perçoit le paiement dans l’application et garde des frais sur chaque course payée, pris sur la part du chauffeur.
-        Le client ne les paie jamais. Ailleurs que dans les marchés ci-dessous : TransPo, {pct(defaultRate)} (PLATFORM_FEE_RATE). Tous les réglages (frais, TPS/TVQ, tarifs, marque) et leur historique sont dans <a href="/settings">Paramètres</a>.
+        {x.intro(pct(defaultRate))} <a href="/settings">{t.nav.settings}</a>.
       </p>
-      {error ? <div className="banner danger">API : {error}</div> : null}
+      {error ? <div className="banner danger">{t.common.api} : {error}</div> : null}
       {notice ? <div className="banner">{notice}</div> : null}
 
       {markets?.map((m) => (
         <div className="card" key={m.id}>
           <h2>{m.brand.name} · {m.jurisdiction_name} ({m.market})</h2>
           {m.platform_fee.placeholder ? (
-            <div className="banner danger">Valeurs provisoires : aucun taux n’a encore été convenu avec {m.operator?.display_name ?? "l’exploitant"}. Fixez-les avant les vrais paiements.</div>
+            <div className="banner danger">{x.placeholder(m.operator?.display_name ?? x.theOperator)}</div>
           ) : null}
           <p>
-            Affiché aux clients : <strong>{m.brand.name}</strong>{m.brand.powered_by ? " · Propulsé par TransPo" : ""}
-            {m.brand.tagline_fr ? ` · « ${m.brand.tagline_fr} »` : ""}<br />
-            Exploitant : {m.operator ? `${m.operator.legal_name}${m.operator.ctq_number ? ` (CTQ ${m.operator.ctq_number})` : " (no CTQ à saisir)"}` : "aucun"}
-            {m.receipt.show_operator ? " · imprimé sur les reçus" : ""}<br />
-            Frais TransPo : taxi <strong>{rule(m.platform_fee.taxi)}</strong> · livraison <strong>{rule(m.platform_fee.parcel)}</strong> (version {m.version})
+            {x.shown} <strong>{m.brand.name}</strong>{m.brand.powered_by ? ` · ${x.poweredBy}` : ""}
+            {(lang === "en" ? m.brand.tagline_en : m.brand.tagline_fr) ? ` · ${t.drivers.quoted((lang === "en" ? m.brand.tagline_en : m.brand.tagline_fr)!)}` : ""}<br />
+            {x.operator} {m.operator ? `${m.operator.legal_name}${m.operator.ctq_number ? ` (CTQ ${m.operator.ctq_number})` : x.noCtq}` : t.common.none}
+            {m.receipt.show_operator ? x.onReceipts : ""}<br />
+            {x.fee} {x.taxiWord} <strong>{rule(m.platform_fee.taxi)}</strong> · {x.parcelWord} <strong>{rule(m.platform_fee.parcel)}</strong> {x.version(m.version)}
           </p>
           {edit.market === m.market ? (
             <>
-              <div className="row">{field("taxiRate", "Taxi : % du tarif avant taxes")}{field("taxiFlat", "Taxi : montant fixe ($)")}</div>
-              <div className="row">{field("parcelRate", "Livraison : % du prix avant taxes")}{field("parcelFlat", "Livraison : montant fixe ($)")}</div>
-              <div className="row"><button onClick={save}>Enregistrer</button><button className="secondary" onClick={() => setEdit({})}>Annuler</button></div>
+              <div className="row">{field("taxiRate", x.taxiRate)}{field("taxiFlat", x.taxiFlat)}</div>
+              <div className="row">{field("parcelRate", x.parcelRate)}{field("parcelFlat", x.parcelFlat)}</div>
+              <div className="row"><button onClick={save}>{t.common.save}</button><button className="secondary" onClick={() => setEdit({})}>{t.common.cancel}</button></div>
             </>
-          ) : <button onClick={() => startEdit(m)}>Modifier les frais</button>}
+          ) : <button onClick={() => startEdit(m)}>{x.edit}</button>}
         </div>
       ))}
 
       <div className="card">
-        <h2>Frais perçus</h2>
+        <h2>{x.collected}</h2>
         <div className="row">
-          <div><label htmlFor="period">Période</label>
-            <input id="period" value={period} onChange={(e) => setPeriod(e.target.value)} placeholder="2026-12 ou 2026-Q4" /></div>
+          <div><label htmlFor="period">{x.period}</label>
+            <input id="period" value={period} onChange={(e) => setPeriod(e.target.value)} placeholder={x.periodPlaceholder} /></div>
         </div>
         {report ? (
           <table>
-            <thead><tr><th>Marché</th><th>Exploitant</th><th>Service</th><th>Courses</th><th>Payé par les clients</th><th>Remboursé</th><th>Frais TransPo</th><th>Après remboursements</th><th>Versé aux chauffeurs</th></tr></thead>
+            <thead><tr><th>{x.cols.market}</th><th>{x.cols.operator}</th><th>{x.cols.service}</th><th>{x.cols.trips}</th><th>{x.cols.charged}</th><th>{x.cols.refunded}</th><th>{x.cols.fee}</th><th>{x.cols.net}</th><th>{x.cols.paidOut}</th></tr></thead>
             <tbody>
               {report.summary.map((g) => (
                 <tr key={`${g.market}${g.operator_code}${g.service_type}`}>
@@ -112,11 +114,11 @@ export default function FeesPage() {
                   <td>{$(g.charged_cents)}</td><td>{$(g.refunded_cents)}</td><td>{$(g.fee_cents)}</td><td><strong>{$(g.fee_net_cents)}</strong></td><td>{$(g.paid_out_cents)}</td>
                 </tr>
               ))}
-              {report.summary.length === 0 ? <tr><td colSpan={9}>Aucune course payée dans cette période.</td></tr> : null}
+              {report.summary.length === 0 ? <tr><td colSpan={9}>{x.emptyPeriod}</td></tr> : null}
             </tbody>
           </table>
         ) : null}
-        {report ? <p className="sub">Total : {report.total.trips} courses, frais {$(report.total.fee_net_cents)} après remboursements. Le détail par course est dans l’export CSV de l’API (format=csv).</p> : null}
+        {report ? <p className="sub">{x.total(report.total.trips, $(report.total.fee_net_cents))}</p> : null}
       </div>
     </>
   );

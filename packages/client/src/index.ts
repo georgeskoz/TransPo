@@ -8,8 +8,10 @@ import type { OnboardingSchema, FieldError, SubmissionValue } from '@transpo/onb
 import { GAZETTEER, haversineM, resolveJurisdiction, type GeoPlace, type LatLng } from '@transpo/geo';
 
 export type { Quote } from '@transpo/pricing';
+export { lineLabel, LINE_LABELS } from '@transpo/pricing';
 export type { OnboardingSchema, Field, FieldError, SubmissionValue } from '@transpo/onboarding';
 export * from './i18n';
+export * from './errors';
 export * from './format';
 export * from './live';
 export * from './legal';
