@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Banner, Button, Card, DeleteAccount, Field, Label, Row, Screen, Segmented, Title } from '@transpo/ui';
+import { Banner, Button, Card, ContactSettings, DeleteAccount, Field, Label, Screen, Segmented, Title } from '@transpo/ui';
 import { useApp } from '@/src/app-context';
 import { PaymentCards } from '@/src/payment-cards';
 
@@ -22,11 +22,11 @@ export default function AccountScreen() {
     <Screen>
       <Title>{s.account}</Title>
       <Card>
-        <Row label={s.signedInAs} value={account?.phone ?? account?.email ?? ''} />
         <Field label={s.yourName} value={name} onChangeText={(v) => { setName(v); setSaved(false); }} autoComplete="name" />
         <Button title={s.save} onPress={() => save({ full_name: name.trim() })} loading={busy} disabled={!name.trim()} />
         {saved ? <Banner text={s.saved} /> : null}
       </Card>
+      {account ? <ContactSettings api={api} s={s} locale={locale === 'en' ? 'en-CA' : 'fr-CA'} account={account} onChanged={setAccount} /> : null}
       <PaymentCards />
       <Card>
         <Label>Langue / Language</Label>

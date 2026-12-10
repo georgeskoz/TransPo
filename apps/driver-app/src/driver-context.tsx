@@ -4,6 +4,10 @@ import { router } from 'expo-router';
 import { deviceStore } from './session-store';
 import { usePush, type PushState } from './push';
 import { stopTracking } from './background-location';
+import { useAccountSetup, type AccountSetup } from '@transpo/ui';
+
+/** The driver's market, for which legal documents apply (CA-QC: Pro Taxi documents and driver contract). */
+export const MARKET = process.env.EXPO_PUBLIC_MARKET || 'CA-QC';
 
 interface Ctx {
   locale: Locale;
@@ -13,6 +17,8 @@ interface Ctx {
   /** undefined while loading, null when signed out. */
   account: Account | null | undefined;
   setAccount: (a: Account | null) => void;
+  /** Sign-up still to do: legal name, confirmed email, or legal documents to accept. */
+  setup: AccountSetup;
   /** undefined while loading, null when this account has no driver profile yet. */
   driver: DriverProfile | null | undefined;
   refresh: () => Promise<void>;
@@ -49,16 +55,17 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
     }
   }, [api]);
   useEffect(() => { refresh().catch(() => undefined); }, [refresh]);
+  const setup = useAccountSetup(api, account, 'driver', MARKET);
 
   // Push: offers and cancellations while the app is closed. Tapping one opens the home tab,
   // where the live socket shows the offer again.
   const pushState = usePush(api, t(locale), !!account, () => { try { router.navigate('/'); } catch { /* not mounted yet */ } });
 
   const value = useMemo<Ctx>(() => ({
-    locale, setLocale, s: t(locale), api, account, setAccount, driver, refresh, setDriver,
+    locale, setLocale, s: t(locale), api, account, setAccount, setup, driver, refresh, setDriver,
     signOut: async () => { await stopTracking(); await api.auth.signOut(); },
     pushState,
-  }), [locale, api, account, driver, refresh, pushState]);
+  }), [locale, api, account, setup, driver, refresh, pushState]);
   return <DriverContext.Provider value={value}>{children}</DriverContext.Provider>;
 }
 

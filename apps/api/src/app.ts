@@ -12,6 +12,8 @@ import { registerV2 } from './routes';
 import { registerLive, type LiveOptions } from './live/routes';
 import { kvFromEnv } from './live/kv';
 import { LIVE_PREFIX } from './live/hub';
+import { registerConsents } from './consents';
+import { registerContactChange } from './contact-change';
 import { authOptionsFromEnv, registerAuth, requireDriver, requireRole, type AuthOptions } from './auth';
 import { registerDocuments } from './documents';
 import { geoOptionsFromEnv, registerGeo, type GeoOptions } from './geo';
@@ -387,6 +389,8 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
 
   registerDocuments(app, { db: opts.db, store });
   registerSupport(app, { db: opts.db });
+  registerConsents(app, { db: opts.db });
+  registerContactChange(app, { db: opts.db, auth });
   const deletionDeps = {
     db: opts.db, auth, store, hub: live.hub, gateway: () => payments?.gateway ?? null,
     log: (m: string, e?: unknown) => app.log.warn(e ?? {}, m),

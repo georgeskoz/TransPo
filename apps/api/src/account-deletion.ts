@@ -117,6 +117,8 @@ export async function deleteAccount(
               disabled_at = $2, deleted_at = $2 WHERE id = $1`, [userId, now]);
     // Sessions (and their push tokens, by cascade). Tokens already issued stop working on the next request.
     await client.query(`DELETE FROM push_tokens WHERE user_id = $1`, [userId]);
+    await client.query(`DELETE FROM otp_challenges WHERE user_id = $1`, [userId]);
+    await client.query(`DELETE FROM user_consents WHERE user_id = $1`, [userId]);
     await client.query(`DELETE FROM auth_sessions WHERE user_id = $1`, [userId]);
 
     // Saved cards: the Stripe customer is deleted after commit.
@@ -314,7 +316,7 @@ export function registerAccountDeletion(app: FastifyInstance, deps: DeletionDeps
     const body = CodeBody.parse(req.body ?? {});
     const c = await contact(a.userId);
     if (!c) return reply.status(409).send({ error: 'no_contact_on_account' });
-    const r = await deps.auth.startChallenge(c.channel, c.destination, a.role, body.locale ?? c.locale, req.ip);
+    const r = await deps.auth.startChallenge(c.channel, c.destination, a.role, body.locale ?? c.locale, req.ip, undefined, { purpose: 'confirm', userId: a.userId });
     if (!r.ok) return reply.status(r.status).send(r.body);
     return reply.status(201).send({
       challenge_id: r.id, channel: c.channel, destination: mask(c.destination), expires_in: deps.auth.codeTtlSeconds,
@@ -332,8 +334,8 @@ export function registerAccountDeletion(app: FastifyInstance, deps: DeletionDeps
     const blockers = await deletionBlockers(db, a.userId);
     if (blockers.length) return reply.status(409).send({ error: 'cannot_delete_yet', blockers });
 
-    const ch = await deps.auth.consumeChallenge(body.challenge_id, body.code);
-    if (!ch.ok) return reply.status(400).send({ error: ch.error });
+    const ch = await deps.auth.consumeChallenge(body.challenge_id, body.code, { purposes: ['confirm'], userId: a.userId });
+    if (!ch.ok) return deps.auth.codeError(reply, ch);
     // The code must have gone to this account's own phone/email, for this app.
     if (ch.destination !== c.destination || ch.app_role !== a.role) return reply.status(400).send({ error: 'wrong_code' });
 

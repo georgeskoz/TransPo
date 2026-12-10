@@ -8,23 +8,9 @@ import {
   type StyleProp, type TextInputProps, type ViewStyle,
 } from 'react-native';
 
-export const colors = {
-  ink: '#0F172A',
-  muted: '#64748B',
-  line: '#E2E8F0',
-  bg: '#F8FAFC',
-  card: '#FFFFFF',
-  brand: '#1E3A8A', // deep blue
-  brandSoft: '#DBEAFE',
-  taxi: '#FACC15', // taxi yellow accent
-  parcel: '#10B981',
-  danger: '#DC2626',
-  dangerSoft: '#FEE2E2',
-  warnSoft: '#FEF9C3',
-};
+import { colors, radius, space } from './theme';
 
-export const space = (n: number) => n * 4;
-export const radius = 14;
+export { colors, radius, space };
 
 export function Screen({ children, scroll = true }: { children: React.ReactNode; scroll?: boolean }) {
   const content = <View style={s.screenInner}>{children}</View>;
@@ -189,5 +175,8 @@ const s = StyleSheet.create({
   bannerText: { fontSize: 14, color: colors.ink },
 });
 
-export { SignInScreen, type SignInProps } from './sign-in';
+export { SignInScreen, PhoneField, CodeStep, type SignInProps } from './sign-in';
 export { DeleteAccount, type DeleteAccountProps } from './delete-account';
+export { CompleteAccount, useAccountSetup, type AccountSetup, type CompleteAccountProps } from './sign-up';
+export { CodeInput, Checkbox, TextLink, formatPhone, phoneComplete, displayPhone, describeAuthError, useCountdown } from './auth-parts';
+export { ContactSettings, type ContactSettingsProps } from './contact-settings';

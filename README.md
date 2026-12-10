@@ -69,6 +69,16 @@ In development the API prints codes in its log, and `AUTH_EXPOSE_CODES=1` also r
 the apps. In production (`NODE_ENV=production`) the API refuses to start without `AUTH_SECRET`,
 Twilio (SMS) and SendGrid (email) settings; see `.env.example`.
 
+**Sign-up and recovery.** A first sign-in creates the account; the apps then ask for a name, an
+email (optional for riders, required and confirmed for drivers) and one tick per legal document
+(`packages/client/src/legal.ts`; accepted versions are kept in `user_consents`, and a new version asks
+again). There is no password to forget: someone who loses their number signs in with the email they
+confirmed (`purpose: "recover"`), then confirms a new number, which signs out every other device.
+Without a confirmed email, support verifies them by hand (`EXPO_PUBLIC_SUPPORT_EMAIL` shows the
+address). Codes are limited per phone/email to one every 30 s (`AUTH_RESEND_COOLDOWN_S`) and 5 per
+15 minutes, and 5 tries each; the API says how long to wait and how many tries are left. A code is
+only good for what it was sent for: a sign-in code can't confirm a deletion or an email change.
+
 ### Driver documents
 
 Drivers photograph each document the onboarding form for their city asks for (licence, permits,
