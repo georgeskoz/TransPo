@@ -45,6 +45,12 @@ export interface AuthOptions {
   exposeCodes?: boolean;
   /** Seconds before the same phone or email can get another code. 0 (tests) turns it off; production uses 30. */
   resendCooldownSeconds?: number;
+  /**
+   * Test phones (E.164) that sign in with the fixed code TEST_PHONE_CODE and get no SMS (AUTH_TEST_PHONES).
+   * For a closed pilot before the SMS sender is registered, and for app store reviewers. Works in production,
+   * so list only phones you hold; /health/ops warns while any are set.
+   */
+  testPhones?: ReadonlySet<string>;
   now?: () => Date;
 }
 
@@ -53,6 +59,11 @@ export interface AuthOptions {
  * codes are tied to the signed-in user who asked, `confirm` codes to the account they confirm an action for.
  */
 export type CodePurpose = 'sign_in' | 'recover' | 'add_email' | 'change_phone' | 'confirm';
+
+/** The code test phones (AUTH_TEST_PHONES) sign in with. */
+export const TEST_PHONE_CODE = '123456';
+/** At most this many test phones, so the list can't quietly become a back door for everyone. */
+export const MAX_TEST_PHONES = 50;
 
 const ACCESS_TTL_S = 15 * 60;
 const REFRESH_TTL_DAYS = 60;
@@ -155,9 +166,23 @@ export function routeByChannel(sms: OtpSender | null, email: OtpSender | null, f
   };
 }
 
+/** AUTH_TEST_PHONES: comma-separated phone numbers, normalized to E.164. Throws on a bad number or too many. */
+export function testPhonesFromEnv(raw: string | undefined): Set<string> {
+  const set = new Set<string>();
+  for (const part of (raw ?? '').split(',').map((x) => x.trim()).filter(Boolean)) {
+    const p = normalizePhone(part);
+    if (!p) throw new Error(`AUTH_TEST_PHONES: "${part}" is not a phone number`);
+    set.add(p);
+  }
+  if (set.size > MAX_TEST_PHONES) throw new Error(`AUTH_TEST_PHONES: at most ${MAX_TEST_PHONES} numbers`);
+  return set;
+}
+
 /** Reads auth settings from the environment. Refuses to start in production without a real secret and sender. */
 export function authOptionsFromEnv(env = process.env, log?: (msg: string) => void): AuthOptions {
   const prod = env.NODE_ENV === 'production';
+  const testPhones = testPhonesFromEnv(env.AUTH_TEST_PHONES);
+  if (testPhones.size) log?.(`AUTH_TEST_PHONES: ${testPhones.size} test phone(s) sign in with code ${TEST_PHONE_CODE} and get no SMS. Remove before real users.`);
   let secret = env.AUTH_SECRET ?? '';
   if (secret.length < 32) {
     if (prod) throw new Error('AUTH_SECRET must be set (32+ characters) in production');
@@ -165,13 +190,16 @@ export function authOptionsFromEnv(env = process.env, log?: (msg: string) => voi
   }
   const sms = twilioSmsSender(env);
   const email = sendgridEmailSender(env);
-  if (prod && (!sms || !email)) {
+  // Without Twilio, production can still start when test phones are listed (closed pilot before the SMS
+  // sender is registered): those phones sign in with the fixed code, every other phone gets code_not_sent.
+  if (prod && ((!sms && !testPhones.size) || !email)) {
     throw new Error('Set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM (SMS) and SENDGRID_API_KEY, EMAIL_FROM (email) in production');
   }
   const cooldown = Number(env.AUTH_RESEND_COOLDOWN_S ?? DEFAULT_RESEND_COOLDOWN_S);
   return {
     secret, sender: routeByChannel(sms, email, prod ? null : logSender(log)), exposeCodes: !prod && env.AUTH_EXPOSE_CODES === '1',
     resendCooldownSeconds: Number.isFinite(cooldown) && cooldown >= 0 ? cooldown : DEFAULT_RESEND_COOLDOWN_S,
+    testPhones,
   };
 }
 
@@ -291,13 +319,18 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
       const retry = Math.max(1, Math.ceil((newest.getTime() + cooldown * 1000 - t) / 1000));
       return { ok: false, status: 429, body: { error: 'resend_too_soon', retry_after: retry, detail: `Wait ${retry} seconds before asking for another code.` } };
     }
-    const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
+    const testPhone = channel === 'sms' && !!opts.testPhones?.has(destination);
+    const code = testPhone ? TEST_PHONE_CODE : String(randomInt(0, 1_000_000)).padStart(6, '0');
     const { rows } = await db.query(
       `INSERT INTO otp_challenges (channel, destination, app_role, code_hash, expires_at, ip, created_at, purpose, user_id)
        VALUES ($1, $2, $3, 'pending', $4, $5, $6, $7, $8) RETURNING id`,
       [channel, destination, role, new Date(t + CODE_TTL_S * 1000), ip, now(), scope.purpose ?? 'sign_in', scope.userId ?? null]);
     const id = rows[0].id as string;
     await db.query(`UPDATE otp_challenges SET code_hash = $2 WHERE id = $1`, [id, codeHash(id, code)]);
+    if (testPhone) {
+      app.log.warn({ destination }, 'test phone: fixed code, no SMS sent (AUTH_TEST_PHONES)');
+      return { ok: true, id, code, resendAfter: cooldown };
+    }
     try {
       await opts.sender.send({ channel, destination, code, locale, ...(brand ? { brand } : {}) });
     } catch (e) {
