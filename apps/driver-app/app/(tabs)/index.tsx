@@ -25,8 +25,10 @@ export default function HomeScreen() {
       const r = await api.setMode(mode);
       setDriver({ ...driver, active_mode: r.active_mode });
     } catch (e) {
-      // The API (and the database) refuse taxi for delivery-only or unverified drivers.
-      setNotice(e instanceof ApiError && e.status === 403 ? `${s.taxiLocked}. ${lockReason}` : errorText(e, locale));
+      // The API (and the database) refuse taxi for delivery-only or unverified drivers. Other refusals
+      // (account not approved yet, Quebec car not verified yet) say what is missing.
+      const locked = e instanceof ApiError && (e.code === 'taxi_not_permitted' || e.code === 'taxi_not_approved');
+      setNotice(locked ? `${s.taxiLocked}. ${lockReason}` : errorText(e, locale));
     } finally { setBusy(false); }
   }
 
@@ -56,7 +58,8 @@ export default function HomeScreen() {
 
       {notice ? <Banner tone="warn" text={notice} /> : null}
 
-      {!api.demo && !live.connected ? <Banner tone="warn" text={s.liveOffline} /> : null}
+      {/* The live feed only accepts approved drivers: a driver still in review is not "disconnected". */}
+      {!api.demo && driver.status === 'approved' && !live.connected ? <Banner tone="warn" text={s.liveOffline} /> : null}
       {live.notice ? <Banner tone="warn" text={s[live.notice]} /> : null}
       {live.gps === 'foreground_only' || live.gps === 'denied' ? (
         <Pressable onPress={() => { void Linking.openSettings(); }} accessibilityRole="button">

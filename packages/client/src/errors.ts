@@ -242,7 +242,11 @@ export const API_ERRORS: Record<Locale, Record<ApiErrorCode, string>> = { fr, en
  * A sentence for any error, in the person's language: an API error by its code, a network failure,
  * or a generic message. Never the English `detail` or a stack trace.
  */
+/** An error whose message is already written for the user, in their language (shown as is by errorText). */
+export class UserMessage extends Error {}
+
 export function errorText(e: unknown, locale: Locale): string {
+  if (e instanceof UserMessage) return e.message;
   const m = API_ERRORS[locale] as Record<string, string>;
   const code = typeof e === 'object' && e !== null && 'code' in e && typeof (e as { code: unknown }).code === 'string'
     ? (e as { code: string }).code : undefined;

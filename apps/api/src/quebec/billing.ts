@@ -72,14 +72,16 @@ export interface QcBillingConfig {
 
 export function qcBillingConfigFromEnv(env: NodeJS.ProcessEnv = process.env): QcBillingConfig {
   const prod = env.NODE_ENV === 'production';
-  const provider = env.QC_BILLING_PROVIDER || (prod ? 'off' : 'simulate');
+  const pilot = env.QC_PILOT_WITHOUT_BILLING === '1';
+  // A closed pilot simulates the transactions (receipts say SIMULATION) instead of leaving every ride's
+  // invoice waiting for a recorder that does not exist, which would trip /health/ops after 24 hours.
+  const provider = env.QC_BILLING_PROVIDER || (prod && !pilot ? 'off' : 'simulate');
   let recorder: SalesRecorder | null;
   if (provider === 'off') recorder = null;
   else if (provider === 'simulate') recorder = new SimulatedRecorder();
   else if (provider === 'mevweb') {
     throw new Error('QC_BILLING_PROVIDER=mevweb needs a sales-recording system certified by Revenu Québec, which is not built yet (docs/QUEBEC.md). Use off or simulate.');
   } else throw new Error(`Unknown QC_BILLING_PROVIDER "${provider}" (use off or simulate).`);
-  const pilot = env.QC_PILOT_WITHOUT_BILLING === '1';
   return {
     recorder,
     deviceId: env.QC_SEV_DEVICE_ID || 'TRANSPO-SRV-01',

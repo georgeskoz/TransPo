@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { Banner, Button, Card, Label, colors } from '@transpo/ui';
-import { errorText, type PaymentsConfig, type SavedCard } from '@transpo/client';
+import { UserMessage, errorText, type PaymentsConfig, type SavedCard } from '@transpo/client';
 import { useApp } from './app-context';
 import { addCardWithSheet, nativeCardForm } from './card-form';
 
@@ -33,7 +33,7 @@ export function PaymentCards() {
     if (cfg?.provider !== 'stripe') return run(() => api.payments.addTestCard());
     return run(async () => {
       const r = await addCardWithSheet(await api.payments.setup(), 'TransPo');
-      if (typeof r === 'object') throw new Error(r.error === 'web' ? s.cardsInMobileApp : r.error);
+      if (typeof r === 'object') throw new UserMessage(r.error === 'web' ? s.cardsInMobileApp : r.error);
       if (r === 'saved') return api.payments.cards();
     });
   }
