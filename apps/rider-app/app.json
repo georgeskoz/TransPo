@@ -62,6 +62,12 @@
     ],
     "experiments": {
       "typedRoutes": true
+    },
+    "owner": "georgeskoz",
+    "extra": {
+      "eas": {
+        "projectId": "9b7d7909-0fd8-4410-bd0f-30bfcad0ba75"
+      }
     }
   }
 }
