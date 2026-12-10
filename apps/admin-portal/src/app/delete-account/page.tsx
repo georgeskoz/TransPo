@@ -6,9 +6,10 @@
  */
 import { useMemo, useState } from "react";
 import {
-  ApiError, createClient, memoryStore, money, t,
+  ApiError, createClient, errorText, memoryStore, money, t,
   type DeletionBlocker, type DeletionStatus, type Locale, type OtpChallenge,
 } from "@transpo/client";
+import { useLang } from "../i18n";
 
 const web = {
   fr: {
@@ -33,7 +34,7 @@ const SUPPORT_EMAIL = process.env.NEXT_PUBLIC_SUPPORT_EMAIL;
 type Step = "phone" | "signin" | "review" | "confirm" | "done";
 
 export default function DeleteAccountPage() {
-  const [locale, setLocale] = useState<Locale>("fr");
+  const { lang: locale, setLang: setLocale } = useLang();
   const [role, setRole] = useState<"rider" | "driver">("rider");
   const api = useMemo(() => createClient({ baseUrl: process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3000", role, store: memoryStore() }), [role]);
   const s = t(locale), d = s.del, w = web[locale];
@@ -48,7 +49,7 @@ export default function DeleteAccountPage() {
 
   const explain = (e: unknown) => {
     const key = e instanceof ApiError ? e.code : "network";
-    return key === "invalid_phone" ? w.invalid_phone : (d.errors as Record<string, string>)[key] ?? (s.authErrors as Record<string, string>)[key] ?? (e as Error).message;
+    return key === "invalid_phone" ? w.invalid_phone : (d.errors as Record<string, string>)[key] ?? (s.authErrors as Record<string, string>)[key] ?? errorText(e, locale);
   };
   const blockerText = (b: DeletionBlocker) => (b.code === "unpaid_payouts" ? d.blockers.unpaid_payouts(money(b.amount_cents, locale)) : d.blockers[b.code]);
   const lc = locale === "en" ? "en-CA" : "fr-CA";

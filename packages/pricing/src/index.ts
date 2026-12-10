@@ -9,3 +9,4 @@ export * from './meter';
 export * from './periods';
 export * from './market';
 export * from './settings';
+export * from './labels';

@@ -4,6 +4,8 @@ import {
   money, type AdminMarket, type AdminMarkets, type MarketPatch, type SettingsChange, type TariffRow, type TaxRemitterMode,
 } from "@transpo/client";
 import { brandErrors, tariffEditErrors, type TariffEdit } from "@transpo/pricing";
+import { errorText } from "@transpo/client";
+import { tag, useLang } from "../i18n";
 import { adminClient } from "../api";
 
 /**
@@ -12,51 +14,42 @@ import { adminClient } from "../api";
  * they were priced with. Only staff with the 'admin' role can save (reviewers see the page read-only).
  */
 
-const $ = (c: number) => money(c, "fr");
-const pct = (r: number) => `${(r * 100).toLocaleString("fr-CA", { maximumFractionDigits: 2 })} %`;
 const num = (v: string) => Number(String(v).replace(",", ".").trim());
 const cents = (v: string) => Math.round(num(v) * 100);
 const dollars = (c: number) => (c / 100).toFixed(2);
 
-const TAX: Record<TaxRemitterMode, { title: string; text: string }> = {
-  driver: {
-    title: "Le chauffeur remet la TPS/TVQ",
-    text: "La taxe payée par le client est versée au chauffeur avec sa part de la course. Il la déclare et la remet lui-même à Revenu Québec. Le reçu porte ses numéros de TPS et de TVQ.",
-  },
-  agent: {
-    title: "TransPo remet la TPS/TVQ pour le chauffeur",
-    text: "TransPo garde la taxe et la remet à Revenu Québec au nom du chauffeur ; le chauffeur reste le fournisseur (ses numéros sur le reçu) et reçoit un relevé. Suppose une entente avec Revenu Québec.",
-  },
-  platform: {
-    title: "TransPo est le fournisseur",
-    text: "TransPo vend la course et remet la taxe comme sa propre vente. Les numéros de TransPo sont imprimés sur le reçu ; le chauffeur est payé sans taxe.",
-  },
-};
-const AREA: Record<SettingsChange["area"], string> = {
-  market: "Nouveau marché", platform_fee: "Frais TransPo", brand: "Marque", receipt: "Reçus", tax: "TPS/TVQ",
-  operator: "Exploitant", tariff: "Tarif", driver_tax: "TPS/TVQ d’un chauffeur",
-};
+/** Money, percent and dates in the portal's language. */
+function useFmt() {
+  const { lang, t } = useLang();
+  const $ = (c: number) => money(c, lang);
+  const pct = (r: number) => `${(r * 100).toLocaleString(tag(lang), { maximumFractionDigits: 2 })}${lang === "en" ? "" : " "}%`;
+  return { lang, t, x: t.settings, $, pct, TAX: t.settings.tax };
+}
 
-function describe(v: unknown): string {
-  if (v == null) return "—";
-  if (typeof v !== "object") return String(v);
-  const o = v as Record<string, unknown>;
-  if ("taxi" in o && "parcel" in o) {
-    const r = (x: { rate: number; flat_cents: number }) => (x.flat_cents ? `${pct(x.rate)} + ${$(x.flat_cents)}` : pct(x.rate));
-    return `taxi ${r(o.taxi as never)} · livraison ${r(o.parcel as never)}`;
-  }
-  if ("remitter" in o || "tax_remitter" in o || Object.keys(o).length === 0) {
-    const m = (o.remitter ?? o.tax_remitter) as TaxRemitterMode | null | undefined;
-    return m ? TAX[m].title : "Valeur par défaut du serveur";
-  }
-  if ("base_fare_cents" in o) {
-    const t = o as unknown as TariffEdit;
-    return `${$(t.base_fare_cents)} + ${$(t.per_km_cents)}/km + ${$(t.per_min_wait_cents)}/min, min ${$(t.min_fare_cents)}, ×${t.multiplier}, demande max ×${t.max_surge_multiplier}`;
-  }
-  return Object.entries(o).filter(([, x]) => x !== null && x !== "").map(([k, x]) => `${k}: ${String(x)}`).join(" · ");
+function useDescribe() {
+  const { x, $, pct, TAX } = useFmt();
+  return (v: unknown): string => {
+    if (v == null) return "—";
+    if (typeof v !== "object") return String(v);
+    const o = v as Record<string, unknown>;
+    if ("taxi" in o && "parcel" in o) {
+      const r = (y: { rate: number; flat_cents: number }) => (y.flat_cents ? `${pct(y.rate)} + ${$(y.flat_cents)}` : pct(y.rate));
+      return x.describeFees(r(o.taxi as never), r(o.parcel as never));
+    }
+    if ("remitter" in o || "tax_remitter" in o || Object.keys(o).length === 0) {
+      const m = (o.remitter ?? o.tax_remitter) as TaxRemitterMode | null | undefined;
+      return m ? TAX[m].title : x.serverDefault;
+    }
+    if ("base_fare_cents" in o) {
+      const t = o as unknown as TariffEdit;
+      return x.describeTariff($(t.base_fare_cents), $(t.per_km_cents), $(t.per_min_wait_cents), $(t.min_fare_cents), t.multiplier, t.max_surge_multiplier);
+    }
+    return Object.entries(o).filter(([, y]) => y !== null && y !== "").map(([k, y]) => `${k}: ${String(y)}`).join(" · ");
+  };
 }
 
 export default function SettingsPage() {
+  const { lang, x, t } = useFmt();
   const [data, setData] = useState<AdminMarkets>();
   const [tariffs, setTariffs] = useState<TariffRow[]>();
   const [changes, setChanges] = useState<SettingsChange[]>();
@@ -71,25 +64,25 @@ export default function SettingsPage() {
       const [m, t, c] = await Promise.all([api.markets(), api.tariffs(), api.settingsChanges({ limit: 50 })]);
       setData(m); setTariffs(t); setChanges(c.changes);
       setCode((cur) => cur ?? m.markets[0]?.market);
-    } catch (e) { setError(String((e as Error).message ?? e)); }
-  }, []);
+    } catch (e) { setError(errorText(e, lang)); }
+  }, [lang]);
   useEffect(() => { void load(); }, [load]);
 
   const market = data?.markets.find((m) => m.market === code);
   const done = async (msg: string) => { setNotice(msg); await load(); };
   const fail = (e: unknown) => {
-    const err = e as { message?: string; body?: { errors?: string[] }; status?: number };
-    setNotice(err.status === 403 ? "Seul le personnel « admin » peut modifier les paramètres." : `Erreur : ${err.body?.errors?.join(" ") ?? String(err.message ?? e)}`);
+    const err = e as { body?: { errors?: string[]; errors_en?: string[] }; status?: number };
+    const list = lang === "en" ? err.body?.errors_en ?? err.body?.errors : err.body?.errors;
+    setNotice(err.status === 403 ? x.adminOnly : t.common.error(list?.join(" ") ?? errorText(e, lang)));
   };
 
   return (
     <>
-      <h1>Paramètres</h1>
+      <h1>{x.title}</h1>
       <p className="sub">
-        Frais, TPS/TVQ, tarifs, marque et exploitant, par marché. Chaque enregistrement crée une nouvelle version : les courses déjà réservées gardent
-        leurs règles. Tout changement est gardé dans l’historique (qui, quand, avant, après, raison).
+        {x.intro}
       </p>
-      {error ? <div className="banner danger">API : {error}</div> : null}
+      {error ? <div className="banner danger">{t.common.api} : {error}</div> : null}
       {notice ? <div className="banner">{notice}</div> : null}
 
       {data ? (
@@ -100,7 +93,7 @@ export default function SettingsPage() {
             </button>
           ))}
         </div>
-      ) : <p>Chargement…</p>}
+      ) : <p>{t.common.loading}</p>}
 
       {market ? (
         <div key={`${market.market}:${market.version}`}>
@@ -121,9 +114,10 @@ export default function SettingsPage() {
 type CardProps = { m: AdminMarket; onSaved: (msg: string) => Promise<void>; onError: (e: unknown) => void };
 
 function Reason({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const { x } = useFmt();
   return (
-    <div className="field"><label>Raison du changement (gardée dans l’historique)</label>
-      <input value={value} maxLength={500} onChange={(e) => onChange(e.target.value)} placeholder="ex. décision de M. Kozah, avis du comptable" /></div>
+    <div className="field"><label>{x.reason}</label>
+      <input value={value} maxLength={500} onChange={(e) => onChange(e.target.value)} placeholder={x.reasonPlaceholder} /></div>
   );
 }
 
@@ -132,43 +126,43 @@ async function patch(m: AdminMarket, p: MarketPatch) {
 }
 
 function TaxCard({ m, onSaved, onError }: CardProps) {
+  const { t, x, TAX } = useFmt();
   const [choice, setChoice] = useState<TaxRemitterMode | "">(m.tax.remitter ?? "");
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const dirty = choice !== (m.tax.remitter ?? "");
   const next = choice || m.tax.default_remitter;
   async function save() {
-    if (!window.confirm(`${m.market} : « ${TAX[next].title} » pour les courses terminées à partir de maintenant. Confirmer ?`)) return;
+    if (!window.confirm(x.confirmTax(m.market, TAX[next].title))) return;
     setBusy(true);
     try {
       await patch(m, { tax: { remitter: choice || null }, reason: reason || undefined });
-      await onSaved(`${m.market} : TPS/TVQ « ${TAX[next].title} » à partir de maintenant.`);
+      await onSaved(x.taxSaved(m.market, TAX[next].title));
     } catch (e) { onError(e); } finally { setBusy(false); }
   }
   return (
     <div className="card">
-      <h2>TPS/TVQ : qui remet la taxe des courses ?</h2>
+      <h2>{x.taxTitle}</h2>
       <p className="sub" style={{ marginBottom: 12 }}>
-        En vigueur : <strong>{TAX[m.tax.in_force].title}</strong>{m.tax.remitter ? "" : " (valeur par défaut du serveur)"}.
-        {m.driver_tax_exceptions ? ` ${m.driver_tax_exceptions} chauffeur(s) ont leur propre réglage (page Chauffeurs).` : " Une exception par chauffeur se règle dans la page Chauffeurs."}
+        {x.inForce} <strong>{TAX[m.tax.in_force].title}</strong>{m.tax.remitter ? "" : x.inForceDefault}.
+        {m.driver_tax_exceptions ? x.exceptions(m.driver_tax_exceptions) : x.noExceptions}
       </p>
       {(["", "driver", "agent", "platform"] as const).map((k) => (
         <label key={k || "default"} className={`choice${choice === k ? " on" : ""}`}>
           <input type="radio" name={`tax-${m.market}`} checked={choice === k} onChange={() => setChoice(k)} />
           <span>
-            <strong>{k ? TAX[k].title : `Valeur par défaut du serveur : ${TAX[m.tax.default_remitter].title.charAt(0).toLowerCase() + TAX[m.tax.default_remitter].title.slice(1)}`}</strong>
-            {k ? TAX[k].text : "QC_TAX_REMITTER au Québec, PAYMENTS_TAX_REMITTER ailleurs. C’est le fonctionnement actuel."}
+            <strong>{k ? TAX[k].title : x.defaultChoice(TAX[m.tax.default_remitter].title.charAt(0).toLowerCase() + TAX[m.tax.default_remitter].title.slice(1))}</strong>
+            {k ? TAX[k].text : x.defaultText}
           </span>
         </label>
       ))}
       <p className="sub" style={{ margin: "8px 0 12px" }}>
-        Le choix est une décision juridique et comptable (voir docs/QUEBEC.md, questions ouvertes). Il s’applique aux courses terminées après
-        l’enregistrement ; chaque course garde le mode sous lequel elle a été réglée (reçu, versement au chauffeur et relevés TPS/TVQ concordent).
+        {x.taxNote}
       </p>
       {dirty ? (
         <>
           <Reason value={reason} onChange={setReason} />
-          <div className="row"><button onClick={save} disabled={busy}>Enregistrer</button><button className="secondary" onClick={() => setChoice(m.tax.remitter ?? "")}>Annuler</button></div>
+          <div className="row"><button onClick={save} disabled={busy}>{t.common.save}</button><button className="secondary" onClick={() => setChoice(m.tax.remitter ?? "")}>{t.common.cancel}</button></div>
         </>
       ) : null}
     </div>
@@ -176,6 +170,7 @@ function TaxCard({ m, onSaved, onError }: CardProps) {
 }
 
 function FeesCard({ m, onSaved, onError }: CardProps) {
+  const { t, x, $ } = useFmt();
   const init = {
     taxiRate: String(m.platform_fee.taxi.rate * 100), taxiFlat: dollars(m.platform_fee.taxi.flat_cents),
     parcelRate: String(m.platform_fee.parcel.rate * 100), parcelFlat: dollars(m.platform_fee.parcel.flat_cents),
@@ -188,11 +183,11 @@ function FeesCard({ m, onSaved, onError }: CardProps) {
     parcel: { rate: num(f.parcelRate) / 100, flat_cents: cents(f.parcelFlat) },
   };
   const errors = [
-    ...[["Taxi", fees.taxi], ["Livraison", fees.parcel]].flatMap(([label, r]) => {
-      const x = r as { rate: number; flat_cents: number };
+    ...[[t.common.taxi, fees.taxi], [t.common.parcel, fees.parcel]].flatMap(([label, r]) => {
+      const y = r as { rate: number; flat_cents: number };
       const out: string[] = [];
-      if (!Number.isFinite(x.rate) || x.rate < 0 || x.rate > 0.5) out.push(`${label} : pourcentage entre 0 et 50.`);
-      if (!Number.isInteger(x.flat_cents) || x.flat_cents < 0 || x.flat_cents > 10_000) out.push(`${label} : montant fixe entre 0 et 100 $.`);
+      if (!Number.isFinite(y.rate) || y.rate < 0 || y.rate > 0.5) out.push(x.feeRange(label as string));
+      if (!Number.isInteger(y.flat_cents) || y.flat_cents < 0 || y.flat_cents > 10_000) out.push(x.flatRange(label as string));
       return out;
     }),
   ];
@@ -206,23 +201,23 @@ function FeesCard({ m, onSaved, onError }: CardProps) {
     setBusy(true);
     try {
       await patch(m, { platform_fee: fees, reason: reason || undefined });
-      await onSaved(`${m.market} : frais enregistrés. Les courses déjà réservées gardent leurs anciens frais.`);
+      await onSaved(x.feesSaved(m.market));
     } catch (e) { onError(e); } finally { setBusy(false); }
   }
   return (
     <div className="card">
-      <h2>Frais TransPo</h2>
-      <p className="sub" style={{ marginBottom: 12 }}>Pris sur la part du chauffeur, calculés sur le prix avant taxes. Le client ne les paie jamais. Version {m.version}.</p>
-      {m.platform_fee.placeholder ? <div className="banner danger">Valeurs provisoires : fixez-les avant les vrais paiements.</div> : null}
-      <div className="row">{field("taxiRate", "Taxi : % du tarif avant taxes")}{field("taxiFlat", "Taxi : montant fixe par course ($)")}</div>
-      <div className="row">{field("parcelRate", "Livraison : % du prix avant taxes")}{field("parcelFlat", "Livraison : montant fixe par livraison ($)")}</div>
+      <h2>{x.feesTitle}</h2>
+      <p className="sub" style={{ marginBottom: 12 }}>{x.feesIntro(m.version)}</p>
+      {m.platform_fee.placeholder ? <div className="banner danger">{x.placeholder}</div> : null}
+      <div className="row">{field("taxiRate", x.taxiRate)}{field("taxiFlat", x.taxiFlat)}</div>
+      <div className="row">{field("parcelRate", x.parcelRate)}{field("parcelFlat", x.parcelFlat)}</div>
       {errors.length ? errors.map((e) => <p key={e} className="err">{e}</p>) : (
-        <p className="sub" style={{ margin: "0 0 12px" }}>Exemple sur une course de 20,00 $ avant taxes : taxi {$(example(fees.taxi))}, livraison {$(example(fees.parcel))} pour TransPo.</p>
+        <p className="sub" style={{ margin: "0 0 12px" }}>{x.example($(example(fees.taxi)), $(example(fees.parcel)))}</p>
       )}
       {dirty ? (
         <>
           <Reason value={reason} onChange={setReason} />
-          <div className="row"><button onClick={save} disabled={busy || errors.length > 0}>Enregistrer</button><button className="secondary" onClick={() => setF(init)}>Annuler</button></div>
+          <div className="row"><button onClick={save} disabled={busy || errors.length > 0}>{t.common.save}</button><button className="secondary" onClick={() => setF(init)}>{t.common.cancel}</button></div>
         </>
       ) : null}
     </div>
@@ -230,6 +225,7 @@ function FeesCard({ m, onSaved, onError }: CardProps) {
 }
 
 function BrandCard({ m, onSaved, onError }: CardProps) {
+  const { lang, t, x } = useFmt();
   const init = {
     name: m.brand.name, tagline_fr: m.brand.tagline_fr ?? "", tagline_en: m.brand.tagline_en ?? "", powered_by: m.brand.powered_by,
     logo_url: m.brand.logo_url ?? "", color: m.brand.color ?? "", show_operator: m.receipt.show_operator,
@@ -241,7 +237,7 @@ function BrandCard({ m, onSaved, onError }: CardProps) {
     name: b.name.trim(), tagline_fr: b.tagline_fr.trim() || null, tagline_en: b.tagline_en.trim() || null, powered_by: b.powered_by,
     logo_url: b.logo_url.trim() || null, color: b.color.trim() || null,
   };
-  const errors = brandErrors(brand);
+  const errors = brandErrors(brand, lang);
   const dirty = JSON.stringify(b) !== JSON.stringify(init);
   const text = (k: "name" | "tagline_fr" | "tagline_en" | "logo_url" | "color", label: string, ph?: string) => (
     <div className="field" style={{ flex: 1 }}><label htmlFor={`${m.market}-${k}`}>{label}</label>
@@ -251,28 +247,28 @@ function BrandCard({ m, onSaved, onError }: CardProps) {
     setBusy(true);
     try {
       await patch(m, { brand, receipt: { show_operator: b.show_operator }, reason: reason || undefined });
-      await onSaved(`${m.market} : marque enregistrée. Les applications l’affichent au prochain chargement.`);
+      await onSaved(x.brandSaved(m.market));
     } catch (e) { onError(e); } finally { setBusy(false); }
   }
   return (
     <div className="card">
-      <h2>Marque affichée aux clients</h2>
+      <h2>{x.brandTitle}</h2>
       <p className="sub" style={{ marginBottom: 12 }}>
-        Aperçu : {brand.color ? <span className="swatch" style={{ background: brand.color }} /> : null}<strong>{brand.name || "—"}</strong>
-        {brand.powered_by && brand.name !== "TransPo" ? " · Propulsé par TransPo" : ""}{brand.tagline_fr ? ` · « ${brand.tagline_fr} »` : ""}
+        {x.preview} {brand.color ? <span className="swatch" style={{ background: brand.color }} /> : null}<strong>{brand.name || "—"}</strong>
+        {brand.powered_by && brand.name !== "TransPo" ? ` · ${x.poweredBy}` : ""}{(lang === "en" ? brand.tagline_en : brand.tagline_fr) ? ` · ${t.drivers.quoted((lang === "en" ? brand.tagline_en : brand.tagline_fr)!)}` : ""}
       </p>
-      <div className="row">{text("name", "Nom")}{text("color", "Couleur", "#F2B705")}</div>
-      <div className="row">{text("tagline_fr", "Slogan (français)")}{text("tagline_en", "Slogan (anglais)")}</div>
-      <div className="row">{text("logo_url", "Logo (adresse https, vide = initiales)", "https://…")}</div>
+      <div className="row">{text("name", x.name)}{text("color", x.color, "#F2B705")}</div>
+      <div className="row">{text("tagline_fr", x.taglineFr)}{text("tagline_en", x.taglineEn)}</div>
+      <div className="row">{text("logo_url", x.logo, "https://…")}</div>
       <div className="row" style={{ marginBottom: 12 }}>
-        <label><input type="checkbox" checked={b.powered_by} onChange={(e) => setB({ ...b, powered_by: e.target.checked })} /> Afficher « Propulsé par TransPo »</label>
-        <label><input type="checkbox" checked={b.show_operator} onChange={(e) => setB({ ...b, show_operator: e.target.checked })} /> Imprimer l’exploitant sur les reçus</label>
+        <label><input type="checkbox" checked={b.powered_by} onChange={(e) => setB({ ...b, powered_by: e.target.checked })} /> {x.showPoweredBy}</label>
+        <label><input type="checkbox" checked={b.show_operator} onChange={(e) => setB({ ...b, show_operator: e.target.checked })} /> {x.showOperator}</label>
       </div>
       {errors.map((e) => <p key={e} className="err">{e}</p>)}
       {dirty ? (
         <>
           <Reason value={reason} onChange={setReason} />
-          <div className="row"><button onClick={save} disabled={busy || errors.length > 0}>Enregistrer</button><button className="secondary" onClick={() => setB(init)}>Annuler</button></div>
+          <div className="row"><button onClick={save} disabled={busy || errors.length > 0}>{t.common.save}</button><button className="secondary" onClick={() => setB(init)}>{t.common.cancel}</button></div>
         </>
       ) : null}
     </div>
@@ -280,6 +276,7 @@ function BrandCard({ m, onSaved, onError }: CardProps) {
 }
 
 function OperatorCard({ m, onSaved, onError }: CardProps) {
+  const { t, x } = useFmt();
   const o = m.operator!;
   const init = {
     legal_name: o.legal_name, display_name: o.display_name, gst_hst_number: o.gst_hst_number ?? "", qst_number: o.qst_number ?? "",
@@ -289,10 +286,10 @@ function OperatorCard({ m, onSaved, onError }: CardProps) {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const errors = [
-    ...(!v.legal_name.trim() ? ["Raison sociale requise."] : []),
-    ...(v.gst_hst_number && !/^\d{9}\s?RT\s?\d{4}$/i.test(v.gst_hst_number) ? ["No TPS : 123456789RT0001."] : []),
-    ...(v.qst_number && !/^\d{10}\s?TQ\s?\d{4}$/i.test(v.qst_number) ? ["No TVQ : 1234567890TQ0001."] : []),
-    ...(v.neq && !/^\d{10}$/.test(v.neq) ? ["NEQ : 10 chiffres."] : []),
+    ...(!v.legal_name.trim() ? [x.legalNameRequired] : []),
+    ...(v.gst_hst_number && !/^\d{9}\s?RT\s?\d{4}$/i.test(v.gst_hst_number) ? [x.gstFormat] : []),
+    ...(v.qst_number && !/^\d{10}\s?TQ\s?\d{4}$/i.test(v.qst_number) ? [x.qstFormat] : []),
+    ...(v.neq && !/^\d{10}$/.test(v.neq) ? [x.neqFormat] : []),
   ];
   const dirty = JSON.stringify(v) !== JSON.stringify(init);
   const text = (k: keyof typeof v, label: string) => (
@@ -303,29 +300,31 @@ function OperatorCard({ m, onSaved, onError }: CardProps) {
     setBusy(true);
     try {
       await adminClient().admin.updateOperator(o.code, { ...v, reason: reason || undefined });
-      await onSaved(`${o.display_name} : coordonnées enregistrées.`);
+      await onSaved(x.operatorSaved(o.display_name));
     } catch (e) { onError(e); } finally { setBusy(false); }
   }
   return (
     <div className="card">
-      <h2>Exploitant : {o.display_name}</h2>
-      <div className="row">{text("legal_name", "Raison sociale")}{text("display_name", "Nom affiché")}</div>
-      <div className="row">{text("gst_hst_number", "No TPS")}{text("qst_number", "No TVQ")}</div>
-      <div className="row">{text("neq", "NEQ")}{text("ctq_number", "No CTQ (imprimé sur les reçus)")}</div>
+      <h2>{x.operatorTitle(o.display_name)}</h2>
+      <div className="row">{text("legal_name", x.legalName)}{text("display_name", x.displayName)}</div>
+      <div className="row">{text("gst_hst_number", x.gst)}{text("qst_number", x.qst)}</div>
+      <div className="row">{text("neq", x.neq)}{text("ctq_number", x.ctq)}</div>
       {errors.map((e) => <p key={e} className="err">{e}</p>)}
       {dirty ? (
         <>
           <Reason value={reason} onChange={setReason} />
-          <div className="row"><button onClick={save} disabled={busy || errors.length > 0}>Enregistrer</button><button className="secondary" onClick={() => setV(init)}>Annuler</button></div>
+          <div className="row"><button onClick={save} disabled={busy || errors.length > 0}>{t.common.save}</button><button className="secondary" onClick={() => setV(init)}>{t.common.cancel}</button></div>
         </>
       ) : null}
     </div>
   );
 }
 
-const PERIOD: Record<string, string> = { day: "Jour", night: "Nuit", all_day: "Toute la journée" };
 
 function TariffsCard({ rows, onSaved, onError }: { rows: TariffRow[]; onSaved: (msg: string) => Promise<void>; onError: (e: unknown) => void }) {
+  const { lang, t, x, $ } = useFmt();
+  const PERIOD = x.period;
+  const svc = (st: string) => (st === "taxi" ? t.common.taxi : t.common.parcel).toLowerCase();
   const [editing, setEditing] = useState<string>();
   const [v, setV] = useState<Record<string, string>>({});
   const [reason, setReason] = useState("");
@@ -335,7 +334,7 @@ function TariffsCard({ rows, onSaved, onError }: { rows: TariffRow[]; onSaved: (
     base_fare_cents: cents(v.base ?? ""), per_km_cents: Math.round(num(v.km ?? "") * 10000) / 100, per_min_wait_cents: Math.round(num(v.wait ?? "") * 10000) / 100,
     min_fare_cents: cents(v.min ?? ""), multiplier: num(v.mult ?? ""), max_surge_multiplier: num(v.surge ?? ""),
   } : null), [row, v]);
-  const errors = row && edit ? tariffEditErrors(row.service_type, edit) : [];
+  const errors = row && edit ? tariffEditErrors(row.service_type, edit, lang) : [];
 
   function start(r: TariffRow) {
     setEditing(r.id); setReason("");
@@ -347,7 +346,7 @@ function TariffsCard({ rows, onSaved, onError }: { rows: TariffRow[]; onSaved: (
     try {
       await adminClient().admin.updateTariff(row.id, { ...edit, reason: reason || undefined });
       setEditing(undefined);
-      await onSaved(`${row.jurisdiction_code} ${row.service_type === "taxi" ? "taxi" : "livraison"} (${PERIOD[row.period]}) : nouveau tarif en vigueur dès maintenant.`);
+      await onSaved(x.tariffSaved(row.jurisdiction_code, svc(row.service_type), PERIOD[row.period] ?? row.period));
     } catch (e) { onError(e); } finally { setBusy(false); }
   }
   const input = (k: string, label: string, disabled = false) => (
@@ -355,36 +354,35 @@ function TariffsCard({ rows, onSaved, onError }: { rows: TariffRow[]; onSaved: (
   );
   return (
     <div className="card">
-      <h2>Tarifs (estimations taxi et prix des livraisons)</h2>
+      <h2>{x.tariffsTitle}</h2>
       <p className="sub" style={{ marginBottom: 12 }}>
-        Taxi : le tarif du compteur, fixé par la CTQ au Québec ; changez-le seulement quand la CTQ le change. Pas de tarification dynamique pour les taxis.
-        Livraison : prix minimum, prix par km et plafond du multiplicateur de demande.
+        {x.tariffsIntro}
       </p>
       <table>
-        <thead><tr><th>Territoire</th><th>Service</th><th>Période</th><th>Prise en charge</th><th>/km</th><th>/min attente</th><th>Minimum</th><th>Demande max</th><th>v</th><th></th></tr></thead>
+        <thead><tr><th>{x.tariffCols.area}</th><th>{x.tariffCols.service}</th><th>{x.tariffCols.period}</th><th>{x.tariffCols.base}</th><th>{x.tariffCols.km}</th><th>{x.tariffCols.wait}</th><th>{x.tariffCols.min}</th><th>{x.tariffCols.surge}</th><th>{x.tariffCols.v}</th><th></th></tr></thead>
         <tbody>
           {rows.map((r) => (
             <tr key={r.id} className={r.id === editing ? "selected" : undefined}>
               <td>{r.jurisdiction_code}</td>
-              <td><span className={`pill ${r.service_type}`}>{r.service_type === "taxi" ? "taxi" : "livraison"}</span></td>
+              <td><span className={`pill ${r.service_type}`}>{svc(r.service_type)}</span></td>
               <td>{PERIOD[r.period] ?? r.period} ({r.window_start}–{r.window_end}){r.multiplier !== 1 ? ` ×${r.multiplier}` : ""}</td>
               <td>{$(r.base_fare_cents)}</td><td>{$(r.per_km_cents)}</td><td>{$(r.per_min_wait_cents)}</td><td>{$(r.min_fare_cents ?? 0)}</td>
               <td>{r.max_surge_multiplier.toFixed(1)}×</td><td>{r.version}</td>
-              <td><button className="secondary" onClick={() => start(r)}>Modifier</button></td>
+              <td><button className="secondary" onClick={() => start(r)}>{t.common.edit}</button></td>
             </tr>
           ))}
         </tbody>
       </table>
       {row ? (
         <div style={{ marginTop: 16 }}>
-          <h3>{row.jurisdiction_code} · {row.service_type === "taxi" ? "taxi" : "livraison"} · {PERIOD[row.period]}{row.taxes_included ? " (taxes incluses)" : ""}</h3>
+          <h3>{row.jurisdiction_code} · {svc(row.service_type)} · {PERIOD[row.period] ?? row.period}{row.taxes_included ? x.taxesIncluded : ""}</h3>
           <div className="row">
-            {input("base", "Prise en charge ($)")}{input("km", "Par km ($)")}{input("wait", "Attente par min ($)")}{input("min", "Prix minimum ($)")}
-            {input("mult", "Multiplicateur période", row.service_type === "taxi")}{input("surge", "Demande max (×)", row.service_type === "taxi")}
+            {input("base", x.base)}{input("km", x.perKm)}{input("wait", x.perMin)}{input("min", x.minimum)}
+            {input("mult", x.mult, row.service_type === "taxi")}{input("surge", x.surge, row.service_type === "taxi")}
           </div>
           {errors.map((e) => <p key={e} className="err">{e}</p>)}
           <Reason value={reason} onChange={setReason} />
-          <div className="row"><button onClick={save} disabled={busy || errors.length > 0}>Enregistrer une nouvelle version</button><button className="secondary" onClick={() => setEditing(undefined)}>Annuler</button></div>
+          <div className="row"><button onClick={save} disabled={busy || errors.length > 0}>{x.saveVersion}</button><button className="secondary" onClick={() => setEditing(undefined)}>{t.common.cancel}</button></div>
         </div>
       ) : null}
     </div>
@@ -392,6 +390,7 @@ function TariffsCard({ rows, onSaved, onError }: { rows: TariffRow[]; onSaved: (
 }
 
 function NewMarketCard({ data, onSaved, onError }: { data: AdminMarkets; onSaved: (msg: string) => Promise<void>; onError: (e: unknown) => void }) {
+  const { t, x, pct } = useFmt();
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   if (!data.available_jurisdictions.length) return null;
@@ -399,47 +398,48 @@ function NewMarketCard({ data, onSaved, onError }: { data: AdminMarkets; onSaved
     setBusy(true);
     try {
       await adminClient().admin.createMarket(code);
-      await onSaved(`Marché ${code} créé avec la marque TransPo et les frais par défaut (${pct(data.default_fee_rate)}). Réglez-le ci-dessus.`);
+      await onSaved(x.marketCreated(code, pct(data.default_fee_rate)));
       setCode("");
     } catch (e) { onError(e); } finally { setBusy(false); }
   }
   return (
     <div className="card">
-      <h2>Ajouter un marché</h2>
+      <h2>{x.newMarket}</h2>
       <p className="sub" style={{ marginBottom: 12 }}>
-        Ailleurs que dans les marchés ci-dessus : marque TransPo, frais {pct(data.default_fee_rate)} (PLATFORM_FEE_RATE), TPS/TVQ selon le serveur.
-        Créez un marché pour régler un territoire séparément.
+        {x.newMarketIntro(pct(data.default_fee_rate))}
       </p>
       <div className="row">
-        <div className="field"><label>Territoire</label>
+        <div className="field"><label>{x.area_}</label>
           <select value={code} onChange={(e) => setCode(e.target.value)}>
-            <option value="">Choisir…</option>
+            <option value="">{t.common.choose}</option>
             {data.available_jurisdictions.map((j) => <option key={j.code} value={j.code}>{j.name} ({j.code})</option>)}
           </select></div>
-        <button onClick={create} disabled={!code || busy}>Créer</button>
+        <button onClick={create} disabled={!code || busy}>{t.common.create}</button>
       </div>
     </div>
   );
 }
 
 function HistoryCard({ changes }: { changes: SettingsChange[] }) {
+  const { lang, x } = useFmt();
+  const describe = useDescribe();
   return (
     <div className="card">
-      <h2>Historique des modifications</h2>
+      <h2>{x.history}</h2>
       <table>
-        <thead><tr><th>Quand</th><th>Qui</th><th>Quoi</th><th>Avant</th><th>Après</th><th>Raison</th></tr></thead>
+        <thead><tr><th>{x.historyCols.when}</th><th>{x.historyCols.who}</th><th>{x.historyCols.what}</th><th>{x.historyCols.before}</th><th>{x.historyCols.after}</th><th>{x.historyCols.reason}</th></tr></thead>
         <tbody>
           {changes.map((c) => (
             <tr key={c.id}>
-              <td>{new Date(c.changed_at).toLocaleString("fr-CA", { dateStyle: "short", timeStyle: "short" })}</td>
+              <td>{new Date(c.changed_at).toLocaleString(tag(lang), { dateStyle: "short", timeStyle: "short" })}</td>
               <td>{c.changed_by_name ?? "—"}</td>
-              <td>{AREA[c.area]} · {c.area === "driver_tax" ? c.target.slice(0, 8) : c.target}</td>
+              <td>{x.area[c.area]} · {c.area === "driver_tax" ? c.target.slice(0, 8) : c.target}</td>
               <td>{describe(c.before)}</td>
               <td><strong>{describe(c.after)}</strong></td>
               <td>{c.reason ?? ""}</td>
             </tr>
           ))}
-          {changes.length === 0 ? <tr><td colSpan={6}>Aucune modification pour l’instant.</td></tr> : null}
+          {changes.length === 0 ? <tr><td colSpan={6}>{x.noChanges}</td></tr> : null}
         </tbody>
       </table>
     </div>

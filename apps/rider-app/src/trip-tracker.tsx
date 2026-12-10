@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Linking, Pressable, Text, View } from 'react-native';
 import { Banner, Button, Card, colors } from '@transpo/ui';
-import { km, money } from '@transpo/client';
+import { errorText, km, money } from '@transpo/client';
 import { useApp } from './app-context';
 import { MapPreview } from './map';
 
@@ -22,7 +22,7 @@ export function TripTracker({ id }: { id: string }) {
 
   async function cancel() {
     setBusy(true); setError(undefined);
-    try { await cancelTrip(id); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    try { await cancelTrip(id); } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
   }
 
   return (

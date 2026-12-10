@@ -3,7 +3,7 @@ import type { Locale } from './format';
 /** UI strings for both apps. French first: Quebec law requires French service. */
 const strings = {
   fr: {
-    appName: 'TransPo',
+    lang: 'fr' as 'fr' | 'en', appName: 'TransPo',
     ride: 'Course', package: 'Colis', trips: 'Mes trajets', account: 'Compte',
     bookRide: 'Réserver une course', sendPackage: 'Envoyer un colis',
     from: 'Départ', to: 'Destination', when: 'Quand', now: 'Maintenant', later: 'Planifier',
@@ -27,7 +27,7 @@ const strings = {
     airportPickup: 'Prise en charge à l’aéroport',
     searchAddress: 'Adresse ou lieu', noResults: 'Aucun résultat', searchFailed: 'Recherche indisponible, réessayez',
     pickOnMap: 'Choisir sur la carte', tapMapPickup: 'Touchez la carte pour placer le départ', tapMapDropoff: 'Touchez la carte pour placer la destination',
-    myLocation: 'Ma position', locationDenied: 'Accès à la position refusé',
+    myLocation: 'Ma position', zoomIn: 'Zoom avant', zoomOut: 'Zoom arrière', rqQrCode: 'Code QR de Revenu Québec', locationDenied: 'Accès à la position refusé',
     outsideArea: 'Hors de la zone desservie (Gatineau et Ottawa)', routeFailed: 'Itinéraire indisponible',
     // driver
     goOnline: 'Disponibilité', offline: 'Hors ligne', taxi: 'Taxi', parcel: 'Livraison', both: 'Les deux',
@@ -152,7 +152,7 @@ const strings = {
     errors: { required: 'Ce champ est obligatoire', pattern: 'Format invalide', option: 'Choix invalide', too_old: 'Document trop ancien', must_accept: 'Vous devez cocher cette case', condition_rejected: 'Permis non admissible', upload_missing: 'Photo introuvable, veuillez la reprendre', file_too_large: 'Fichier trop volumineux (15 Mo max.)', invalid_storage_key: 'Photo invalide, veuillez la reprendre' },
   },
   en: {
-    appName: 'TransPo',
+    lang: 'en' as 'fr' | 'en', appName: 'TransPo',
     ride: 'Ride', package: 'Package', trips: 'My trips', account: 'Account',
     bookRide: 'Book a ride', sendPackage: 'Send a package',
     from: 'Pickup', to: 'Drop-off', when: 'When', now: 'Now', later: 'Schedule',
@@ -176,7 +176,7 @@ const strings = {
     airportPickup: 'Airport pickup',
     searchAddress: 'Address or place', noResults: 'No results', searchFailed: 'Search unavailable, try again',
     pickOnMap: 'Pick on map', tapMapPickup: 'Tap the map to set the pickup', tapMapDropoff: 'Tap the map to set the drop-off',
-    myLocation: 'My location', locationDenied: 'Location access denied',
+    myLocation: 'My location', zoomIn: 'Zoom in', zoomOut: 'Zoom out', rqQrCode: 'Revenu Québec QR code', locationDenied: 'Location access denied',
     outsideArea: 'Outside our service area (Gatineau and Ottawa)', routeFailed: 'Route unavailable',
     goOnline: 'Availability', offline: 'Offline', taxi: 'Taxi', parcel: 'Delivery', both: 'Both',
     taxiLocked: 'Taxi locked', taxiLockedDelivery: 'Your account is delivery-only.',
@@ -298,6 +298,11 @@ const strings = {
 };
 
 export type Strings = (typeof strings)['fr'];
+// English must have every French key (the typecheck fails otherwise); the i18n coverage test also
+// catches English-only keys and empty strings.
+const parity: Record<Locale, Strings> = strings;
 export function t(locale: Locale): Strings {
-  return strings[locale] as Strings;
+  return parity[locale];
 }
+/** Both dictionaries, for the coverage test. */
+export const UI_STRINGS = parity;

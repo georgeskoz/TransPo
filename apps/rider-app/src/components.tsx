@@ -1,6 +1,6 @@
 import { View, Text } from 'react-native';
 import { Card, Divider, Label, Row, Segmented, colors } from '@transpo/ui';
-import { km, minutes, money, type QuoteResponse } from '@transpo/client';
+import { km, lineLabel, minutes, money, type QuoteResponse } from '@transpo/client';
 import { useApp } from './app-context';
 
 export function TipPicker({ value, onChange }: { value: number; onChange: (v: number) => void }) {
@@ -41,9 +41,9 @@ export function QuoteSummary({ q }: { q: QuoteResponse }) {
       </View>
       <Divider />
       <Row label={s.fare} value={money(e.fare_cents, locale)} />
-      {e.surcharges.map((x) => <Row key={x.code} label={x.label} value={money(x.amount_cents, locale)} />)}
-      {e.fees.map((x) => <Row key={x.code} label={x.label} value={money(x.amount_cents, locale)} />)}
-      {e.taxes.filter((x) => x.amount_cents > 0).map((x) => <Row key={x.code} label={x.label} value={money(x.amount_cents, locale)} />)}
+      {e.surcharges.map((x) => <Row key={x.code} label={lineLabel(x.code, x.label, locale)} value={money(x.amount_cents, locale)} />)}
+      {e.fees.map((x) => <Row key={x.code} label={lineLabel(x.code, x.label, locale)} value={money(x.amount_cents, locale)} />)}
+      {e.taxes.filter((x) => x.amount_cents > 0).map((x) => <Row key={x.code} label={lineLabel(x.code, x.label, locale)} value={money(x.amount_cents, locale)} />)}
       {e.tip_cents > 0 ? <Row label={s.tip} value={money(e.tip_cents, locale)} /> : null}
       <Divider />
       <Row strong label={metered ? `${s.total} (${s.estimate.toLowerCase()})` : s.total} value={money(e.total_cents, locale)} />

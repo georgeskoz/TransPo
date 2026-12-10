@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Switch, Text, View } from 'react-native';
 import { Banner, Button, Card, Label, Screen, colors } from '@transpo/ui';
-import { money, type Place, type QuoteResponse } from '@transpo/client';
+import { errorText, money, type Place, type QuoteResponse } from '@transpo/client';
 import { useApp } from '@/src/app-context';
 import { bookTrip } from '@/src/book';
 import { TripTracker } from '@/src/trip-tracker';
@@ -33,7 +33,7 @@ export default function RideScreen() {
   async function getQuote() {
     if (!req) return;
     setBusy(true); setError(undefined);
-    try { setQuote(await api.quote(req)); } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    try { setQuote(await api.quote(req)); } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
   }
 
   async function confirm() {
@@ -44,7 +44,7 @@ export default function RideScreen() {
       setTripId(trip.id);
       addTrip({ ...trip, summary: `${from!.label} → ${to!.label}` });
       setDone(`${s.requested} · ${s.estimate} ${money(quote.estimate.total_cents, locale)}`);
-    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
   }
 
   return (

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Text } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
 import { Banner, Button, Card, Field, Label, Row, colors } from '@transpo/ui';
-import { ApiError, money, type PayoutStatus } from '@transpo/client';
+import { ApiError, errorText, money, type PayoutStatus } from '@transpo/client';
 import { useDriver } from './driver-context';
 
 const RETURN_URL = 'transpodriver://payouts';
@@ -23,7 +23,7 @@ export function Payouts() {
       const cfg = await api.payments.config();
       setEnabled(cfg.enabled);
       if (cfg.enabled) setSt(await api.payments.payouts());
-    } catch (e) { if (!(e instanceof ApiError && e.status === 404)) setError((e as Error).message); }
+    } catch (e) { if (!(e instanceof ApiError && e.status === 404)) setError(errorText(e, locale)); }
   }, [api]);
   useEffect(() => { load(); }, [load]);
 
@@ -33,7 +33,7 @@ export function Payouts() {
       const { url } = kind === 'onboarding' ? await api.payments.payoutOnboarding() : await api.payments.payoutDashboard();
       await WebBrowser.openAuthSessionAsync(url, RETURN_URL);
       setSt(await api.payments.refreshPayouts());
-    } catch (e) { setError((e as Error).message); } finally { setBusy(false); }
+    } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
   }
 
   async function saveTax() {
@@ -41,7 +41,7 @@ export function Payouts() {
     try {
       const r = await api.payments.setTaxNumbers({ gst_hst_number: gst.trim() || null, qst_number: qst.trim() || null });
       setGst(r.gst_hst_number ?? ''); setQst(r.qst_number ?? ''); setSaved(true);
-    } catch (e) { setError(e instanceof ApiError && e.status === 400 ? s.errors.pattern : (e as Error).message); } finally { setBusy(false); }
+    } catch (e) { setError(e instanceof ApiError && e.status === 400 ? s.errors.pattern : errorText(e, locale)); } finally { setBusy(false); }
   }
 
   if (!enabled || api.demo) return null;

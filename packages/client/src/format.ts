@@ -11,3 +11,21 @@ export function km(meters: number, locale: Locale = 'fr'): string {
 export function minutes(seconds: number): string {
   return `${Math.max(1, Math.round(seconds / 60))} min`;
 }
+
+/**
+ * The phone's or browser's language, for people who have not chosen one yet: English when the device
+ * is set to English, French for every other language (Quebec launch: French first). Works on Hermes
+ * (Expo) and in browsers without extra packages.
+ */
+export function deviceLocale(): Locale {
+  let tag = '';
+  try { tag = Intl.DateTimeFormat().resolvedOptions().locale ?? ''; } catch { /* very old engine */ }
+  const nav = (globalThis as { navigator?: { language?: string } }).navigator;
+  if (nav?.language) tag = nav.language;
+  return localeFromTag(tag);
+}
+
+/** 'en-CA', 'en_US', 'en' -> 'en'; anything else (fr-CA, es, '') -> 'fr'. */
+export function localeFromTag(tag: string | null | undefined): Locale {
+  return /^en\b|^en[-_]/i.test(tag ?? '') ? 'en' : 'fr';
+}

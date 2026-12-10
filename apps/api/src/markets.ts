@@ -249,7 +249,7 @@ export function registerMarkets(app: FastifyInstance, deps: {
         `SELECT t.*, j.code FROM tariff_profiles t JOIN jurisdictions j ON j.id = t.jurisdiction_id WHERE t.id = $1 FOR UPDATE OF t`, [id])).rows[0];
       if (!cur) { await client.query('ROLLBACK'); return reply.status(404).send({ error: 'tariff_not_found' }); }
       const errors = tariffEditErrors(cur.service_type, edit);
-      if (errors.length) { await client.query('ROLLBACK'); return reply.status(400).send({ error: 'invalid_tariff', errors }); }
+      if (errors.length) { await client.query('ROLLBACK'); return reply.status(400).send({ error: 'invalid_tariff', errors, errors_en: tariffEditErrors(cur.service_type, edit, 'en') }); }
       const latest = (await client.query(
         `SELECT max(version)::int AS v FROM tariff_profiles WHERE jurisdiction_id = $1 AND service_type = $2 AND period = $3`,
         [cur.jurisdiction_id, cur.service_type, cur.period])).rows[0].v;

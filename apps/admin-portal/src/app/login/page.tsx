@@ -1,7 +1,8 @@
 "use client";
 import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { ApiError, type OtpChallenge } from "@transpo/client";
+import { ApiError, errorText, type OtpChallenge } from "@transpo/client";
+import { useLang } from "../i18n";
 import { adminClient } from "../api";
 
 type Lang = "fr" | "en";
@@ -54,7 +55,7 @@ function useCountdown(until?: number) {
 function LoginForm() {
   const router = useRouter();
   const next = useSearchParams().get("next");
-  const [lang, setLang] = useState<Lang>("fr");
+  const { lang, setLang } = useLang();
   const t = T[lang];
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
@@ -65,8 +66,6 @@ function LoginForm() {
   const [until, setUntil] = useState<number>();
   const cooldown = useCountdown(until);
 
-  useEffect(() => { if (navigator.language?.startsWith("en")) setLang("en"); }, []);
-
   function explain(e: unknown): { text: string; dead?: boolean } {
     if (!(e instanceof ApiError)) return { text: t.errors.network };
     const body = e.body ?? {};
@@ -75,7 +74,7 @@ function LoginForm() {
     if (e.code === "wrong_code" && typeof body.attempts_left === "number") return body.attempts_left === 0 ? { text: t.noMore, dead: true } : { text: t.left(body.attempts_left) };
     if (e.code === "resend_too_soon") return { text: t.wait(retry ?? 30) };
     if (e.code === "too_many_codes") return { text: t.tooMany(Math.ceil((retry ?? 900) / 60)) };
-    return { text: t.errors[e.code] ?? (e.status >= 500 ? t.errors.network : e.message), dead: e.code === "code_expired" };
+    return { text: t.errors[e.code] ?? (e.status >= 500 ? t.errors.network : errorText(e, lang)), dead: e.code === "code_expired" };
   }
 
   async function send(e?: React.FormEvent, again = false) {

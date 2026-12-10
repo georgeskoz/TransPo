@@ -1,25 +1,11 @@
-import { isQuebec, poweredByLine, QC_PRICING_TYPES, qcPricingType, TRANSPO_BRAND, type MarketSettings, type Quote, type TaxRemitter } from '@transpo/pricing';
+import { isQuebec, lineLabel, poweredByLine, QC_PRICING_TYPES, qcPricingType, TRANSPO_BRAND, type MarketSettings, type Quote, type TaxRemitter } from '@transpo/pricing';
 
 export interface ReceiptLine { code: string; label: string; label_fr: string; label_en: string; amount_cents: number }
 
-/** French and English names of the receipt lines we know. Unknown codes keep the tariff's own label. */
-const LABELS: Record<string, { fr: string; en: string }> = {
-  FARE_TAXI: { fr: 'Course', en: 'Fare' },
-  FARE_PARCEL: { fr: 'Livraison', en: 'Delivery' },
-  TIP: { fr: 'Pourboire', en: 'Tip' },
-  GST: { fr: 'TPS', en: 'GST' },
-  QST: { fr: 'TVQ', en: 'QST' },
-  HST: { fr: 'TVH', en: 'HST' },
-  QC_REDEVANCE: { fr: 'Redevance – transport rémunéré de personnes', en: 'Remunerated passenger transportation dues' },
-  OTT_PTC_ACCESSIBILITY: { fr: "Frais d'accessibilité (Ottawa)", en: 'Accessibility fee (Ottawa)' },
-};
-
+/** Every line carries French and English names (see LINE_LABELS); unknown codes keep the tariff's own label. */
 function line(code: string, fallback: string, amount: number, labelCode = code): ReceiptLine {
-  const l = LABELS[labelCode];
-  // Tax lines keep their rate, e.g. "TPS 5%" / "GST 5%".
-  const rate = /\s([\d.]+%)$/.exec(fallback)?.[1];
-  const fr = l ? (rate ? `${l.fr} ${rate.replace('.', ',')}` : l.fr) : fallback;
-  const en = l ? (rate ? `${l.en} ${rate}` : l.en) : fallback;
+  const fr = lineLabel(labelCode, fallback, 'fr');
+  const en = lineLabel(labelCode, fallback, 'en');
   return { code, label: en, label_fr: fr, label_en: en, amount_cents: amount };
 }
 

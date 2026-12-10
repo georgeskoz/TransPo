@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { applyTripMessage, createClient, demoBrand, mergeTrail, t, type Account, type Brand, type LiveTrip, type Locale, type Strings, type Trip, type TransPoClient } from '@transpo/client';
+import { applyTripMessage, createClient, demoBrand, deviceLocale, mergeTrail, t, type Account, type Brand, type LiveTrip, type Locale, type Strings, type Trip, type TransPoClient } from '@transpo/client';
 import { router } from 'expo-router';
 import { deviceStore } from './session-store';
 import { usePush, type PushState } from './push';
@@ -51,7 +51,7 @@ const AppContext = createContext<Ctx | null>(null);
 export const MARKET = process.env.EXPO_PUBLIC_MARKET || 'CA-QC';
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [locale, setLocale] = useState<Locale>('fr');
+  const [locale, setLocale] = useState<Locale>(deviceLocale); // the phone's language until the account has one
   const [trips, setTrips] = useState<SavedTrip[]>([]);
   const [account, setAccount] = useState<Account | null>();
   const [live, setLive] = useState<Ctx['live']>({});

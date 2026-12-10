@@ -25,32 +25,59 @@ export const TARIFF_LIMITS = {
   max_surge_multiplier: { min: 1, max: 3 },
 } as const;
 
-/** Problems with a tariff edit, in French for the portal. Empty = fine. */
-export function tariffEditErrors(serviceType: ServiceType, t: TariffEdit): string[] {
+const MSG = {
+  fr: {
+    invalid: (l: string) => `${l} : nombre invalide.`,
+    range: (l: string, a: number, b: number) => `${l} : entre ${a} et ${b}.`,
+    fields: {
+      base_fare_cents: 'Prise en charge (cents)', per_km_cents: 'Prix par km (cents)', per_min_wait_cents: 'Attente par minute (cents)',
+      min_fare_cents: 'Prix minimum (cents)', multiplier: 'Multiplicateur de la période', max_surge_multiplier: 'Multiplicateur de demande maximum',
+    },
+    taxiSurge: 'Taxi : pas de tarification dynamique, le multiplicateur de demande reste 1,0.',
+    taxiMultiplier: 'Taxi : le multiplicateur de la période reste 1,0 (tarif du compteur).',
+    name: 'Nom : 1 à 40 caractères.', tagline: 'Slogan : 80 caractères au plus.', logo: 'Logo : une adresse https://', color: 'Couleur : format #RRGGBB.',
+  },
+  en: {
+    invalid: (l: string) => `${l}: invalid number.`,
+    range: (l: string, a: number, b: number) => `${l}: between ${a} and ${b}.`,
+    fields: {
+      base_fare_cents: 'Base fare (cents)', per_km_cents: 'Price per km (cents)', per_min_wait_cents: 'Waiting per minute (cents)',
+      min_fare_cents: 'Minimum price (cents)', multiplier: 'Period multiplier', max_surge_multiplier: 'Maximum demand multiplier',
+    },
+    taxiSurge: 'Taxi: no dynamic pricing, the demand multiplier stays 1.0.',
+    taxiMultiplier: 'Taxi: the period multiplier stays 1.0 (meter tariff).',
+    name: 'Name: 1 to 40 characters.', tagline: 'Slogan: 80 characters at most.', logo: 'Logo: an https:// address', color: 'Colour: #RRGGBB format.',
+  },
+};
+/** Settings messages in both languages, for the coverage test. */
+export const SETTINGS_MESSAGES = MSG;
+
+/** Problems with a tariff edit, in the portal's language (French by default). Empty = fine. */
+export function tariffEditErrors(serviceType: ServiceType, t: TariffEdit, locale: 'fr' | 'en' = 'fr'): string[] {
+  const m = MSG[locale];
   const out: string[] = [];
-  const check = (k: keyof TariffEdit, label: string, integer: boolean) => {
+  for (const k of Object.keys(TARIFF_LIMITS) as (keyof TariffEdit)[]) {
     const v = t[k];
     const lim = TARIFF_LIMITS[k];
-    if (!Number.isFinite(v) || (integer && !Number.isInteger(v))) out.push(`${label} : nombre invalide.`);
-    else if (v < lim.min || v > lim.max) out.push(`${label} : entre ${lim.min} et ${lim.max}.`);
-  };
-  check('base_fare_cents', 'Prise en charge (cents)', true);
-  check('per_km_cents', 'Prix par km (cents)', false);
-  check('per_min_wait_cents', 'Attente par minute (cents)', false);
-  check('min_fare_cents', 'Prix minimum (cents)', true);
-  check('multiplier', 'Multiplicateur de la période', false);
-  check('max_surge_multiplier', 'Multiplicateur de demande maximum', false);
-  if (serviceType === 'taxi' && t.max_surge_multiplier !== 1) out.push('Taxi : pas de tarification dynamique, le multiplicateur de demande reste 1,0.');
-  if (serviceType === 'taxi' && t.multiplier !== 1) out.push('Taxi : le multiplicateur de la période reste 1,0 (tarif du compteur).');
+    const integer = k === 'base_fare_cents' || k === 'min_fare_cents';
+    if (!Number.isFinite(v) || (integer && !Number.isInteger(v))) out.push(m.invalid(m.fields[k]));
+    else if (v < lim.min || v > lim.max) out.push(m.range(m.fields[k], lim.min, lim.max));
+  }
+  if (serviceType === 'taxi' && t.max_surge_multiplier !== 1) out.push(m.taxiSurge);
+  if (serviceType === 'taxi' && t.multiplier !== 1) out.push(m.taxiMultiplier);
   return out;
 }
 
 /** Brand fields shown to riders. */
-export function brandErrors(b: { name: string; tagline_fr: string | null; tagline_en: string | null; logo_url: string | null; color: string | null }): string[] {
+export function brandErrors(
+  b: { name: string; tagline_fr: string | null; tagline_en: string | null; logo_url: string | null; color: string | null },
+  locale: 'fr' | 'en' = 'fr',
+): string[] {
+  const m = MSG[locale];
   const out: string[] = [];
-  if (!b.name?.trim() || b.name.trim().length > 40) out.push('Nom : 1 à 40 caractères.');
-  if ((b.tagline_fr?.length ?? 0) > 80 || (b.tagline_en?.length ?? 0) > 80) out.push('Slogan : 80 caractères au plus.');
-  if (b.logo_url && !/^https:\/\/\S+$/.test(b.logo_url)) out.push('Logo : une adresse https://');
-  if (b.color && !/^#[0-9A-Fa-f]{6}$/.test(b.color)) out.push('Couleur : format #RRGGBB.');
+  if (!b.name?.trim() || b.name.trim().length > 40) out.push(m.name);
+  if ((b.tagline_fr?.length ?? 0) > 80 || (b.tagline_en?.length ?? 0) > 80) out.push(m.tagline);
+  if (b.logo_url && !/^https:\/\/\S+$/.test(b.logo_url)) out.push(m.logo);
+  if (b.color && !/^#[0-9A-Fa-f]{6}$/.test(b.color)) out.push(m.color);
   return out;
 }

@@ -1,8 +1,9 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { money, type TariffRow } from "@transpo/client";
+import { errorText, money, type TariffRow } from "@transpo/client";
 import { mergeTaxRules, presets, quote, type TariffProfile } from "@transpo/pricing";
 import { adminClient } from "../api";
+import { useLang } from "../i18n";
 
 const TAX: Record<string, Parameters<typeof mergeTaxRules>[0]> = {
   "CA-QC": [presets.QC_TAX],
@@ -19,12 +20,14 @@ function toProfile(r: TariffRow): TariffProfile {
 }
 
 export default function TariffsPage() {
+  const { lang, t } = useLang();
+  const x = t.tariffs;
   const [rows, setRows] = useState<TariffRow[]>();
   const [error, setError] = useState<string>();
   const [kmv, setKm] = useState(10);
   const [wait, setWait] = useState(4);
 
-  useEffect(() => { adminClient().admin.tariffs().then(setRows).catch((e) => setError(String(e.message ?? e))); }, []);
+  useEffect(() => { adminClient().admin.tariffs().then(setRows).catch((e) => setError(errorText(e, lang))); }, [lang]);
 
   const sims = useMemo(() => (rows ?? []).map((r) => {
     const q = quote(toProfile(r), mergeTaxRules(TAX[r.jurisdiction_code] ?? [presets.ON_TAX]), {
@@ -35,35 +38,35 @@ export default function TariffsPage() {
 
   return (
     <>
-      <h1>Tarifs</h1>
-      <p className="sub">Taxis : aucune tarification dynamique (multiplicateur maximum 1,0). Livraison : multiplicateur configurable.</p>
-      {error ? <div className="banner danger">API : {error}. Vérifiez le jeton admin et NEXT_PUBLIC_API_URL.</div> : null}
+      <h1>{t.nav.tariffs}</h1>
+      <p className="sub">{x.intro}</p>
+      {error ? <div className="banner danger">{t.common.api} : {error} {x.apiHint}</div> : null}
       <div className="card">
         <div className="row">
-          <div><label>Distance (km)</label><input type="number" value={kmv} min={0} onChange={(e) => setKm(Number(e.target.value))} /></div>
-          <div><label>Attente (min)</label><input type="number" value={wait} min={0} onChange={(e) => setWait(Number(e.target.value))} /></div>
-          <p className="sub" style={{ margin: 0 }}>Simulateur : total client sans pourboire, calculé par le même moteur que l’application (livraison simulée avec les taxes du Québec).</p>
+          <div><label>{x.distance}</label><input type="number" value={kmv} min={0} onChange={(e) => setKm(Number(e.target.value))} /></div>
+          <div><label>{x.wait}</label><input type="number" value={wait} min={0} onChange={(e) => setWait(Number(e.target.value))} /></div>
+          <p className="sub" style={{ margin: 0 }}>{x.simHint}</p>
         </div>
       </div>
       <div className="card">
         <table>
-          <thead><tr><th>Territoire</th><th>Service</th><th>Période</th><th>Prise en charge</th><th>/km</th><th>/min</th><th>Taxes</th><th>Surge max</th><th>v</th><th>Simulation</th></tr></thead>
+          <thead><tr><th>{x.cols.area}</th><th>{x.cols.service}</th><th>{x.cols.period}</th><th>{x.cols.base}</th><th>{x.cols.km}</th><th>{x.cols.min}</th><th>{x.cols.taxes}</th><th>{x.cols.surge}</th><th>{x.cols.v}</th><th>{x.cols.sim}</th></tr></thead>
           <tbody>
             {sims.map(({ r, q }) => (
               <tr key={r.id}>
                 <td>{r.jurisdiction_code}</td>
-                <td><span className={`pill ${r.service_type}`}>{r.service_type}</span></td>
-                <td>{r.period} ({r.window_start}–{r.window_end}){r.multiplier !== 1 ? ` ×${r.multiplier}` : ""}</td>
-                <td>{money(r.base_fare_cents)}</td>
-                <td>{money(r.per_km_cents)}</td>
-                <td>{money(r.per_min_wait_cents)}</td>
-                <td>{r.taxes_included ? "incluses" : "en sus"}</td>
+                <td><span className={`pill ${r.service_type}`}>{r.service_type === "taxi" ? t.common.taxi : t.common.parcel}</span></td>
+                <td>{t.settings.period[r.period] ?? r.period} ({r.window_start}–{r.window_end}){r.multiplier !== 1 ? ` ×${r.multiplier}` : ""}</td>
+                <td>{money(r.base_fare_cents, lang)}</td>
+                <td>{money(r.per_km_cents, lang)}</td>
+                <td>{money(r.per_min_wait_cents, lang)}</td>
+                <td>{r.taxes_included ? x.included : x.extra}</td>
                 <td>{r.max_surge_multiplier.toFixed(1)}×</td>
                 <td>{r.version}</td>
-                <td><strong>{money(q.total_cents)}</strong></td>
+                <td><strong>{money(q.total_cents, lang)}</strong></td>
               </tr>
             ))}
-            {!rows && !error ? <tr><td colSpan={10}>Chargement…</td></tr> : null}
+            {!rows && !error ? <tr><td colSpan={10}>{t.common.loading}</td></tr> : null}
           </tbody>
         </table>
       </div>

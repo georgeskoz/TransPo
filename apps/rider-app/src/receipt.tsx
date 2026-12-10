@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Image, Linking, Text, View } from 'react-native';
 import { Banner, Button, Divider, Row, colors } from '@transpo/ui';
-import { km, money, type Receipt } from '@transpo/client';
+import { errorText, km, money, type Receipt } from '@transpo/client';
 import { useApp } from './app-context';
 import { BrandLogo } from './brand';
 
@@ -16,7 +16,7 @@ export function TripReceipt({ tripId }: { tripId: string }) {
 
   async function load() {
     setBusy(true);
-    try { setR(await api.payments.receipt(tripId)); } catch (e) { setNote({ text: (e as Error).message, tone: 'danger' }); } finally { setBusy(false); }
+    try { setR(await api.payments.receipt(tripId)); } catch (e) { setNote({ text: errorText(e, locale), tone: 'danger' }); } finally { setBusy(false); }
   }
   async function tip(cents: number) {
     setBusy(true);
@@ -24,7 +24,7 @@ export function TripReceipt({ tripId }: { tripId: string }) {
       await api.payments.tip(tripId, cents);
       setNote({ text: s.tipSent, tone: 'info' });
       setR(await api.payments.receipt(tripId));
-    } catch (e) { setNote({ text: (e as Error).message, tone: 'danger' }); } finally { setBusy(false); }
+    } catch (e) { setNote({ text: errorText(e, locale), tone: 'danger' }); } finally { setBusy(false); }
   }
 
   if (!r) return <>{note ? <Banner text={note.text} tone={note.tone} /> : null}<Button title={s.viewReceipt} variant="secondary" onPress={load} loading={busy} /></>;
@@ -71,9 +71,9 @@ export function TripReceipt({ tripId }: { tripId: string }) {
           <Text style={{ color: colors.muted, fontSize: 13 }}>No transaction SEV {qt.sev_number} · {qt.device_id}</Text>
           {qt.notice ? <Text style={{ fontWeight: '700' }}>{qt.notice}</Text> : (
             <>
-              {qt.qr_png ? <Image source={{ uri: qt.qr_png }} style={{ width: 120, height: 120 }} accessibilityLabel="Code QR Revenu Québec" /> : null}
+              {qt.qr_png ? <Image source={{ uri: qt.qr_png }} style={{ width: 120, height: 120 }} accessibilityLabel={s.rqQrCode} /> : null}
               {qt.qr_url ? <Text style={{ color: colors.brand }} onPress={() => Linking.openURL(qt.qr_url!)}>{qt.online_link_label}</Text> : null}
-              <Text style={{ color: colors.muted, fontSize: 13 }}>MEV-WEB {qt.rq_transaction_id} · {qt.rq_processed_at ? new Date(qt.rq_processed_at).toLocaleString('fr-CA') : ''}</Text>
+              <Text style={{ color: colors.muted, fontSize: 13 }}>MEV-WEB {qt.rq_transaction_id} · {qt.rq_processed_at ? new Date(qt.rq_processed_at).toLocaleString(locale === 'en' ? 'en-CA' : 'fr-CA') : ''}</Text>
             </>
           )}
         </>

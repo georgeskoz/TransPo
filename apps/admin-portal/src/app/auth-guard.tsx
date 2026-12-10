@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { usePathname, useRouter } from "next/navigation";
 import type { Account } from "@transpo/client";
 import { adminClient } from "./api";
+import { useLang } from "./i18n";
 
 /** Sends anyone without a staff session to /login, and shows who is signed in. */
 export function AuthGuard({ children }: { children: React.ReactNode }) {
@@ -29,6 +30,7 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
 }
 
 export function AccountBox() {
+  const { t } = useLang();
   const [account, setAccount] = useState<Account | null>(null);
   useEffect(() => {
     const read = () => Promise.resolve(adminClient().auth.restore()).then((s) => setAccount(s?.user ?? null)).catch(() => setAccount(null));
@@ -38,10 +40,10 @@ export function AccountBox() {
   }, []);
   if (!account) return null;
   return (
-    <div className="account">
+    <span className="account">
       <span title={account.staff_role ?? ""}>{account.email ?? account.phone}</span>
-      <button className="secondary" onClick={() => adminClient().auth.signOut()}>Déconnexion</button>
-    </div>
+      <button className="secondary" onClick={() => adminClient().auth.signOut()}>{t.nav.signOut}</button>
+    </span>
   );
 }
 
