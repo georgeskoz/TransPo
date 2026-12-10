@@ -229,7 +229,10 @@ key, turn on the cloud firewall with ports 22, 80 and 443 only, and install Dock
 curl -fsSL https://get.docker.com | sh
 ```
 
-**4. DNS.** Point `api.<domain>` and `admin.<domain>` (A records) at the server's IP.
+**4. DNS.** Point `api.<domain>` (A record) at the server's IP. The admin portal and the public
+website run on Vercel: [VERCEL.md](VERCEL.md) (`admin.<domain>` and `www.<domain>` point at Vercel).
+To run the portal on this server instead, also point `admin.<domain>` here, set `ADMIN_DOMAIN` and add
+`--profile admin` to every `$C` command below.
 
 **5. Settings.** On the server:
 
@@ -244,9 +247,9 @@ chmod 600 deploy/.env.production
 
 ```bash
 C="docker compose -f deploy/docker-compose.prod.yml --env-file deploy/.env.production"
-$C build                 # API and admin portal images
+$C build                 # API image
 $C run --rm migrate      # tables + cities, taxes, tariffs (safe to re-run)
-$C up -d                 # API, portal, HTTPS
+$C up -d                 # API, Redis, HTTPS
 curl https://api.<domain>/health/ready    # {"ok":true,"routing":"google"}
 ```
 

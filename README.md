@@ -11,6 +11,7 @@ apps/
   rider-app/      Expo React Native: Book a ride / Send a package, fr/en
   driver-app/     Expo React Native: availability modes with taxi lock, onboarding forms, meter
   admin-portal/   Next.js: tariffs with fare simulator, permit review queue
+  website/        Next.js static site for www.transpo.site (FR at /, EN at /en). Hosting: docs/VERCEL.md
 packages/
   pricing/        Quote + tax engine (CTQ tax-included meter, redevance, GST/QST/HST, tips, payouts)
   dispatch/       H3 ring search, road-ETA ranking, timed offers, parcel batching
