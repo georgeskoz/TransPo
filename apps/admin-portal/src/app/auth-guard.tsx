@@ -18,8 +18,8 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
     return () => window.removeEventListener("transpo-session", check);
   }, []);
 
-  // Public pages: staff sign-in, and account deletion for riders and drivers without the app.
-  const onLogin = path === "/login" || path === "/delete-account";
+  // Public pages: staff sign-in, account deletion for riders and drivers without the app, legal documents.
+  const onLogin = path === "/login" || path === "/delete-account" || path === "/legal" || path.startsWith("/legal/");
   useEffect(() => {
     if (account === null && !onLogin) router.replace(`/login?next=${encodeURIComponent(path)}`);
   }, [account, onLogin, path, router]);

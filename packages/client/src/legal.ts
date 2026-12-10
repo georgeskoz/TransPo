@@ -79,3 +79,16 @@ export function pendingLegalDocs(
 export function legalDoc(id: string): LegalDoc | undefined {
   return LEGAL_DOCS.find((d) => d.id === id);
 }
+
+export { LEGAL_TEXTS, type LegalText } from './legal-texts';
+import { LEGAL_TEXTS } from './legal-texts';
+
+/** The document's text in this language (Markdown). French is the reference version in Quebec. */
+export function legalText(id: LegalDocId, locale: 'fr' | 'en'): string {
+  return LEGAL_TEXTS[id][locale].body;
+}
+
+/** Path of the document's page, in the apps (expo-router) and on the public web site. */
+export function legalPath(id: LegalDocId): string {
+  return `/legal/${id}`;
+}
