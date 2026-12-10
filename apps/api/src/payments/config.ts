@@ -26,7 +26,11 @@ export function paymentsConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Omi
       throw new Error('STRIPE_SECRET_KEY is a live key. Set STRIPE_ALLOW_LIVE=1 only when you are ready to take real payments.');
     }
     if (prod && !env.STRIPE_WEBHOOK_SECRET) throw new Error('Production needs STRIPE_WEBHOOK_SECRET.');
-    gateway = new StripeGateway({ secretKey: key, publishableKey: env.STRIPE_PUBLISHABLE_KEY ?? null, webhookSecret: env.STRIPE_WEBHOOK_SECRET ?? null });
+    // Two Stripe webhook destinations, two signing secrets: payments ("Your account") and driver payout
+    // accounts ("Connected accounts"). Both arrive at the same URL.
+    const secrets = [env.STRIPE_WEBHOOK_SECRET, env.STRIPE_CONNECT_WEBHOOK_SECRET].filter((x) => x && x.trim()).join(',');
+    if (prod && !env.STRIPE_CONNECT_WEBHOOK_SECRET) throw new Error('Production needs STRIPE_CONNECT_WEBHOOK_SECRET (the "Connected accounts" webhook destination, for driver payout accounts).');
+    gateway = new StripeGateway({ secretKey: key, publishableKey: env.STRIPE_PUBLISHABLE_KEY ?? null, webhookSecret: secrets || null });
   } else {
     throw new Error(`Unknown PAYMENTS_PROVIDER "${provider}" (use stripe, fake or off).`);
   }

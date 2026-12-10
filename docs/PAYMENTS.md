@@ -86,11 +86,14 @@ us the account can receive transfers (the `account.updated` webhook), or when th
    Stripe fees and owning losses (refunds and chargebacks are debited from TransPo's balance). Stripe
    asks you to acknowledge that responsibility in the platform profile.
    In Connect → Settings → Branding, add the TransPo name, icon and colour that drivers see during onboarding.
-4. **Webhook** (Developers → Webhooks → Add endpoint): `https://<api-host>/v1/payments/webhook`, with these events:
-   `payment_intent.amount_capturable_updated`, `payment_intent.succeeded`, `payment_intent.payment_failed`,
-   `payment_intent.canceled`, `account.updated` (tick "events on connected accounts" too),
-   `refund.updated`, `refund.failed`, `charge.dispute.created`.
-   Put the signing secret (`whsec_…`) in `STRIPE_WEBHOOK_SECRET`.
+4. **Webhooks** (Workbench → Webhooks → Add destination). Stripe sends each scope to its own destination
+   with its own signing secret, so create **two**, both to `https://<api-host>/v1/payments/webhook`:
+   - *Events from: Your account*: `payment_intent.amount_capturable_updated`, `payment_intent.succeeded`,
+     `payment_intent.payment_failed`, `payment_intent.canceled`, `refund.updated`, `refund.failed`,
+     `charge.dispute.created`. Its secret (`whsec_…`) goes in `STRIPE_WEBHOOK_SECRET`.
+   - *Events from: Connected accounts*: `account.updated` (drivers' payout accounts). Its secret goes in
+     `STRIPE_CONNECT_WEBHOOK_SECRET` (required in production).
+   The API accepts an event signed with either secret.
    For local testing: `stripe listen --forward-to localhost:3000/v1/payments/webhook` prints a secret to use.
 5. **Your own tax numbers** for receipts: `PLATFORM_LEGAL_NAME`, `PLATFORM_GST_HST_NUMBER`, `PLATFORM_QST_NUMBER`.
 6. **Platform fee**: set per market in the admin portal (**Frais plateforme**): a percentage of the pre-tax
@@ -116,7 +119,7 @@ stand-in. The rider app then shows "Ajouter une carte de test" instead of Stripe
 | Variable | Meaning |
 | --- | --- |
 | `PAYMENTS_PROVIDER` | `stripe`, `fake` (local only) or `off`. Default: `stripe` when `STRIPE_SECRET_KEY` is set, else `off`. With `off`, bookings need no card (as before). Production must use `stripe`. |
-| `STRIPE_SECRET_KEY` / `STRIPE_PUBLISHABLE_KEY` / `STRIPE_WEBHOOK_SECRET` | From the Stripe Dashboard. |
+| `STRIPE_SECRET_KEY` / `STRIPE_PUBLISHABLE_KEY` / `STRIPE_WEBHOOK_SECRET` / `STRIPE_CONNECT_WEBHOOK_SECRET` | From the Stripe Dashboard (two webhook destinations, step 4). |
 | `STRIPE_ALLOW_LIVE` | `1` to accept `sk_live_` keys. |
 | `PAYMENTS_TAX_REMITTER` | `driver` (default), `platform` or `agent`, see above. Ontario and the rest of Canada. Fallback only: the portal's **Paramètres** page sets the mode per market and per driver (docs/QUEBEC.md §8). |
 | `QC_TAX_REMITTER` | Same, for rides that start in Quebec. Default `driver` (see [QUEBEC.md](QUEBEC.md)). |
