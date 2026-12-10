@@ -156,6 +156,11 @@ export function registerOps(app: FastifyInstance, db: pg.Pool, opts: OpsOptions 
     const e = errors.count(at.getTime());
     checks.push({ name: 'server_errors_15min', status: level(e, OPS_LIMITS.errorsWarn, OPS_LIMITS.errorsFail), value: e, detail: '5xx responses, this instance' });
 
+    // Test phones sign in with a fixed code (auth.ts AUTH_TEST_PHONES): fine for a closed pilot, never for real users.
+    const testPhones = (process.env.AUTH_TEST_PHONES ?? '').split(',').filter((x) => x.trim()).length;
+    checks.push({ name: 'test_sign_in_phones', status: testPhones ? 'warn' : 'ok', value: testPhones,
+      detail: 'phones that sign in with code 123456 and no SMS (AUTH_TEST_PHONES); remove before real users' });
+
     checks.push(...beats.checks(at.getTime()));
     const status = checks.reduce<CheckStatus>((s, c) => worst(s, c.status), 'ok');
     return { ok: status !== 'fail', status, at: at.toISOString(), checks };
