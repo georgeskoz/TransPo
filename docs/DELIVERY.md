@@ -37,4 +37,21 @@ later, add surcharges to the parcel tariff (see `EXAMPLE_PARCEL_SURCHARGES`) fro
 5. Public tracking page `/track/<token>`: status, drop-off, and the courier's position only once
    the parcel is collected. Links stop working 48 hours after the delivery ends.
 
-Set `PUBLIC_TRACKING_BASE_URL` to the web build's `/track` address.
+### The tracking page
+
+The API serves the page itself (`apps/api/src/tracking-page.ts`), so the texted link works with
+nothing else deployed: `https://<API_DOMAIN>/track/<token>`.
+
+- French first, with an English button (the choice is remembered on that phone). No sign-in.
+- The market's brand at the top (Pro Taxi with "Propulsé par TransPo" in Quebec).
+- Status, ETA and a map with the courier's position once the parcel is on its way, the delivered
+  confirmation (PIN or doorstep photo, and the time), and a PIN reminder while one is needed.
+  Refreshes every 10 seconds until the delivery ends.
+- The page carries no data: its script reads `GET /v1/track/<token>`, which hides the pickup
+  address, the courier before pickup, and everything 48 hours after the end. The map image comes
+  from `/v1/geo/map`, so no maps key reaches the browser.
+- Strict Content-Security-Policy (this origin only), `no-store`, `no-referrer`, `noindex`.
+
+The link's base is `PUBLIC_TRACKING_BASE_URL` if set, else `https://<API_DOMAIN>/track`, else
+`http://localhost:3000/track` in development. In production the API refuses to start if the base is
+not a public https address. The rider app's `/track/<token>` screen still works as a deep link.

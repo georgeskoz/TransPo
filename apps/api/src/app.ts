@@ -5,7 +5,8 @@ import { z } from 'zod';
 import { blendTariff, feeRuleFor, mergeTaxRules, poweredByLine, type MarketSettings, meterByPeriod, meterEstimateRange, meterHoldCents, partsByTime, periodKeyAt, quote, selectTariff, tariffAt, type TariffProfile } from '@transpo/pricing';
 import { availableCouriers, type LatLng } from '@transpo/dispatch';
 import { demandSurge, parcelTier, MAX_PARCEL_KG, type DemandSnapshot } from '@transpo/pricing';
-import { registerParcels, textSenderFromEnv, type TextSender } from './parcels';
+import { checkTrackingBaseUrl, registerParcels, textSenderFromEnv, type TextSender } from './parcels';
+import { registerTrackingPage } from './tracking-page';
 import { Repo } from './repo';
 import { bundledSchema } from './schemas';
 import { registerV2 } from './routes';
@@ -111,6 +112,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   // CORS for the web builds of the apps and the admin portal. CORS_ORIGIN: comma-separated
   // origins (e.g. https://admin.transpo.ca). Required in production; '*' only in development.
   const origins = corsOrigins(process.env);
+  checkTrackingBaseUrl(process.env);
   app.addHook('onRequest', async (req, reply) => {
     const origin = req.headers.origin;
     if (origins === '*') reply.header('access-control-allow-origin', '*');
@@ -161,6 +163,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
 
   const auth = registerAuth(app, opts.db, opts.auth ?? authOptionsFromEnv(process.env, (m) => app.log.info(m)));
   registerGeo(app, opts.geo ?? geoOptionsFromEnv(process.env));
+  registerTrackingPage(app);
   const ops = registerOps(app, opts.db, opts.ops ?? opsOptionsFromEnv(process.env));
 
   // ---------------------------------------------------------------- quotes
