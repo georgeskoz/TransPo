@@ -10,7 +10,7 @@ import type { DemandSnapshot } from '@transpo/pricing';
 import { buildApp, createPool, type RouteProvider } from '../src/app';
 import { bundledSchema } from '../src/schemas';
 import { LocalObjectStore } from '../src/storage';
-import type { TextMessage } from '../src/parcels';
+import { trackingBaseUrl, type TextMessage } from '../src/parcels';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 5_000, duration_s: 600 }; } };
@@ -204,7 +204,7 @@ describe.skipIf(!url)('package delivery (PostGIS + websockets)', () => {
 
     // Booking: PIN and tracking link, and a text to the recipient carrying both.
     expect(trip.delivery_pin).toMatch(/^\d{4}$/);
-    expect(trip.tracking_url).toBe(`http://localhost:8081/track/${trip.tracking_token}`);
+    expect(trip.tracking_url).toBe(`${trackingBaseUrl()}/${trip.tracking_token}`);
     expect(texts).toEqual([{ to: '+18195550100', body: expect.stringContaining(trip.tracking_url) }]);
     expect(texts[0]!.body).toContain(trip.delivery_pin);
     expect(texts[0]!.body).toContain('Sam vous envoie un colis');
@@ -223,6 +223,14 @@ describe.skipIf(!url)('package delivery (PostGIS + websockets)', () => {
     expect(moving.eta_sec).toBeGreaterThan(0);
     expect(moving.timeline.picked_up_at).toBeTruthy();
     expect(JSON.stringify(moving)).not.toMatch(/Rideau|Buzz|555|pickup/i);
+    expect(moving.brand).toMatchObject({ name: expect.any(String) });
+    expect(moving.brand).not.toHaveProperty('platform_fee');
+
+    // The texted link opens the page this API serves.
+    const page = await app.inject({ method: 'GET', url: new URL(trip.tracking_url).pathname });
+    expect(page.statusCode).toBe(200);
+    expect(page.headers['content-type']).toMatch(/^text\/html/);
+    expect(page.body).toContain('Suivi de colis');
 
     // Photo proof.
     const key = await uploadPhoto(trip.id);

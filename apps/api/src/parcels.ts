@@ -6,7 +6,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
-import { MAX_PARCEL_KG } from '@transpo/pricing';
+import { MAX_PARCEL_KG, TRANSPO_BRAND, poweredByLine, type MarketBrand } from '@transpo/pricing';
 import { requireDriver, requireRole } from './auth';
 import type { ObjectStore } from './storage';
 import type { LiveHub } from './live/hub';
@@ -46,7 +46,31 @@ export function newTrackingToken(): { token: string; hash: string } {
 }
 export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex');
 
-export function trackingUrl(token: string, base = process.env.PUBLIC_TRACKING_BASE_URL ?? 'http://localhost:8081/track') {
+/**
+ * Where the texted link points: the tracking page the API serves at /track/<token>
+ * (tracking-page.ts). PUBLIC_TRACKING_BASE_URL wins; otherwise https://<API_DOMAIN>/track, the
+ * same domain Caddy serves the API on; otherwise this API on localhost (development).
+ */
+export function trackingBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  const explicit = env.PUBLIC_TRACKING_BASE_URL?.trim();
+  if (explicit) return explicit.replace(/\/+$/, '');
+  const domain = env.API_DOMAIN?.trim().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  if (domain) return `https://${domain}/track`;
+  return `http://localhost:${env.PORT || 3000}/track`;
+}
+
+/** Production must text a public https link, or recipients get a link that can't open. */
+export function checkTrackingBaseUrl(env: NodeJS.ProcessEnv = process.env): void {
+  if (env.NODE_ENV !== 'production') return;
+  const base = trackingBaseUrl(env);
+  let u: URL;
+  try { u = new URL(base); } catch { throw new Error(`PUBLIC_TRACKING_BASE_URL is not a valid address: ${base}`); }
+  if (u.protocol !== 'https:' || /^(localhost|127\.|0\.0\.0\.0)/.test(u.hostname)) {
+    throw new Error(`Set PUBLIC_TRACKING_BASE_URL (or API_DOMAIN) to the public https address in production, e.g. https://api.example.ca/track (got ${base}).`);
+  }
+}
+
+export function trackingUrl(token: string, base = trackingBaseUrl()) {
   return `${base.replace(/\/$/, '')}/${token}`;
 }
 
@@ -216,8 +240,9 @@ export function registerParcels(app: FastifyInstance, deps: { db: pg.Pool; store
       `SELECT t.id, t.status, t.driver_id, t.dropoff_address, t.requested_at, t.completed_at, t.cancelled_at,
               ST_Y(t.dropoff_point::geometry) AS dropoff_lat, ST_X(t.dropoff_point::geometry) AS dropoff_lng,
               p.tier, p.size, p.is_express, p.recipient_name, p.picked_up_at, p.delivered_at, p.pod_method, p.proof_required,
-              u.full_name AS sender_name
+              u.full_name AS sender_name, m.brand
          FROM parcels p JOIN trips t ON t.id = p.trip_id JOIN users u ON u.id = t.customer_id
+         LEFT JOIN market_settings m ON m.id = t.market_setting_id
         WHERE p.tracking_token_hash = $1`, [hashToken(token)])).rows[0];
     if (!r) return reply.status(404).send({ error: 'tracking_not_found' });
     const ended = r.completed_at ?? r.cancelled_at;
@@ -226,7 +251,13 @@ export function registerParcels(app: FastifyInstance, deps: { db: pg.Pool; store
     const dropoff = { lat: r.dropoff_lat, lng: r.dropoff_lng };
     const enRoute = r.status === 'picked_up' && r.driver_id;
     const courier = enRoute ? await hub.location(r.driver_id) : null;
+    const brand: MarketBrand = { ...TRANSPO_BRAND, ...(r.brand ?? {}) };
     return {
+      /** The market's name on the page (Pro Taxi in Quebec, with "Powered by TransPo"). */
+      brand: {
+        name: brand.name, logo_url: brand.logo_url, color: brand.color,
+        powered_by_fr: poweredByLine(brand, 'fr'), powered_by_en: poweredByLine(brand, 'en'),
+      },
       status: trackingStatus(r.status),
       trip_status: r.status,
       parcel: { size: r.tier ?? r.size, is_express: r.is_express },

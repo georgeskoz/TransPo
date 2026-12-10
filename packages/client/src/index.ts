@@ -127,6 +127,8 @@ export interface ParcelDetails {
 
 /** GET /v1/track/:token, the public tracking page. */
 export interface TrackingView {
+  /** The market's name on the page (Pro Taxi in Quebec). Older servers leave it out. */
+  brand?: { name: string; logo_url: string | null; color: string | null; powered_by_fr: string | null; powered_by_en: string | null };
   status: 'finding_courier' | 'courier_assigned' | 'on_the_way' | 'delivered' | 'cancelled' | 'not_delivered';
   trip_status: Trip['status'];
   parcel: { size: ParcelSize; is_express: boolean };
