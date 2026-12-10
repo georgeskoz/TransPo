@@ -58,6 +58,14 @@
         {
           "color": "#1E3A8A"
         }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "useFrameworks": "dynamic"
+          }
+        }
       ]
     ],
     "experiments": {
