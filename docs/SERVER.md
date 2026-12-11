@@ -24,7 +24,9 @@ are off unless a Stripe test key is set, driver documents stay on the PC. Test d
 2. Cloudflare > Zero Trust > Networks > Tunnels > Create a tunnel (Cloudflared), name `transpo-pc`.
    Copy the token from the install command. Public hostname: `api` . `transpo.site`, service
    **HTTP** `api:3000`.
-3. `copy deploy\.env.test.example deploy\.env.test` and fill it in.
+3. `copy deploy\.env.test.example deploy\.env.test` and fill it in. If an antivirus inspects HTTPS
+   (Norton Safe Web does), export its root certificate from Windows (certmgr, Trusted Root, "Norton
+   Web/Mail Shield Root", Base-64) to `deploy\certs\extra-ca.crt`; otherwise create that file empty.
 4. Start Docker Desktop, then in the repository folder:
    `docker compose -f deploy/docker-compose.test.yml --env-file deploy/.env.test up -d --build`
 
