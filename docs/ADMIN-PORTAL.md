@@ -32,12 +32,15 @@ Run it locally: `NEXT_PUBLIC_DEMO_MODE=1 pnpm --filter @transpo/admin-portal dev
 | `NEXT_PUBLIC_API_URL` | API base URL, e.g. `https://api.transpo.site`. Required in production. |
 | `NEXT_PUBLIC_DEMO_MODE` | `1` = demo mode (ignored on Vercel production). |
 | `NEXT_PUBLIC_SUPPORT_EMAIL` | Shown on the public account deletion page. |
+| `NEXT_PUBLIC_MAP_TILES` | Map tiles for the live map, `{z}/{x}/{y}` URL. Default = OpenStreetMap's public tiles, which allow light use only: for a dispatch screen open all day, use a paid tile provider (MapTiler, Stadia, Mapbox raster tiles). |
+| `NEXT_PUBLIC_MAP_TILES_CREDIT` | Attribution shown on the map for those tiles. |
 
 ## Pages
 
 | Group | Page | What staff do there |
 | --- | --- | --- |
 | Operations | Dashboard `/` | Today's trips and money, trips running now, work waiting (drivers, documents, disputes), system status |
+| | Live map `/live` | Drivers online (free, on a trip, no signal for 2 min) and open trips on a map, refreshed every 5 s; click to see pickup and drop-off, open the trip or the driver |
 | | Trips `/trips` | Search by id, phone, name or address; filters; trip detail with meter check and GPS trail |
 | | Deliveries `/trips?s=parcel` | Same, parcels only |
 | | Riders `/people` | Find a person, open their trips; disable / enable sign-in, delete the account (requests outside the app) |
@@ -45,6 +48,7 @@ Run it locally: `NEXT_PUBLIC_DEMO_MODE=1 pnpm --filter @transpo/admin-portal dev
 | | Driver page `/driver?id=` | Documents with expiry warnings, car, trips and money over 30 days, payouts waiting; approve, suspend, disable, delete |
 | | Documents `/permits` | Review each document photo, expiry date, approve or refuse with a reason |
 | Money | Payments `/payments` | Latest payments and open disputes, payment / payout / receipt of a trip, refunds, retry payouts |
+| | Payouts `/payouts` | Per week: what each driver earned from in-app payments (tips, tax, TransPo fee) and where it is: sent, held (payout setup not finished) or failed; failed transfers with retry; CSV export (also `GET /v1/admin/reports/payouts?from=&to=&format=csv`) |
 | | Platform fees `/fees` | TransPo fee per market, what it brought in per period |
 | Compliance | Quebec `/quebec` | Mandatory billing (Revenu Québec), cars to register, CTQ / SAAQ / Revenu Québec reports (view, CSV) |
 | Setup | Tariffs `/tariffs` | Meter and parcel tariffs with a price simulator |
@@ -57,8 +61,8 @@ Run it locally: `NEXT_PUBLIC_DEMO_MODE=1 pnpm --filter @transpo/admin-portal dev
 
 Still missing for a comfortable launch with Pro Taxi; each needs API work as well:
 
-1. **Live board / map**: drivers online and trips in progress on a map (the live state is in
-   Redis; no admin endpoint reads it yet). The dashboard shows running trips as a list only.
+1. ~~Live board / map~~: done (PR 3, `GET /v1/admin/live` reads the Redis live state, page `/live`).
+   It only shows; dispatch stays automatic (see 4).
 2. ~~Driver profile page~~, ~~staff management~~, ~~disable / delete accounts~~: done (PR 2).
-3. **Payouts report**: what each driver was paid per week, and failed payouts.
+3. ~~Payouts report~~: done (PR 4, `GET /v1/admin/reports/payouts`, page `/payouts`).
 4. **Dispatch help**: assign or re-dispatch a trip by hand, contact the driver or rider.

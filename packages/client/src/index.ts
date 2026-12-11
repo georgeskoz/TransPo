@@ -409,6 +409,28 @@ export interface AdminDriverProfile {
   payouts: { paid_30d_cents: number; held_cents: number; failed: number };
 }
 
+/** The staff live map: drivers in a working mode with their last GPS fix, and every open trip. */
+export interface AdminLive {
+  at: string;
+  drivers: { id: string; full_name: string | null; phone: string | null; mode: 'taxi' | 'parcel' | 'both'; vehicle_type: string; lat: number | null; lng: number | null; seen_at: string | null; stale: boolean; busy: boolean }[];
+  trips: { id: string; service_type: 'taxi' | 'parcel'; status: TripStatusName; requested_at: string; scheduled_for: string | null; driver_id: string | null; driver_name: string | null; rider_name: string | null; pickup_address: string | null; dropoff_address: string | null; pickup: LatLng; dropoff: LatLng }[];
+}
+
+/** What each driver earned in a period from in-app payments, and where the money is. */
+export interface PayoutReport {
+  from: string; to: string;
+  drivers: {
+    driver_id: string; full_name: string | null; phone: string | null;
+    trips: number; earned_cents: number; tips_cents: number; tax_cents: number; fee_cents: number; reversed_cents: number;
+    /** Sent to the driver's bank account, waiting for their payout setup, or refused by Stripe. */
+    sent_cents: number; held_cents: number; failed_cents: number;
+    payouts_ready: boolean; requirements_due: string[];
+  }[];
+  totals: { trips: number; earned_cents: number; tips_cents: number; tax_cents: number; fee_cents: number; reversed_cents: number; sent_cents: number; held_cents: number; failed_cents: number };
+  /** Failed transfers, any date (latest 200). */
+  failed: { id: string; trip_id: string; driver_id: string; full_name: string | null; amount_cents: number; created_at: string; kind: 'fare' | 'tip' }[];
+}
+
 /** Someone who can open the admin portal. */
 export type StaffRole = 'super_admin' | 'admin' | 'reviewer';
 export interface StaffMember {
@@ -1116,6 +1138,8 @@ export function createClient(opts: ClientOptions = {}) {
       /** Deletes the account for a request made outside the app (admins only). 409 cannot_delete_yet lists blockers. */
       deleteUser: (userId: string, opts: { ignore_unpaid_payouts?: boolean } = {}) => call<Record<string, unknown>>(`/v1/admin/users/${userId}/delete`, { method: 'POST', body: JSON.stringify(opts) }),
       staff: () => call<StaffMember[]>('/v1/admin/staff'),
+      /** Live map: drivers online and open trips (poll every few seconds). */
+      live: () => call<AdminLive>('/v1/admin/live'),
       /**
        * Super admins: gives portal access with a temporary password (typed in `password`, or generated and
        * returned once as `temporary_password`), or changes the role of someone who already has access.
@@ -1188,6 +1212,8 @@ export function createClient(opts: ClientOptions = {}) {
       setMarketFees: (market: string, fees: { taxi: FeeRule; parcel: FeeRule }) =>
         call<{ id: string; version: number }>(`/v1/admin/markets/${encodeURIComponent(market)}/fees`, { method: 'PUT', body: JSON.stringify(fees) }),
       /** TransPo's fee on paid trips in a period ('2026-12' or '2026-Q4'). */
+      /** Local dates, end exclusive (e.g. a Monday to the next Monday). */
+      payouts: (from: string, to: string) => call<PayoutReport>(`/v1/admin/reports/payouts?from=${from}&to=${to}`),
       platformFees: (period: string) => call<PlatformFeeReport>(`/v1/admin/reports/platform-fees?period=${encodeURIComponent(period)}`),
       /** Resolves a document URL from permitDocument for use in <img>/<a>. */
       absoluteUrl: (url: string) => (url.startsWith('/') ? `${base}${url}` : url),
