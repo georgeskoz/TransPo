@@ -24,6 +24,36 @@ const session = () => ({
   user: { id: "demo-staff", phone: null, email: staffEmail, full_name: null, locale: "fr-CA", staff_role: "admin", driver_id: null },
 });
 
+/** Drivers online and open trips. Free drivers wander slowly around a home spot; busy ones sit near their trip. */
+function live() {
+  const now = Date.now();
+  const open = trips.filter((t) => ["requested", "matched", "arrived", "in_progress", "picked_up"].includes(t.status));
+  const busyAt = new Map(open.filter((t) => t.driver_id).map((t) => [t.driver_id!, t]));
+  const homes: [number, number][] = [[45.4765, -75.7013], [45.4470, -75.7330], [45.4882, -75.6491], [45.4300, -75.7090], [45.4600, -75.7600], [45.4950, -75.7350], [45.4255, -75.6920]];
+  const online = drivers.filter((d) => (d.online || busyAt.has(d.id)) && d.status === "approved" && !disabledUsers.has(d.id));
+  return {
+    at: new Date(now).toISOString(),
+    drivers: online.map((d, i) => {
+      const trip = busyAt.get(d.id);
+      const phase = now / 90_000 + i * 1.7;
+      const [lat, lng] = trip
+        ? trip.status === "in_progress" || trip.status === "picked_up"
+          ? [trip.pickup.lat + (trip.dropoff.lat - trip.pickup.lat) * 0.4, trip.pickup.lng + (trip.dropoff.lng - trip.pickup.lng) * 0.4]
+          : [trip.pickup.lat + 0.002, trip.pickup.lng - 0.002]
+        : [homes[i % homes.length]![0] + Math.sin(phase) * 0.006, homes[i % homes.length]![1] + Math.cos(phase) * 0.009];
+      const stale = i === online.length - 1;
+      return {
+        id: d.id, full_name: d.full_name, phone: d.phone, mode: d.active_mode as "taxi" | "parcel" | "both", vehicle_type: d.vehicle_type,
+        lat, lng, seen_at: new Date(now - (stale ? 6 * 60_000 : 3_000 + i * 700)).toISOString(), stale, busy: Boolean(trip),
+      };
+    }),
+    trips: open.map((t) => ({
+      id: t.id, service_type: t.service_type, status: t.status, requested_at: t.requested_at, scheduled_for: t.scheduled_for,
+      driver_id: t.driver_id, driver_name: t.driver_name, rider_name: t.rider_name, pickup_address: t.pickup_address, dropoff_address: t.dropoff_address, pickup: t.pickup, dropoff: t.dropoff,
+    })),
+  };
+}
+
 function localDay(s: string) {
   const d = new Date(s);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -196,6 +226,7 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
   if (p === "/v1/auth/me") return ok({ role: "admin", user: session().user });
 
   if (p === "/v1/admin/ops") return ok(ops());
+  if (p === "/v1/admin/live") return ok(live());
   if (p === "/v1/admin/tariffs") return ok(tariffs);
   if ((m = /^\/v1\/admin\/tariffs\/([^/]+)$/.exec(p))) {
     const t = tariffs.find((x) => x.id === m![1]); if (!t) return fail(404, "not_found");

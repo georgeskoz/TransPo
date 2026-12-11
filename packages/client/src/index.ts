@@ -409,6 +409,13 @@ export interface AdminDriverProfile {
   payouts: { paid_30d_cents: number; held_cents: number; failed: number };
 }
 
+/** The staff live map: drivers in a working mode with their last GPS fix, and every open trip. */
+export interface AdminLive {
+  at: string;
+  drivers: { id: string; full_name: string | null; phone: string | null; mode: 'taxi' | 'parcel' | 'both'; vehicle_type: string; lat: number | null; lng: number | null; seen_at: string | null; stale: boolean; busy: boolean }[];
+  trips: { id: string; service_type: 'taxi' | 'parcel'; status: TripStatusName; requested_at: string; scheduled_for: string | null; driver_id: string | null; driver_name: string | null; rider_name: string | null; pickup_address: string | null; dropoff_address: string | null; pickup: LatLng; dropoff: LatLng }[];
+}
+
 /** Someone who can open the admin portal. */
 export interface StaffMember { user_id: string; email: string | null; full_name: string | null; staff_role: 'admin' | 'reviewer'; created_at: string; disabled_at: string | null; last_seen_at: string | null }
 
@@ -1086,6 +1093,8 @@ export function createClient(opts: ClientOptions = {}) {
       /** Deletes the account for a request made outside the app (admins only). 409 cannot_delete_yet lists blockers. */
       deleteUser: (userId: string, opts: { ignore_unpaid_payouts?: boolean } = {}) => call<Record<string, unknown>>(`/v1/admin/users/${userId}/delete`, { method: 'POST', body: JSON.stringify(opts) }),
       staff: () => call<StaffMember[]>('/v1/admin/staff'),
+      /** Live map: drivers online and open trips (poll every few seconds). */
+      live: () => call<AdminLive>('/v1/admin/live'),
       /** Gives portal access (or changes the role). They then sign in with a code sent to this email. */
       addStaff: (email: string, staff_role: 'admin' | 'reviewer') => call<{ user_id: string; email: string; staff_role: string }>('/v1/admin/staff', { method: 'POST', body: JSON.stringify({ email, staff_role }) }),
       removeStaff: (userId: string) => call<{ ok: true }>(`/v1/admin/staff/${userId}`, { method: 'DELETE', body: '{}' }),

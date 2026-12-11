@@ -118,6 +118,13 @@ export class KvDriverStore implements DriverStateStore {
     });
   }
 
+  /** Position, load and when the last GPS fix arrived, for the staff live map. Drivers not in Redis are left out. */
+  async snapshot(ids: string[]): Promise<(DriverState & { seen: number })[]> {
+    if (!ids.length) return [];
+    const hashes = await this.kv.hgetallMany(ids.map((id) => this.k(id)));
+    return hashes.flatMap((h, i) => { const s = this.parse(h, ids[i]!); return s ? [s] : []; });
+  }
+
   async isLocked(id: string) { return (await this.kv.get(`${this.prefix}lock:${id}`)) != null; }
   async tryLock(id: string, tripId: string, ttlSec: number) {
     return this.kv.set(`${this.prefix}lock:${id}`, tripId, { nx: true, px: ttlSec * 1000 });
