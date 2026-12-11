@@ -10,3 +10,4 @@ dump.rdb
 
 # Database CA certificate on the server (deploy/certs/db-ca.crt)
 deploy/certs/
+deploy/.env.test

@@ -12,6 +12,24 @@ runs Redis next to it. This page sets it up from a Windows PC with nothing but a
 
 The database and files stay in Canada, as the Quebec privacy policy says.
 
+## Free test server on your PC (until launch)
+
+While the apps are still in development, the API can run on a Windows PC with Docker Desktop and be
+published at `https://api.transpo.site` through a **Cloudflare Tunnel** (transpo.site's DNS is on
+Cloudflare). Free, no open ports, HTTPS by Cloudflare; it works while the PC is on. It runs in
+development mode: sign-in codes go to the API log (`... logs -f api`) instead of SMS or email, payments
+are off unless a Stripe test key is set, driver documents stay on the PC. Test data only.
+
+1. Supabase project (step 1 below), CA certificate saved as `deploy/certs/db-ca.crt`.
+2. Cloudflare > Zero Trust > Networks > Tunnels > Create a tunnel (Cloudflared), name `transpo-pc`.
+   Copy the token from the install command. Public hostname: `api` . `transpo.site`, service
+   **HTTP** `api:3000`.
+3. `copy deploy\.env.test.example deploy\.env.test` and fill it in.
+4. Start Docker Desktop, then in the repository folder:
+   `docker compose -f deploy/docker-compose.test.yml --env-file deploy/.env.test up -d --build`
+
+Moving to the launch server later only changes where it runs: same database, same code.
+
 ## 1. Database
 
 **Supabase**
