@@ -159,6 +159,11 @@ a.kpi:hover { border-color: #BFDBFE; }
 .table-wrap { overflow-x: auto; }
 .table-wrap table { min-width: 860px; }
 
+.dispatch h3 { font-size: 15px; margin: 16px 0 6px; }
+.dispatch-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.dispatch .pick-list { max-height: 300px; overflow: auto; }
+.pick-list li.blocked { cursor: default; opacity: .6; }
+
 /* ---------- Live map ---------- */
 .live { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: start; }
 .live-map { position: relative; padding: 0; overflow: hidden; }

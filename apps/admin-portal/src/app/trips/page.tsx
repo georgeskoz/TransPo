@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { errorText, money, type AdminTripDetail, type AdminTripRow, type AdminTripSearch } from "@transpo/client";
 import { adminClient } from "../api";
+import { DispatchCard } from "./dispatch";
 import { tag, useLang } from "../i18n";
 
 type Filter = "all" | "active" | "disputed" | "refunded" | "cancelled";
@@ -81,7 +82,7 @@ function TripsSearch() {
         </select>
       </div>
       {error ? <div className="banner danger">{tt.common.api} : {error}</div> : null}
-      {open ? <TripPanel id={open} onClose={() => show(null)} /> : null}
+      {open ? <TripPanel id={open} onClose={() => show(null)} onChanged={() => void search()} /> : null}
       <div className="card">
         <table>
           <thead><tr><th>{x.cols.requested}</th><th>{x.cols.trip}</th><th>{x.cols.rider}</th><th>{x.cols.driver}</th><th>{x.cols.route}</th><th>{x.cols.amount}</th><th>{x.cols.status}</th></tr></thead>
@@ -108,7 +109,8 @@ function TripsSearch() {
   );
 }
 
-function TripPanel({ id, onClose }: { id: string; onClose: () => void }) {
+function TripPanel({ id, onClose, onChanged }: { id: string; onClose: () => void; onChanged: () => void }) {
+  const [version, setVersion] = useState(0);
   const { lang, t: tt } = useLang();
   const x = tt.trips;
   const STATUS = x.status;
@@ -119,7 +121,7 @@ function TripPanel({ id, onClose }: { id: string; onClose: () => void }) {
   useEffect(() => {
     setT(undefined); setError(undefined);
     adminClient().admin.trip(id).then(setT).catch((e) => setError(errorText(e, lang)));
-  }, [id, lang]);
+  }, [id, lang, version]);
   if (error) return <div className="banner danger">{x.trip} {id.slice(0, 8)} : {error}</div>;
   if (!t) return <div className="card">{tt.common.loading}</div>;
   const km = (m: number) => `${(m / 1000).toLocaleString(tag(lang), { minimumFractionDigits: 1, maximumFractionDigits: 1 })} km`;
@@ -150,6 +152,7 @@ function TripPanel({ id, onClose }: { id: string; onClose: () => void }) {
           {t.receipt_number ? x.receipt(t.receipt_number) : ""}</p>
         <p><Link href={`/payments?trip=${t.id}`}>{x.paymentLink}</Link></p>
       </div>
+      <DispatchCard trip={t} onChanged={() => { setVersion((v) => v + 1); onChanged(); }} />
     </div>
   );
 }

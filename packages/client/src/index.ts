@@ -381,6 +381,14 @@ export interface AdminTripDetail extends AdminTripRow {
   distance_m: number; wait_seconds: number;
   receipt_number: number | null;
   trail: { points: number; first_at: string | null; last_at: string | null };
+  /** Manual dispatch by staff (assign, re-dispatch, cancel), oldest first. */
+  staff_actions: { action: 'assign' | 'redispatch' | 'cancel'; reason: string | null; created_at: string; staff_name: string | null; from_driver_name: string | null; to_driver_name: string | null }[];
+}
+
+/** A driver online that staff could give a trip to; blocked = why not (an error code), null = can take it. */
+export interface DispatchCandidate {
+  id: string; full_name: string | null; phone: string | null; mode: 'taxi' | 'parcel' | 'both'; vehicle_type: string;
+  distance_m: number | null; blocked: 'driver_not_available' | 'driver_busy' | 'driver_no_permit' | null;
 }
 
 export interface AdminTripSearch {
@@ -1130,6 +1138,17 @@ export function createClient(opts: ClientOptions = {}) {
       },
       /** Support: one trip with rider, driver, car, meter check and trail summary. */
       trip: (id: string) => call<AdminTripDetail>(`/v1/admin/trips/${id}`),
+      /** Manual dispatch: drivers online who could take the trip, nearest first. */
+      dispatchCandidates: (tripId: string) => call<{ trip_id: string; drivers: DispatchCandidate[] }>(`/v1/admin/trips/${tripId}/candidates`),
+      /** Give the trip to this driver (call them first: it appears in their app at once). */
+      assignTrip: (tripId: string, driver_id: string, reason?: string) =>
+        call<{ trip_id: string; status: TripStatusName; driver_id: string | null }>(`/v1/admin/trips/${tripId}/assign`, { method: 'POST', body: JSON.stringify({ driver_id, reason }) }),
+      /** Drop the current driver (if any) and search again without them. */
+      redispatchTrip: (tripId: string, reason?: string) =>
+        call<{ trip_id: string; status: TripStatusName; driver_id: string | null }>(`/v1/admin/trips/${tripId}/redispatch`, { method: 'POST', body: JSON.stringify({ reason }) }),
+      /** Cancel for the rider before pickup; the card hold is released. */
+      cancelTrip: (tripId: string, reason: string) =>
+        call<{ trip_id: string; status: TripStatusName; driver_id: string | null }>(`/v1/admin/trips/${tripId}/cancel`, { method: 'POST', body: JSON.stringify({ reason }) }),
       /** Support: people by phone (as typed), email, name or id. */
       people: (q: string) => call<AdminPerson[]>(`/v1/admin/riders?q=${encodeURIComponent(q)}`),
       /** Trips with an open card dispute (chargeback). */
