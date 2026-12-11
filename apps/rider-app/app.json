@@ -12,6 +12,10 @@
       "bundleIdentifier": "ca.transpo.rider",
       "config": {
         "usesNonExemptEncryption": false
+      },
+      "infoPlist": {
+        "NSCameraUsageDescription": "TransPo utilise l’appareil photo pour numériser votre carte de paiement lorsque vous le choisissez. / TransPo uses the camera to scan your payment card when you choose to.",
+        "NSPhotoLibraryUsageDescription": "TransPo accède à vos photos uniquement si vous choisissez d’en utiliser une. / TransPo accesses your photos only if you choose to use one."
       }
     },
     "android": {
@@ -58,10 +62,24 @@
         {
           "color": "#1E3A8A"
         }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "useFrameworks": "dynamic"
+          }
+        }
       ]
     ],
     "experiments": {
       "typedRoutes": true
+    },
+    "owner": "georgeskoz",
+    "extra": {
+      "eas": {
+        "projectId": "9b7d7909-0fd8-4410-bd0f-30bfcad0ba75"
+      }
     }
   }
 }
