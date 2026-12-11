@@ -30,10 +30,15 @@ export const useLang = () => useContext(Ctx);
 /** BCP 47 tag for dates and numbers. */
 export const tag = (lang: Lang) => (lang === "en" ? "en-CA" : "fr-CA");
 
-export function LangSwitch() {
+/** FR | EN segmented switch (top bar, sign-in band). */
+export function LangPill({ dark = false }: { dark?: boolean }) {
   const { lang, setLang, t } = useLang();
   return (
-    <button type="button" className="secondary" aria-label={t.nav.switchLabel} lang={lang === "fr" ? "en" : "fr"}
-      onClick={() => setLang(lang === "fr" ? "en" : "fr")}>{t.nav.switchTo}</button>
+    <div className={`lang-pill${dark ? " dark" : ""}`} role="radiogroup" aria-label={t.nav.switchLabel}>
+      {(["fr", "en"] as const).map((l) => (
+        <button key={l} type="button" role="radio" aria-checked={lang === l} lang={l} className={lang === l ? "on" : undefined}
+          aria-label={l === "fr" ? "Français" : "English"} onClick={() => setLang(l)}>{l.toUpperCase()}</button>
+      ))}
+    </div>
   );
 }

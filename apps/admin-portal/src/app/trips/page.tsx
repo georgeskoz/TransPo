@@ -26,7 +26,8 @@ function TripsSearch() {
   const router = useRouter();
   const [q, setQ] = useState(params.get("q") ?? "");
   const [filter, setFilter] = useState<Filter>((params.get("f") as Filter) ?? "all");
-  const [from, setFrom] = useState(""); const [to, setTo] = useState("");
+  const [from, setFrom] = useState(params.get("from") ?? ""); const [to, setTo] = useState("");
+  const service = (params.get("s") as "taxi" | "parcel" | null) ?? undefined;
   const [rows, setRows] = useState<AdminTripRow[]>();
   const [next, setNext] = useState<string | null>(null);
   const [error, setError] = useState<string>();
@@ -37,15 +38,21 @@ function TripsSearch() {
   const search = useCallback(async (before?: string) => {
     setError(undefined);
     try {
-      const r = await adminClient().admin.trips({ q: q.trim() || undefined, ...filterParams(filter), from: from || undefined, to: to || undefined, rider_id: riderId, driver_id: driverId, before });
+      const r = await adminClient().admin.trips({ q: q.trim() || undefined, ...filterParams(filter), service_type: service, from: from || undefined, to: to || undefined, rider_id: riderId, driver_id: driverId, before });
       setRows((old) => (before ? [...(old ?? []), ...r.trips] : r.trips));
       setNext(r.next_before);
     } catch (e) { setError(errorText(e, lang)); }
-  }, [q, filter, from, to, riderId, driverId, lang]);
+  }, [q, filter, from, to, riderId, driverId, service, lang]);
   // Filters apply at once; the search box on Enter.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { void search(); }, [filter, from, to, riderId, driverId]);
+  useEffect(() => { void search(); }, [filter, from, to, riderId, driverId, service]);
+  useEffect(() => { const f = params.get("f") as Filter | null; if (f) setFilter(f); }, [params]);
 
+  const setService = (v: "taxi" | "parcel" | undefined) => {
+    const p = new URLSearchParams(params.toString());
+    if (v) p.set("s", v); else p.delete("s");
+    router.replace(`/trips?${p.toString()}`);
+  };
   const show = (id: string | null) => {
     const p = new URLSearchParams(params.toString());
     if (id) p.set("id", id); else p.delete("id");
@@ -54,7 +61,7 @@ function TripsSearch() {
 
   return (
     <>
-      <h1>{tt.nav.trips}</h1>
+      <h1>{service === "parcel" ? tt.nav.deliveries : tt.nav.trips}</h1>
       <p className="sub">{x.intro}
         {riderId || driverId ? <> {x.filteredOn(!!riderId)} · <Link href="/trips">{x.seeAll}</Link></> : null}</p>
       <form className="card row" onSubmit={(e) => { e.preventDefault(); void search(); }}>
@@ -66,8 +73,12 @@ function TripsSearch() {
         <div><label htmlFor="to">{x.to}</label><input id="to" type="date" value={to} onChange={(e) => setTo(e.target.value)} /></div>
         <button type="submit">{tt.common.search}</button>
       </form>
-      <div style={{ display: "flex", gap: 8, margin: "12px 0" }}>
+      <div style={{ display: "flex", gap: 8, margin: "12px 0", flexWrap: "wrap" }}>
         {FILTERS.map((f) => <button key={f} className={f === filter ? undefined : "secondary"} onClick={() => setFilter(f)}>{x.filters[f]}</button>)}
+        <select aria-label={x.services.all} value={service ?? ""} onChange={(e) => setService((e.target.value || undefined) as "taxi" | "parcel" | undefined)}
+          style={{ marginLeft: "auto", padding: "8px 10px", borderRadius: 10, border: "1.5px solid var(--line)", font: "inherit" }}>
+          <option value="">{x.services.all}</option><option value="taxi">{x.services.taxi}</option><option value="parcel">{x.services.parcel}</option>
+        </select>
       </div>
       {error ? <div className="banner danger">{tt.common.api} : {error}</div> : null}
       {open ? <TripPanel id={open} onClose={() => show(null)} /> : null}
@@ -84,7 +95,7 @@ function TripsSearch() {
                 <td>{t.pickup_address ?? "—"}<br /><span className="sub">→ {t.dropoff_address ?? "—"}</span></td>
                 <td>{t.charged_cents != null ? $(t.charged_cents) : <span className="sub">{x.est} {$(t.estimate_cents)}</span>}
                   {t.refunded_cents ? <><br /><span className="sub">{x.refundedShort} {$(t.refunded_cents)}</span></> : null}</td>
-                <td><span className="pill">{STATUS[t.status] ?? t.status}</span>{t.disputed ? <span className="pill" style={{ marginLeft: 6, background: "#fde2e1" }}>{x.disputed}</span> : null}</td>
+                <td><span className={`status ${t.status}`}>{STATUS[t.status] ?? t.status}</span>{t.disputed ? <span className="pill" style={{ marginLeft: 6, background: "#fde2e1" }}>{x.disputed}</span> : null}</td>
               </tr>
             ))}
             {rows && rows.length === 0 ? <tr><td colSpan={7}>{x.empty}</td></tr> : null}

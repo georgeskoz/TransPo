@@ -2,13 +2,16 @@
 import { Suspense, useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { ApiError, errorText, type OtpChallenge } from "@transpo/client";
-import { useLang } from "../i18n";
+import { LangPill, useLang } from "../i18n";
+import { DEMO_MODE } from "../../demo/mode";
 import { adminClient } from "../api";
 
 type Lang = "fr" | "en";
 
 const T = {
   fr: {
+    bandTitle: "Portail des opérations", bandSub: "Courses, chauffeurs, paiements et rapports pour Pro Taxi et TransPo.",
+    bandFoot: "Gatineau · Ottawa", demo: "Mode démo : entrez n’importe quel courriel, puis le code 123456.",
     title: "Connexion", sub: "Portail réservé au personnel TransPo. Un code à 6 chiffres vous sera envoyé par courriel.",
     email: "Courriel professionnel", send: "Recevoir un code", sending: "Envoi…", sentTo: "Code envoyé à", code: "Code à 6 chiffres",
     expires: "Le code expire dans 10 minutes.", signIn: "Se connecter", checking: "Vérification…", resend: "Renvoyer le code",
@@ -25,6 +28,8 @@ const T = {
     wait: (s: number) => `Attendez ${s} s avant de demander un autre code.`, tooMany: (m: number) => `Trop de codes demandés. Réessayez dans ${m} min.`,
   },
   en: {
+    bandTitle: "Operations portal", bandSub: "Trips, drivers, payments and reports for Pro Taxi and TransPo.",
+    bandFoot: "Gatineau · Ottawa", demo: "Demo mode: enter any email, then the code 123456.",
     title: "Sign in", sub: "TransPo staff only. We’ll email you a 6-digit code.",
     email: "Work email", send: "Get a code", sending: "Sending…", sentTo: "Code sent to", code: "6-digit code",
     expires: "The code expires in 10 minutes.", signIn: "Sign in", checking: "Checking…", resend: "Resend code",
@@ -55,7 +60,7 @@ function useCountdown(until?: number) {
 function LoginForm() {
   const router = useRouter();
   const next = useSearchParams().get("next");
-  const { lang, setLang } = useLang();
+  const { lang } = useLang();
   const t = T[lang];
   const [email, setEmail] = useState("");
   const [code, setCode] = useState("");
@@ -103,13 +108,25 @@ function LoginForm() {
   }
 
   return (
+    <div className="auth">
+      <section className="auth-band">
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+          <strong style={{ fontSize: 18 }}>TransPo</strong>
+          <LangPill dark />
+        </div>
+        <div className="hero">
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/transpo-mark.png" alt="" width={84} height={84} />
+          <h2>{t.bandTitle}</h2>
+          <p>{t.bandSub}</p>
+        </div>
+        <div className="foot">{t.bandFoot}</div>
+      </section>
+      <section className="auth-sheet">
     <div className="card login">
-      <div className="row" style={{ justifyContent: "flex-end", marginBottom: 8 }} role="group" aria-label="Langue / Language">
-        <button type="button" className={lang === "fr" ? "" : "secondary"} onClick={() => setLang("fr")} lang="fr">Français</button>
-        <button type="button" className={lang === "en" ? "" : "secondary"} onClick={() => setLang("en")} lang="en">English</button>
-      </div>
       <h1>{t.title}</h1>
       <p className="sub">{t.sub}</p>
+      {DEMO_MODE ? <div className="soft-note">{t.demo}</div> : null}
       {error ? <div className="banner danger" role="alert">{error}</div> : null}
       {!challenge ? (
         <form onSubmit={send}>
@@ -121,7 +138,7 @@ function LoginForm() {
       ) : (
         <form onSubmit={verify}>
           <p>{t.sentTo} <strong>{email.trim()}</strong>.</p>
-          {challenge.dev_code ? <div className="banner warn">{t.dev} {challenge.dev_code}</div> : null}
+          {challenge.dev_code && !DEMO_MODE ? <div className="banner warn">{t.dev} {challenge.dev_code}</div> : null}
           {resent ? <div className="banner">{t.resent}</div> : null}
           <label htmlFor="code">{t.code}</label>
           <input id="code" inputMode="numeric" autoComplete="one-time-code" maxLength={6} autoFocus required aria-describedby="code-hint"
@@ -135,6 +152,8 @@ function LoginForm() {
           <p className="sub" style={{ marginTop: 18, marginBottom: 0, fontSize: 14 }}>{t.noCode} {t.lost}</p>
         </form>
       )}
+    </div>
+      </section>
     </div>
   );
 }
