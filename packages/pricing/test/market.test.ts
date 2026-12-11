@@ -70,3 +70,20 @@ describe('branding', () => {
     expect(poweredByLine(b, 'en')).toBe('Powered by TransPo');
   });
 });
+
+describe('express parcels', () => {
+  it('adds the market percentage of the pre-tax price, taxed on top, and none at 0 %', async () => {
+    const { expressSurcharge, defaultMarket, presets, quote, mergeTaxRules } = await import('../src/index');
+    const ex = expressSurcharge(defaultMarket())!;
+    expect(ex).toMatchObject({ code: 'PARCEL_EXPRESS', rate: 0.3, applies_when: 'parcel_express', taxable: true });
+    expect(expressSurcharge({ parcel: { express_rate: 0 } })).toBeNull();
+    const tariff = { ...presets.PARCEL_DAY, surcharges: [ex] };
+    const base = { service_type: 'parcel' as const, operator_type: 'ptc' as const, distance_m: 10_000, wait_seconds: 0 };
+    const plain = quote(tariff, mergeTaxRules([presets.QC_TAX]), base);
+    const fast = quote(tariff, mergeTaxRules([presets.QC_TAX]), { ...base, conditions: ['parcel_express'] });
+    expect(plain.surcharges).toEqual([]);
+    expect(fast.surcharges[0]!.amount_cents).toBe(Math.round(plain.fare_cents * 0.3));
+    expect(fast.subtotal_cents).toBe(plain.subtotal_cents + fast.surcharges[0]!.amount_cents);
+    expect(fast.tax_total_cents).toBeGreaterThan(plain.tax_total_cents);
+  });
+});

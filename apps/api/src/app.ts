@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import pg from 'pg';
 import { z } from 'zod';
-import { blendTariff, feeRuleFor, mergeTaxRules, poweredByLine, type MarketSettings, meterByPeriod, meterEstimateRange, meterHoldCents, partsByTime, periodKeyAt, quote, selectTariff, tariffAt, type TariffProfile } from '@transpo/pricing';
+import { blendTariff, expressSurcharge, feeRuleFor, mergeTaxRules, poweredByLine, type MarketSettings, meterByPeriod, meterEstimateRange, meterHoldCents, partsByTime, periodKeyAt, quote, selectTariff, tariffAt, type TariffProfile } from '@transpo/pricing';
 import { availableCouriers, type LatLng } from '@transpo/dispatch';
 import { demandSurge, parcelTier, MAX_PARCEL_KG, type DemandSnapshot } from '@transpo/pricing';
 import { checkTrackingBaseUrl, registerParcels, textSenderFromEnv, type TextSender } from './parcels';
@@ -188,6 +188,11 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     // Brand, operator and TransPo's fee for this place (Pro Taxi in Quebec, TransPo elsewhere).
     const market = await repo.marketForChain(chain, at, defaultFeeRate);
     const fee = opts.platformFeeRate !== undefined ? { rate: opts.platformFeeRate, flat_cents: 0 } : feeRuleFor(market, body.service_type);
+    // Express parcels: the market's percentage on the pre-tax price (30 % by default), unless the tariff prices it itself.
+    const express = body.service_type === 'parcel' ? expressSurcharge(market) : null;
+    if (express && !tariff.surcharges.some((x) => x.applies_when === express.applies_when)) {
+      tariff = { ...tariff, surcharges: [...tariff.surcharges, express] };
+    }
     // Deliveries are priced on demand near the pickup; taxis never are.
     const [r, surge] = await Promise.all([
       routes.route(body.pickup, body.dropoff),
