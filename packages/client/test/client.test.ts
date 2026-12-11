@@ -79,6 +79,29 @@ describe('sign-in', () => {
     expect(seen[2]!.auth).toBe('Bearer a1');
   });
 
+  it('sends "Sign in" or "Create account" with the code, and reports a number with no account', async () => {
+    const bodies: Record<string, unknown>[] = [];
+    const c = createClient({
+      baseUrl: 'http://api.test', role: 'rider',
+      fetchImpl: (async (_url: string, init: RequestInit) => {
+        const b = JSON.parse(init.body as string);
+        bodies.push(b);
+        return b.intent === 'sign_in' ? json({ error: 'no_account' }, 404) : json(tokens(1));
+      }) as typeof fetch,
+    });
+    const ch = { challenge_id: 'c1', channel: 'sms' as const, expires_in: 600 };
+    await expect(c.auth.verify(ch, '123456', undefined, 'sign_in', 'sign_in')).rejects.toMatchObject({ status: 404, code: 'no_account' });
+    await c.auth.verify(ch, '123456', undefined, 'sign_in', 'sign_up');
+    expect(bodies).toEqual([{ challenge_id: 'c1', code: '123456', intent: 'sign_in' }, { challenge_id: 'c1', code: '123456', intent: 'sign_up' }]);
+  });
+
+  it('demo mode signs in from either tab (no accounts to look up)', async () => {
+    const c = createClient({ role: 'rider', store: memoryStore() });
+    const ch = await c.auth.start({ phone: '819-555-0101' });
+    expect((await c.auth.verify(ch, DEMO_CODE, { phone: '819-555-0101' }, 'sign_in', 'sign_in')).newAccount).toBe(false);
+    expect((await c.auth.verify(ch, DEMO_CODE, { phone: '819-555-0199' }, 'sign_in', 'sign_up')).newAccount).toBe(true);
+  });
+
   it('refreshes once on 401 for parallel requests and retries them', async () => {
     let refreshes = 0;
     const store = memoryStore({ ...tokens(1), expires_at: Date.now() + 600_000 } as Session);

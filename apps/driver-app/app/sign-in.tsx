@@ -11,7 +11,7 @@ export default function SignIn() {
   const insets = useSafeAreaInsets();
   return (
     <SignInScreen
-      api={api} s={s} subtitle={s.auth.phoneSubDriver} locale={locale === 'en' ? 'en-CA' : 'fr-CA'} supportEmail={SUPPORT_EMAIL}
+      api={api} s={s} subtitles={{ sign_in: s.auth.signInSubDriver, sign_up: s.auth.signUpSubDriver }} locale={locale === 'en' ? 'en-CA' : 'fr-CA'} supportEmail={SUPPORT_EMAIL}
       onSignedIn={() => { refresh().catch(() => undefined); }}
       hero={<DriverAuthHero s={s} />} insetTop={insets.top} language={{ value: locale, onChange: setLocale }}
     />

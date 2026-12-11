@@ -216,7 +216,15 @@ const StartBody = z.object({
   /** `recover`: "I lost access to my phone number". Email only; opens an existing account, never creates one. */
   purpose: z.enum(['sign_in', 'recover']).default('sign_in'),
 }).refine((b) => !!b.phone !== !!b.email, { message: 'Give either phone or email' });
-const VerifyBody = z.object({ challenge_id: z.string().uuid(), code: z.string().regex(/^\d{6}$/) });
+const VerifyBody = z.object({
+  challenge_id: z.string().uuid(), code: z.string().regex(/^\d{6}$/),
+  /**
+   * What the person chose on the first screen. `sign_in`: open an existing account only; when none uses
+   * this number or email the answer is 404 `no_account` and the code stays usable, so "Create my account"
+   * can send it again with `sign_up`. `sign_up` (or nothing, as older apps send): open or create.
+   */
+  intent: z.enum(['sign_in', 'sign_up']).optional(),
+});
 const RefreshBody = z.object({ refresh_token: z.string().min(10).max(200) });
 const ProfileBody = z.object({ full_name: z.string().trim().min(1).max(120).optional(), locale: z.enum(['fr-CA', 'en-CA']).optional() });
 
@@ -358,7 +366,7 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
    */
   async function consumeChallenge(challengeId: string, code: string, expect: { purposes?: CodePurpose[]; userId?: string } = {}):
     Promise<
-      | { ok: true; channel: 'sms' | 'email'; destination: string; app_role: AppRole; purpose: CodePurpose }
+      | { ok: true; id: string; channel: 'sms' | 'email'; destination: string; app_role: AppRole; purpose: CodePurpose }
       | { ok: false; error: 'code_expired' } | { ok: false; error: 'wrong_code'; attempts_left: number }> {
     // Count the attempt first, atomically, so parallel guesses can't exceed the limit.
     const { rows } = await db.query(
@@ -372,7 +380,7 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
     if (!safeEqualHex(ch.code_hash, codeHash(ch.id, code))) return { ok: false, error: 'wrong_code', attempts_left: Math.max(0, MAX_ATTEMPTS - ch.attempts) };
     const consumed = await db.query(`UPDATE otp_challenges SET consumed_at = $2 WHERE id = $1 AND consumed_at IS NULL`, [ch.id, now()]);
     if (!consumed.rowCount) return { ok: false, error: 'code_expired' };
-    return { ok: true, channel: ch.channel, destination: ch.destination, app_role: ch.app_role, purpose: ch.purpose };
+    return { ok: true, id: ch.id, channel: ch.channel, destination: ch.destination, app_role: ch.app_role, purpose: ch.purpose };
   }
 
   /** Sends 400 for a failed code: expired, or wrong with the attempts left (0 means ask for a new code). */
@@ -419,6 +427,12 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
       const el = await eligibility(owner.id, role);
       if (!el.ok) return reply.status(403).send({ error: el.error });
       return { ...(await issue(owner.id, role, el.staffRole, req.headers['user-agent'])), recovered: true, new_account: false };
+    }
+    if (!user && body.intent === 'sign_in' && role !== 'admin') {
+      // "Sign in" with a number no account uses. Saying so is safe: the caller has just proved they own it.
+      // Give the code back (the try still counts) so "Create my account" can use it without a new text.
+      await db.query(`UPDATE otp_challenges SET consumed_at = NULL WHERE id = $1`, [ch.id]);
+      return reply.status(404).send({ error: 'no_account' });
     }
     if (!user) {
       // Staff accounts are created by an existing admin, never by signing in.

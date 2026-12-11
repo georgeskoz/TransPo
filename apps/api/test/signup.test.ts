@@ -16,9 +16,9 @@ describe.skipIf(!url)('sign-up and recovery (PostGIS)', () => {
     auth: { secret: 'signup-test-secret-signup-test-secret-12', sender: { async send(m) { sent.push(m); } }, now: () => clock, resendCooldownSeconds: 30 },
     requireRiderEmail: true,
   });
-  const P1 = '+18195550781', P2 = '+18195550782', P3 = '+18195550783', P4 = '+18195550784', P5 = '+18195550785';
+  const P1 = '+18195550781', P2 = '+18195550782', P3 = '+18195550783', P4 = '+18195550784', P5 = '+18195550785', P6 = '+18195550786';
   const E1 = 'su-one@transpo.test', E2 = 'su-two@transpo.test', E3 = 'su-unconfirmed@transpo.test';
-  const all = [P1, P2, P3, P4, P5, E1, E2, E3];
+  const all = [P1, P2, P3, P4, P5, P6, E1, E2, E3];
 
   async function cleanup() {
     await db.query(`DELETE FROM otp_challenges WHERE destination = ANY($1)`, [all]);
@@ -31,11 +31,11 @@ describe.skipIf(!url)('sign-up and recovery (PostGIS)', () => {
   const bearer = (t: string) => ({ authorization: `Bearer ${t}` });
   const lastCode = () => sent.at(-1)!.code;
   const wrongFor = (c: string) => (c === '000000' ? '111111' : '000000');
-  async function signIn(who: object, role = 'rider', extra: object = {}) {
+  async function signIn(who: object, role = 'rider', extra: object = {}, intent?: 'sign_in' | 'sign_up') {
     tick(31);
     const s = await post('/v1/auth/otp/start', { ...who, role, ...extra });
     expect(s.statusCode).toBe(201);
-    return post('/v1/auth/otp/verify', { challenge_id: s.json().challenge_id, code: lastCode() });
+    return post('/v1/auth/otp/verify', { challenge_id: s.json().challenge_id, code: lastCode(), ...(intent ? { intent } : {}) });
   }
 
   it('makes people wait between codes and says for how long', async () => {
@@ -64,6 +64,29 @@ describe.skipIf(!url)('sign-up and recovery (PostGIS)', () => {
     const ok = await post('/v1/auth/otp/verify', { challenge_id: s.challenge_id, code: lastCode() });
     expect(ok.json()).toMatchObject({ new_account: true, user: { phone: P2, phone_verified: true, email_verified: false } });
     expect((await signIn({ phone: P2 })).json().new_account).toBe(false);
+  });
+
+  it('"Sign in" never creates an account, and the same code then works for "Create account"', async () => {
+    tick(31);
+    const s = (await post('/v1/auth/otp/start', { phone: P6, role: 'rider' })).json();
+    const code = lastCode();
+    const none = await post('/v1/auth/otp/verify', { challenge_id: s.challenge_id, code, intent: 'sign_in' });
+    expect(none.statusCode).toBe(404);
+    expect(none.json()).toEqual({ error: 'no_account' });
+    expect((await db.query(`SELECT 1 FROM users WHERE phone_e164 = $1`, [P6])).rowCount).toBe(0);
+    // A wrong code never reveals whether an account exists.
+    tick(31);
+    const s2 = (await post('/v1/auth/otp/start', { phone: P6, role: 'rider' })).json();
+    expect((await post('/v1/auth/otp/verify', { challenge_id: s2.challenge_id, code: wrongFor(lastCode()), intent: 'sign_in' })).json().error).toBe('wrong_code');
+    // "Create my account" with the first code, no new text needed.
+    const created = await post('/v1/auth/otp/verify', { challenge_id: s.challenge_id, code, intent: 'sign_up' });
+    expect(created.statusCode).toBe(200);
+    expect(created.json()).toMatchObject({ new_account: true, user: { phone: P6 } });
+    // Used up now.
+    expect((await post('/v1/auth/otp/verify', { challenge_id: s.challenge_id, code, intent: 'sign_up' })).json().error).toBe('code_expired');
+    // Next time "Sign in" opens it; "Create account" with a known number signs in too.
+    expect((await signIn({ phone: P6 }, 'rider', {}, 'sign_in')).json()).toMatchObject({ new_account: false, user: { phone: P6 } });
+    expect((await signIn({ phone: P6 }, 'rider', {}, 'sign_up')).json()).toMatchObject({ new_account: false });
   });
 
   it('records consent to the legal documents', async () => {
