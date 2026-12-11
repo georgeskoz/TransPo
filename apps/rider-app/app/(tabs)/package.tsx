@@ -104,8 +104,11 @@ export default function PackageScreen() {
         <Field label={s.weight} value={weight} onChangeText={setWeight} keyboardType="decimal-pad"
           error={weight && !weightOk ? `${s.errors.pattern} (≤ ${MAX_KG} kg)` : undefined} />
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-          <Text style={{ fontSize: 15 }}>{s.express}</Text>
-          <Switch value={express} onValueChange={setExpress} />
+          <View style={{ flex: 1, paddingRight: 12 }}>
+            <Text style={{ fontSize: 15 }}>{s.express}</Text>
+            <Text style={{ fontSize: 13, color: colors.muted }}>{s.expressHint}</Text>
+          </View>
+          <Switch value={express} onValueChange={setExpress} accessibilityLabel={s.express} accessibilityHint={s.expressHint} />
         </View>
       </Card>
 
