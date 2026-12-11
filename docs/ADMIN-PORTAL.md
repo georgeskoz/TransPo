@@ -36,7 +36,7 @@ Run it locally: `NEXT_PUBLIC_DEMO_MODE=1 pnpm --filter @transpo/admin-portal dev
 | --- | --- | --- |
 | Operations | Dashboard `/` | Today's trips and money, trips running now, work waiting (drivers, documents, disputes), system status |
 | | Live map `/live` | Drivers online (free, on a trip, no signal for 2 min) and open trips on a map, refreshed every 5 s; click to see pickup and drop-off, open the trip or the driver |
-| | Trips `/trips` | Search by id, phone, name or address; filters; trip detail with meter check and GPS trail |
+| | Trips `/trips` | Search by id, phone, name or address; filters; trip detail with meter check and GPS trail; **manual dispatch** before pickup: give the trip to a chosen online driver (same rules as automatic dispatch: working mode, free, pickup-side taxi licence), search again without the current driver, or cancel for the rider (reason required, card hold released); every action logged with who and why |
 | | Deliveries `/trips?s=parcel` | Same, parcels only |
 | | Riders `/people` | Find a person, open their trips; disable / enable sign-in, delete the account (requests outside the app) |
 | Drivers | Drivers `/drivers` | Approve or suspend, GST/QST mode per driver; waiting count in the side bar |
@@ -59,4 +59,4 @@ Still missing for a comfortable launch with Pro Taxi; each needs API work as wel
    It only shows; dispatch stays automatic (see 4).
 2. ~~Driver profile page~~, ~~staff management~~, ~~disable / delete accounts~~: done (PR 2).
 3. ~~Payouts report~~: done (PR 4, `GET /v1/admin/reports/payouts`, page `/payouts`).
-4. **Dispatch help**: assign or re-dispatch a trip by hand, contact the driver or rider.
+4. ~~Dispatch help~~: done (PR 5, `apps/api/src/admin-dispatch.ts`, migration 0015 `trip_staff_actions`). Staff phone the driver or rider themselves; numbers are on the trip.
