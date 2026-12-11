@@ -4,6 +4,7 @@ import Link from "next/link";
 import { errorText, money, type AdminPerson } from "@transpo/client";
 import { adminClient } from "../api";
 import { tag, useLang } from "../i18n";
+import { AccountActions } from "./account-actions";
 
 export default function PeoplePage() {
   const { lang, t } = useLang();
@@ -12,6 +13,7 @@ export default function PeoplePage() {
   const [q, setQ] = useState("");
   const [rows, setRows] = useState<AdminPerson[]>();
   const [error, setError] = useState<string>();
+  const [notice, setNotice] = useState<string>();
 
   async function search(e?: React.FormEvent) {
     e?.preventDefault();
@@ -32,6 +34,7 @@ export default function PeoplePage() {
         <button type="submit" disabled={q.trim().length < 2}>{t.common.search}</button>
       </form>
       {error ? <div className="banner danger">{t.common.api} : {error}</div> : null}
+      {notice ? <div className="banner">{notice}</div> : null}
       {rows ? (
         <div className="card">
           <table>
@@ -51,7 +54,8 @@ export default function PeoplePage() {
                   <td>{date(p.last_trip_at)}</td>
                   <td style={{ whiteSpace: "nowrap" }}>
                     <Link href={`/trips?rider=${p.id}`}>{p_.theirTrips}</Link>
-                    {p.driver_id ? <> · <Link href={`/trips?driver=${p.driver_id}`}>{p_.asDriver}</Link></> : null}
+                    {p.driver_id ? <> · <Link href={`/trips?driver=${p.driver_id}`}>{p_.asDriver}</Link> · <Link href={`/driver?id=${p.driver_id}`}>{p_.profile}</Link></> : null}
+                    {!p.deleted_at ? <div style={{ marginTop: 6 }}><AccountActions person={{ id: p.id, name: p.full_name ?? p.phone ?? p.email ?? "", disabled_at: p.disabled_at }} onDone={(m) => { setNotice(m); void search(); }} /></div> : null}
                   </td>
                 </tr>
               ))}

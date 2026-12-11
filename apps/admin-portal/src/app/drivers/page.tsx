@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { errorText, type AdminDriver, type DriverAccountStatus, type TaxRemitterMode } from "@transpo/client";
 import { adminClient } from "../api";
 import { tag, useLang } from "../i18n";
@@ -70,7 +71,7 @@ export default function DriversPage() {
           <tbody>
             {(rows ?? []).map((d) => (
               <tr key={d.id}>
-                <td>{d.full_name ?? "—"}<br /><span className="sub">{d.phone ?? d.id.slice(0, 8)}</span></td>
+                <td><Link href={`/driver?id=${d.id}`}><strong>{d.full_name ?? "—"}</strong></Link><br /><span className="sub">{d.phone ?? d.id.slice(0, 8)}</span></td>
                 <td>{CLASS_LABEL[d.driver_class]} · {d.vehicle_type}</td>
                 <td>{d_.docs(d.documents_verified, d.documents_pending, d.documents_rejected)}</td>
                 <td>{d.driver_class === "delivery_only" ? "—" : d.taxi_approved ? d_.unlocked : d_.no}</td>

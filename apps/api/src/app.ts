@@ -20,6 +20,7 @@ import { registerDocuments } from './documents';
 import { geoOptionsFromEnv, registerGeo, type GeoOptions } from './geo';
 import { opsOptionsFromEnv, registerOps, type OpsOptions } from './ops';
 import { registerSupport } from './support';
+import { registerAdminPeople } from './admin-people';
 import { purgeExpiredAccounts, registerAccountDeletion, retryPendingExternal } from './account-deletion';
 import { storeFromEnv, type ObjectStore } from './storage';
 import { PaymentsService, type MeterReading, type PaymentsConfig, type TripRow as PaymentTripRow } from './payments/service';
@@ -404,6 +405,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
 
   registerDocuments(app, { db: opts.db, store });
   registerSupport(app, { db: opts.db });
+  registerAdminPeople(app, { db: opts.db });
   registerConsents(app, { db: opts.db });
   registerContactChange(app, { db: opts.db, auth });
   const deletionDeps = {

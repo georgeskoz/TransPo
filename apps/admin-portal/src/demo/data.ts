@@ -80,7 +80,7 @@ export const drivers: DemoDriver[] = DRIVER_NAMES.map((full_name, i) => {
     vehicle_type: delivery ? "car" : i === 5 ? "minivan" : "sedan",
     status: pending ? "pending_review" : suspended ? "suspended" : "approved",
     taxi_approved: !pending && !suspended && !delivery,
-    active_mode: pending || suspended ? "off" : i % 3 === 0 ? "off" : delivery ? "delivery" : "both",
+    active_mode: pending || suspended || i % 3 === 0 ? "offline" : delivery ? "parcel" : "both",
     created_at: iso(NOW - (pending ? (i - 10) * DAY : (120 - i * 6) * DAY)),
     documents_verified: pending ? (i === 11 ? 2 : 0) : delivery ? 3 : 6,
     documents_pending: pending ? (i === 11 ? 2 : 4) : 0,

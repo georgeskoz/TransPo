@@ -13,6 +13,12 @@ const fail = (status: number, error: string, extra: Json = {}) => ok({ error, ..
 const later = () => new Promise((r) => setTimeout(r, 120 + Math.random() * 180));
 
 let staffEmail = "demo@transpo.site";
+/** Accounts disabled in this demo session (user id -> when). */
+const disabledUsers = new Map<string, string>();
+const staffList = [
+  { user_id: "demo-staff", email: "", full_name: null as string | null, staff_role: "admin" as "admin" | "reviewer", created_at: "2026-11-01T14:00:00.000Z", disabled_at: null, last_seen_at: new Date().toISOString() },
+  { user_id: "staff-2", email: "repartition@protaxi.example", full_name: "Répartition Pro Taxi", staff_role: "reviewer" as "admin" | "reviewer", created_at: "2026-11-20T14:00:00.000Z", disabled_at: null, last_seen_at: new Date(Date.now() - 2 * 3600_000).toISOString() },
+];
 const session = () => ({
   access_token: "demo", refresh_token: "demo", role: "admin", expires_in: 30 * 86_400,
   user: { id: "demo-staff", phone: null, email: staffEmail, full_name: null, locale: "fr-CA", staff_role: "admin", driver_id: null },
@@ -116,6 +122,7 @@ function feeReport(period: string): PlatformFeeReport {
   };
 }
 
+const VERIFIED_DOCS = ["Permis de conduire classe 4C (SAAQ)", "Attestation d’antécédents judiciaires", "Formation chauffeur de taxi (CTQ)", "Preuve d’assurance du véhicule", "Inspection mécanique SAAQ", "Immatriculation du véhicule"];
 const $ = (c: number) => (c / 100).toFixed(2).replace(".", ",");
 function quebecReport(kind: QuebecReportKind, period: string): QuebecReport {
   const qc = trips.filter((t) => t.market === "CA-QC" && inPeriod(t.requested_at, period));
@@ -198,12 +205,56 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
     return ok({ id: t.id, version: t.version });
   }
 
+  if ((m = /^\/v1\/admin\/drivers\/([^/]+)$/.exec(p))) {
+    const d = drivers.find((x) => x.id === m![1]); if (!d) return fail(404, "driver_not_found");
+    const { vehicle: _v, market, online: _o, ...base } = d;
+    const mine = trips.filter((t) => t.driver_id === d.id);
+    const recent = mine.filter((t) => Date.parse(t.requested_at) > Date.now() - 30 * 86_400_000);
+    const done = recent.filter((t) => t.status === "completed");
+    const car = vehicles.find((v) => v.driver_id === d.id)?.vehicle ?? null;
+    const docs = [
+      ...permits.filter((x) => x.driver_id === d.id).map((x) => ({ id: x.id, jurisdiction_code: x.jurisdiction_code, permit_type: x.permit_type, status: x.status, expires_at: x.expires_at, created_at: x.created_at, reviewed_at: null, review_note: x.review_note, has_document: true })),
+      ...Array.from({ length: d.documents_verified }, (_, i) => ({ id: `${d.id}-v${i}`, jurisdiction_code: market === "CA-QC" ? "CA-QC" : "CA-ON-OTTAWA", permit_type: VERIFIED_DOCS[i % VERIFIED_DOCS.length]!, status: "verified", expires_at: new Date(Date.now() + (i === 2 ? 20 : 150 + i * 60) * 86_400_000).toISOString().slice(0, 10), created_at: d.created_at, reviewed_at: d.created_at, review_note: null, has_document: true })),
+    ];
+    const userId = `u-${d.id}`;
+    return ok({
+      driver: { ...base, user_id: userId, email: null, locale: "fr-CA", disabled_at: disabledUsers.get(userId) ?? null, gst_hst_number: d.tax_remitter === "driver" ? "765432109 RT0001" : null, qst_number: d.tax_remitter === "driver" ? "1098765432 TQ0001" : null, licence_file_number: vehicles.find((v) => v.driver_id === d.id)?.licence_file_number ?? null, registered_at: d.status === "approved" ? d.created_at : null, struck_off_at: null, home_jurisdiction: market },
+      documents: docs, vehicle: car,
+      stats: { completed: mine.filter((t) => t.status === "completed").length, completed_30d: done.length, cancelled_30d: recent.filter((t) => t.status === "cancelled").length, charged_30d_cents: done.reduce((a, t) => a + t.charged_cents!, 0), fee_30d_cents: done.reduce((a, t) => a + t.fee_cents, 0), last_trip_at: mine[0]?.requested_at ?? null },
+      payouts: { paid_30d_cents: done.reduce((a, t) => a + t.charged_cents! - t.fee_cents + t.tip_cents, 0), held_cents: 0, failed: 0 },
+    });
+  }
+  if ((m = /^\/v1\/admin\/users\/([^/]+)\/(disable|enable)$/.exec(p))) {
+    if (m[1] === "demo-staff") return fail(409, "cannot_disable_self");
+    if (m[2] === "disable") disabledUsers.set(m[1]!, new Date().toISOString()); else disabledUsers.delete(m[1]!);
+    const asDriver = drivers.find((x) => `u-${x.id}` === m![1]);
+    if (asDriver && m[2] === "disable") { asDriver.active_mode = "offline"; asDriver.online = false; }
+    const r = riders.find((x) => x.id === m![1]); if (r) r.disabled_at = disabledUsers.get(m[1]!) ?? null;
+    return ok({ id: m[1], disabled_at: disabledUsers.get(m[1]!) ?? null });
+  }
+  if (p === "/v1/admin/staff" && method === "GET") return ok(staffList.map((x) => (x.user_id === "demo-staff" ? { ...x, email: staffEmail } : x)));
+  if (p === "/v1/admin/staff" && method === "POST") {
+    const email = String(body.email ?? "").trim().toLowerCase();
+    if (!email.includes("@")) return fail(400, "invalid_email");
+    const role = body.staff_role === "admin" ? "admin" : "reviewer";
+    const found = staffList.find((x) => (x.user_id === "demo-staff" ? staffEmail : x.email) === email);
+    if (found?.user_id === "demo-staff" && role !== "admin") return fail(409, "cannot_demote_self");
+    if (found) found.staff_role = role;
+    else staffList.push({ user_id: `staff-${Date.now()}`, email, full_name: null, staff_role: role, created_at: new Date().toISOString(), disabled_at: null, last_seen_at: null as unknown as string });
+    return ok({ user_id: found?.user_id ?? staffList.at(-1)!.user_id, email, staff_role: role });
+  }
+  if ((m = /^\/v1\/admin\/staff\/([^/]+)$/.exec(p))) {
+    if (m[1] === "demo-staff") return fail(409, "cannot_remove_self");
+    const i = staffList.findIndex((x) => x.user_id === m![1]); if (i < 0) return fail(404, "not_staff");
+    staffList.splice(i, 1);
+    return ok({ ok: true });
+  }
   if (p === "/v1/admin/drivers") return ok(drivers.filter((d) => !q.get("status") || d.status === q.get("status")).map(({ vehicle: _v, market: _m, online: _o, ...d }) => d));
   if ((m = /^\/v1\/admin\/drivers\/([^/]+)\/status$/.exec(p))) {
     const d = drivers.find((x) => x.id === m![1]); if (!d) return fail(404, "not_found");
     if (body.status === "approved" && d.documents_pending > 0) return fail(409, "documents_not_reviewed");
     d.status = body.status as typeof d.status;
-    if (d.status === "suspended") { d.active_mode = "off"; d.online = false; }
+    if (d.status === "suspended") { d.active_mode = "offline"; d.online = false; }
     d.taxi_approved = d.status === "approved" && d.driver_class !== "delivery_only" && d.documents_rejected === 0;
     return ok({ id: d.id, status: d.status, active_mode: d.active_mode, taxi_approved: d.taxi_approved });
   }
@@ -257,11 +308,14 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
     const s = (q.get("q") ?? "").toLowerCase().replace(/[\s()-]/g, "");
     const people = [
       ...riders,
-      ...drivers.map((d, i) => ({ id: `u-${d.id}`, full_name: d.full_name, phone: d.phone, email: null, locale: "fr-CA", created_at: d.created_at, disabled_at: null, deleted_at: null, driver_id: d.id, staff_role: null, trips: i % 4, last_trip_at: null, charged_cents: 0, cancelled: 0 })),
+      ...drivers.map((d, i) => ({ id: `u-${d.id}`, full_name: d.full_name, phone: d.phone, email: null, locale: "fr-CA", created_at: d.created_at, disabled_at: disabledUsers.get(`u-${d.id}`) ?? null, deleted_at: null, driver_id: d.id, staff_role: null, trips: i % 4, last_trip_at: null, charged_cents: 0, cancelled: 0 })),
     ];
     return ok(people.filter((r) => [r.id, r.full_name, r.phone, r.email].join(" ").toLowerCase().replace(/[\s()-]/g, "").includes(s)));
   }
   if ((m = /^\/v1\/admin\/users\/([^/]+)\/delete$/.exec(p))) {
+    if (trips.some((t) => (t.rider_id === m![1] || `u-${t.driver_id}` === m![1]) && ["requested", "matched", "arrived", "in_progress", "picked_up"].includes(t.status))) {
+      return fail(409, "cannot_delete_yet", { blockers: [{ code: "active_trip", trip_ids: [] }] });
+    }
     const r = riders.find((x) => x.id === m![1]); if (r) r.deleted_at = new Date().toISOString();
     return ok({ ok: true });
   }
