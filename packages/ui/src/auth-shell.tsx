@@ -43,18 +43,18 @@ export function AuthShell({ hero, insetTop = 0, language, children }: AuthShellP
 }
 
 /** FR | EN switch for the dark band. */
-export function LanguagePill({ value, onChange }: { value: 'fr' | 'en'; onChange: (v: 'fr' | 'en') => void }) {
+export function LanguagePill({ value, onChange, light = false }: { value: 'fr' | 'en'; onChange: (v: 'fr' | 'en') => void; light?: boolean }) {
   return (
-    <View style={st.pill} accessibilityRole="radiogroup">
+    <View style={[st.pill, light && { backgroundColor: colors.line }]} accessibilityRole="radiogroup">
       {(['fr', 'en'] as const).map((l) => {
         const on = l === value;
         return (
           <Pressable
             key={l} onPress={() => onChange(l)} hitSlop={6}
             accessibilityRole="radio" accessibilityState={{ selected: on }} accessibilityLabel={l === 'fr' ? 'Français' : 'English'}
-            style={[st.pillItem, on && st.pillOn]}
+            style={[st.pillItem, on && st.pillOn, on && light && { backgroundColor: colors.brand }]}
           >
-            <Text style={[st.pillText, on && st.pillTextOn]}>{l.toUpperCase()}</Text>
+            <Text style={[st.pillText, light && { color: colors.muted }, on && st.pillTextOn, on && light && { color: '#fff' }]}>{l.toUpperCase()}</Text>
           </Pressable>
         );
       })}
@@ -108,5 +108,27 @@ const st = StyleSheet.create({
   title: { fontSize: 26, fontWeight: '800', color: colors.ink, letterSpacing: -0.3 },
   sub: { fontSize: 16, color: colors.muted, lineHeight: 23 },
   note: { borderRadius: radius - 2, paddingVertical: space(3), paddingHorizontal: space(4) },
+  bar: { flexDirection: 'row', alignItems: 'center', gap: space(3), paddingHorizontal: space(4), paddingBottom: space(3), backgroundColor: colors.card, borderBottomWidth: 1, borderBottomColor: colors.line },
+  back: { minHeight: 40, paddingHorizontal: space(3), borderRadius: 999, backgroundColor: colors.brandSoft, justifyContent: 'center' },
+  backText: { color: colors.brand, fontSize: 16, fontWeight: '800' },
+  barTitle: { flex: 1, fontSize: 16, fontWeight: '700', color: colors.ink },
   section: { fontSize: 13, fontWeight: '800', color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.8 },
 });
+
+/**
+ * Bar at the top of full-screen pages opened over others (legal documents, tracking): clear of the
+ * status bar, with a large Back button so there is always a way out.
+ */
+export function TopBar({ insetTop = 0, backLabel, onBack, title, right }: {
+  insetTop?: number; backLabel: string; onBack: () => void; title?: string; right?: React.ReactNode;
+}) {
+  return (
+    <View style={[st.bar, { paddingTop: insetTop + space(2) }]}>
+      <Pressable onPress={onBack} accessibilityRole="button" accessibilityLabel={backLabel} hitSlop={10} style={({ pressed }) => [st.back, pressed && { opacity: 0.6 }]}>
+        <Text style={st.backText}>‹  {backLabel}</Text>
+      </Pressable>
+      {title ? <Text style={st.barTitle} numberOfLines={1}>{title}</Text> : <View style={{ flex: 1 }} />}
+      {right}
+    </View>
+  );
+}

@@ -28,6 +28,8 @@ function Gate() {
         <Stack.Screen name="(tabs)" />
       </Stack.Protected>
       <Stack.Screen name="track/[token]" />
+      {/* Over sign-up or the Account tab; swipe right or "Back" returns with what was typed. */}
+      <Stack.Screen name="legal/[doc]" options={{ gestureEnabled: true, fullScreenGestureEnabled: true }} />
     </Stack>
   );
 }

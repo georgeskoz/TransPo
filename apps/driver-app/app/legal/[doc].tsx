@@ -1,4 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { LegalScreen } from '@transpo/ui/src/legal';
 import { useDriver } from '@/src/driver-context';
 
@@ -6,5 +7,6 @@ import { useDriver } from '@/src/driver-context';
 export default function LegalDocumentScreen() {
   const { doc } = useLocalSearchParams<{ doc: string }>();
   const { locale, setLocale } = useDriver();
-  return <LegalScreen id={doc} locale={locale} setLocale={setLocale} onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))} />;
+  const insets = useSafeAreaInsets();
+  return <LegalScreen id={doc} locale={locale} setLocale={setLocale} insetTop={insets.top} onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))} />;
 }

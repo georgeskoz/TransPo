@@ -6,7 +6,8 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { legalDoc, legalText, requiredLegalDocs, type LegalDocId, type LegalRole } from '@transpo/client';
-import { Banner, Card, Label, Screen, Segmented, colors, space } from './index';
+import { Banner, Button, Card, Label, Screen, colors, space } from './index';
+import { LanguagePill, TopBar } from './auth-shell';
 
 /** Inline **bold** and `code`. */
 function Inline({ text, style }: { text: string; style?: object }) {
@@ -112,17 +113,20 @@ const st = StyleSheet.create({
 });
 
 /** Full-screen reader used by the /legal/[doc] route of both apps (works signed out, from sign-up). */
-export function LegalScreen({ id, locale, setLocale, onBack }: {
-  id: string | undefined; locale: 'fr' | 'en'; setLocale: (l: 'fr' | 'en') => void; onBack: () => void;
+export function LegalScreen({ id, locale, setLocale, onBack, insetTop = 0 }: {
+  id: string | undefined; locale: 'fr' | 'en'; setLocale: (l: 'fr' | 'en') => void; onBack: () => void; insetTop?: number;
 }) {
   const doc = id ? legalDoc(id) : undefined;
+  const fr = locale === 'fr';
   return (
-    <Screen>
-      <Pressable onPress={onBack} accessibilityRole="button" style={{ paddingVertical: space(2) }}>
-        <Text style={st.linkText}>{locale === 'fr' ? '‹ Retour' : '‹ Back'}</Text>
-      </Pressable>
-      <Segmented value={locale} onChange={setLocale} options={[{ value: 'fr', label: 'Français' }, { value: 'en', label: 'English' }]} />
-      {doc ? <LegalDocumentView id={doc.id} locale={locale} /> : <Banner tone="danger" text={locale === 'fr' ? 'Document introuvable.' : 'Document not found.'} />}
-    </Screen>
+    <View style={{ flex: 1, backgroundColor: colors.bg }}>
+      <TopBar insetTop={insetTop} backLabel={fr ? 'Retour' : 'Back'} onBack={onBack} title={doc?.title[locale]}
+        right={<LanguagePill light value={locale} onChange={setLocale} />} />
+      <Screen>
+        {doc ? <LegalDocumentView id={doc.id} locale={locale} /> : <Banner tone="danger" text={fr ? 'Document introuvable.' : 'Document not found.'} />}
+        {/* At the end of a long text, no need to scroll back up to leave. */}
+        <Button title={fr ? 'Retour' : 'Back'} variant="secondary" onPress={onBack} />
+      </Screen>
+    </View>
   );
 }
