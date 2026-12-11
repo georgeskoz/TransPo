@@ -2,6 +2,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp, createPool, type RouteProvider } from '../src/app';
 import { JobBeats, opsOptionsFromEnv } from '../src/ops';
+import { staffLogin } from './staff-login';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 5_000, duration_s: 600 }; } };
@@ -39,8 +40,7 @@ describe.skipIf(!url)('operations checks (PostGIS)', () => {
     await db.query(`INSERT INTO users (id, phone_e164, email) VALUES ($1, '+18195550801', NULL), ($2, NULL, $3)
       ON CONFLICT (id) DO UPDATE SET email = EXCLUDED.email`, [USER.rider, USER.staff, email]);
     await db.query(`INSERT INTO staff_members (user_id) VALUES ($1) ON CONFLICT DO NOTHING`, [USER.staff]);
-    const { challenge_id, dev_code } = (await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { email, role: 'admin' } })).json();
-    const res = await app.inject({ method: 'POST', url: '/v1/auth/otp/verify', payload: { challenge_id, code: dev_code } });
+    const res = await staffLogin(app, db, email);
     admin = { authorization: `Bearer ${res.json().access_token}` };
   });
   afterAll(async () => {

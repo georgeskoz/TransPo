@@ -2,6 +2,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp, createPool } from '../src/app';
 import { normalizeEmail, normalizePhone, type OtpMessage } from '../src/auth';
+import { staffLogin } from './staff-login';
 
 describe('normalizePhone / normalizeEmail', () => {
   it('turns Canadian numbers into E.164', () => {
@@ -111,14 +112,13 @@ describe.skipIf(!url)('auth (PostGIS)', () => {
     expect((await post('/v1/auth/otp/start', { email: OUTSIDER, role: 'rider' })).statusCode).toBe(201);
   });
 
-  it('opens admin only to staff, and never creates staff accounts', async () => {
+  it('opens admin only to staff, by password, never by code', async () => {
     clock = new Date(clock.getTime() + 60 * 60_000);
-    const nope = await signIn({ email: 'Nobody-Here@transpo.test' }, 'admin');
-    expect(nope.json().error).toBe('not_staff');
+    expect((await post('/v1/auth/otp/start', { email: STAFF, role: 'admin' })).json().error).toBe('use_password');
+    expect((await post('/v1/auth/otp/start', { email: 'Nobody-Here@transpo.test', role: 'admin' })).json().error).toBe('use_password');
     expect((await db.query(`SELECT 1 FROM users WHERE email = 'nobody-here@transpo.test'`)).rowCount).toBe(0);
-    await db.query(`DELETE FROM otp_challenges WHERE destination = 'nobody-here@transpo.test'`);
 
-    const staff = await signIn({ email: STAFF.toUpperCase() }, 'admin');
+    const staff = await staffLogin(app, db, STAFF.toUpperCase());
     expect(staff.json()).toMatchObject({ role: 'admin', user: { staff_role: 'reviewer' } });
     expect((await app.inject({ url: '/v1/admin/tariffs', headers: bearer(staff.json().access_token) })).statusCode).toBe(200);
 

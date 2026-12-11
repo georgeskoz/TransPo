@@ -1,6 +1,7 @@
 // Staff tools about people: driver profile, disable / enable an account, staff list. Needs DATABASE_URL.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp, createPool, type RouteProvider } from '../src/app';
+import { staffLogin } from './staff-login';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 5_000, duration_s: 600 }; } };
@@ -22,6 +23,10 @@ describe.skipIf(!url)('admin people tools (PostGIS)', () => {
   const h: Record<'admin' | 'reviewer' | 'rider', Record<string, string>> = { admin: {}, reviewer: {}, rider: {} };
 
   async function signIn(who: { phone?: string; email?: string }, role: 'rider' | 'admin') {
+    if (role === 'admin') {
+      const res = await staffLogin(app, db, who.email!);
+      return { authorization: `Bearer ${res.json().access_token}`, refresh: res.json().refresh_token as string };
+    }
     const { challenge_id, dev_code } = (await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { ...who, role } })).json();
     const res = await app.inject({ method: 'POST', url: '/v1/auth/otp/verify', payload: { challenge_id, code: dev_code } });
     return { authorization: `Bearer ${res.json().access_token}`, refresh: res.json().refresh_token as string };
@@ -52,7 +57,7 @@ describe.skipIf(!url)('admin people tools (PostGIS)', () => {
       `INSERT INTO users (id, phone_e164, email, full_name) VALUES ($1, $5, NULL, 'Rose Peoplerider'), ($2, $6, NULL, 'Dina Peopledriver'),
               ($3, NULL, $7, 'Ada Admin'), ($4, NULL, $8, 'Rémi Reviewer')`,
       [U.rider, U.driver, U.admin, U.reviewer, PHONE.rider, PHONE.driver, EMAIL.admin, EMAIL.reviewer]);
-    await db.query(`INSERT INTO staff_members (user_id, staff_role) VALUES ($1, 'admin'), ($2, 'reviewer')`, [U.admin, U.reviewer]);
+    await db.query(`INSERT INTO staff_members (user_id, staff_role) VALUES ($1, 'super_admin'), ($2, 'reviewer')`, [U.admin, U.reviewer]);
     await db.query(`INSERT INTO drivers (id, user_id, driver_class, status, active_mode) VALUES ($1, $2, 'taxi_and_delivery', 'approved', 'parcel')`, [DRIVER, U.driver]);
     await db.query(`INSERT INTO driver_permits (driver_id, jurisdiction_id, permit_type, verified_status, expires_at) VALUES ($1, $2, 'saaq_class_4c', 'verified', '2027-06-30'), ($1, $2, 'insurance', 'pending', NULL)`, [DRIVER, j]);
     await db.query(
@@ -106,23 +111,88 @@ describe.skipIf(!url)('admin people tools (PostGIS)', () => {
     expect(e.json().disabled_at).toBeNull();
   });
 
-  it('lists, adds, changes and removes staff; admins only, never yourself', async () => {
+  it('only super admins manage staff; a new person gets a temporary password, shown once', async () => {
     const list = (await call('GET', '/v1/admin/staff', h.reviewer)).json();
     expect(list.map((s: any) => s.email)).toEqual(expect.arrayContaining([EMAIL.admin, EMAIL.reviewer]));
-    expect((await call('POST', '/v1/admin/staff', h.reviewer, { email: EMAIL.added })).json().error).toBe('admin_only');
+    expect(list.find((s: any) => s.email === EMAIL.admin)).toMatchObject({ staff_role: 'super_admin', has_password: true, locked: false });
+    expect((await call('POST', '/v1/admin/staff', h.reviewer, { email: EMAIL.added })).json().error).toBe('super_admin_only');
 
-    const add = (await call('POST', '/v1/admin/staff', h.admin, { email: 'People-New@Transpo.test', staff_role: 'reviewer' })).json();
-    expect(add).toMatchObject({ email: EMAIL.added, staff_role: 'reviewer' });
-    // The new person can now get a portal code.
-    expect((await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { email: EMAIL.added, role: 'admin' } })).statusCode).toBe(201);
+    const add = (await call('POST', '/v1/admin/staff', h.admin, { email: 'People-New@Transpo.test', full_name: 'Nina New', staff_role: 'reviewer' })).json();
+    expect(add).toMatchObject({ email: EMAIL.added, staff_role: 'reviewer', created: true });
+    expect(add.temporary_password).toMatch(/^[A-HJ-NP-Za-km-np-z2-9]{4}(-[A-HJ-NP-Za-km-np-z2-9]{4}){3}$/);
+    const row = (await db.query(`SELECT password_hash, must_change_password FROM staff_members WHERE user_id = $1`, [add.user_id])).rows[0];
+    expect(row.password_hash).toMatch(/^scrypt\$32768\$8\$3\$/);
+    expect(row.password_hash).not.toContain(add.temporary_password);
+    expect(row.must_change_password).toBe(true);
+    // No code for staff, ever.
+    expect((await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { email: EMAIL.added, role: 'admin' } })).json().error).toBe('use_password');
 
-    // Promoting the reviewer ends their portal session.
-    await call('POST', '/v1/admin/staff', h.admin, { email: EMAIL.reviewer, staff_role: 'admin' });
+    // First sign-in with the temporary password: only "choose your password" is open.
+    const login = (pw: string) => app.inject({ method: 'POST', url: '/v1/auth/staff/login', payload: { email: EMAIL.added, password: pw } });
+    const first = await login(add.temporary_password);
+    expect(first.json()).toMatchObject({ role: 'admin', must_change_password: true, user: { staff_role: 'reviewer', must_change_password: true, full_name: 'Nina New' } });
+    const temp = { authorization: `Bearer ${first.json().access_token}` };
+    expect((await call('GET', '/v1/admin/tariffs', temp)).json().error).toBe('password_change_required');
+    expect((await call('GET', '/v1/me', temp)).statusCode).toBe(200);
+    const change = (current: string, next: string) => app.inject({ method: 'POST', url: '/v1/auth/staff/password', headers: temp, payload: { current_password: current, new_password: next } });
+    expect((await change(add.temporary_password, 'short')).json().error).toBe('password_too_short');
+    expect((await change(add.temporary_password, 'aaaaaaaaaaaaaaaa')).json().error).toBe('password_too_simple');
+    expect((await change('not-the-password', 'Gatineau river 2027!')).json().error).toBe('wrong_password');
+    const changed = await change(add.temporary_password, 'Gatineau river 2027!');
+    expect(changed.json()).toMatchObject({ user: { must_change_password: false } });
+    expect((await call('GET', '/v1/admin/tariffs', { authorization: `Bearer ${changed.json().access_token}` })).statusCode).toBe(200);
+    expect((await call('GET', '/v1/me', temp)).statusCode).toBe(401); // the temporary session ended
+    expect((await login(add.temporary_password)).json().error).toBe('invalid_credentials');
+    expect((await login('Gatineau river 2027!')).json().must_change_password).toBe(false);
+
+    // Only a super admin resets a password. Your own: change it yourself.
+    expect((await call('POST', `/v1/admin/staff/${add.user_id}/password`, h.reviewer, {})).json().error).toBe('super_admin_only');
+    expect((await call('POST', `/v1/admin/staff/${U.admin}/password`, h.admin, {})).json().error).toBe('use_change_password');
+    expect((await call('POST', `/v1/admin/staff/${add.user_id}/password`, h.admin, { password: 'tiny' })).json().error).toBe('password_too_short');
+    const typed = await call('POST', `/v1/admin/staff/${add.user_id}/password`, h.admin, { password: 'Typed by Georges 99' });
+    expect(typed.json()).toEqual({ user_id: add.user_id }); // typed: nothing to show
+    expect((await login('Gatineau river 2027!')).json().error).toBe('invalid_credentials');
+    expect((await login('Typed by Georges 99')).json().must_change_password).toBe(true);
+
+    // Promoting the reviewer ends their portal session; an existing member keeps their password.
+    const promote = (await call('POST', '/v1/admin/staff', h.admin, { email: EMAIL.reviewer, staff_role: 'admin' })).json();
+    expect(promote).toMatchObject({ created: false, staff_role: 'admin' });
+    expect(promote).not.toHaveProperty('temporary_password');
     expect((await app.inject({ method: 'POST', url: '/v1/auth/refresh', payload: { refresh_token: h.reviewer.refresh } })).statusCode).toBe(401);
+    // A plain admin changes accounts but not staff.
+    const plainAdmin = await signIn({ email: EMAIL.reviewer }, 'admin');
+    expect((await call('POST', '/v1/admin/staff', plainAdmin, { email: EMAIL.added, staff_role: 'admin' })).json().error).toBe('super_admin_only');
 
-    expect((await call('POST', '/v1/admin/staff', h.admin, { email: EMAIL.admin, staff_role: 'reviewer' })).json().error).toBe('cannot_demote_self');
+    expect((await call('POST', '/v1/admin/staff', h.admin, { email: EMAIL.admin, staff_role: 'admin' })).json().error).toBe('cannot_demote_self');
     expect((await call('DELETE', `/v1/admin/staff/${U.admin}`, h.admin)).json().error).toBe('cannot_remove_self');
+    expect((await call('DELETE', `/v1/admin/staff/${add.user_id}`, plainAdmin)).json().error).toBe('super_admin_only');
     expect((await call('DELETE', `/v1/admin/staff/${add.user_id}`, h.admin)).json()).toEqual({ ok: true });
     expect((await call('DELETE', `/v1/admin/staff/${add.user_id}`, h.admin)).statusCode).toBe(404);
+    expect((await login('Typed by Georges 99')).json().error).toBe('invalid_credentials');
+  });
+
+  it('locks a staff account after 5 wrong passwords until a super admin resets it, and limits each address', async () => {
+    const add = (await call('POST', '/v1/admin/staff', h.admin, { email: EMAIL.added, staff_role: 'reviewer' })).json();
+    const login = (password: string, ip = '10.9.8.7') =>
+      app.inject({ method: 'POST', url: '/v1/auth/staff/login', payload: { email: EMAIL.added, password }, remoteAddress: ip });
+    await db.query(`DELETE FROM staff_login_attempts WHERE ip IN ('10.9.8.7', '10.9.8.8')`);
+    for (let i = 0; i < 4; i++) expect((await login('wrong password!!')).json().error).toBe('invalid_credentials');
+    const fifth = await login('wrong password!!');
+    expect(fifth.statusCode).toBe(423);
+    expect(fifth.json()).toMatchObject({ error: 'account_locked', retry_after: 900 });
+    expect((await login(add.temporary_password)).json().error).toBe('account_locked'); // even the right one
+    expect((await call('GET', '/v1/admin/staff', h.admin)).json().find((s: any) => s.user_id === add.user_id).locked).toBe(true);
+
+    const reset = (await call('POST', `/v1/admin/staff/${add.user_id}/password`, h.admin, {})).json();
+    expect((await login(reset.temporary_password)).statusCode).toBe(200);
+
+    // An unknown email answers like a wrong password, and creates nothing.
+    const ghost = await app.inject({ method: 'POST', url: '/v1/auth/staff/login', payload: { email: 'ghost@transpo.test', password: 'whatever-whatever' }, remoteAddress: '10.9.8.8' });
+    expect(ghost.json().error).toBe('invalid_credentials');
+    expect((await db.query(`SELECT 1 FROM users WHERE email = 'ghost@transpo.test'`)).rowCount).toBe(0);
+    // 20 failures from one address in 15 minutes: that address waits.
+    await db.query(`INSERT INTO staff_login_attempts (email, ip, ok) SELECT 'x@transpo.test', '10.9.8.8', false FROM generate_series(1, 19)`);
+    expect((await app.inject({ method: 'POST', url: '/v1/auth/staff/login', payload: { email: EMAIL.added, password: reset.temporary_password }, remoteAddress: '10.9.8.8' })).statusCode).toBe(429);
+    await db.query(`DELETE FROM staff_login_attempts WHERE ip IN ('10.9.8.7', '10.9.8.8')`);
   });
 });

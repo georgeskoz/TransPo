@@ -9,6 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { buildApp, createPool, type RouteProvider } from '../src/app';
 import { FakeGateway } from '../src/payments/fake-gateway';
+import { staffLogin } from './staff-login';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 2_000, duration_s: 300 }; } };
@@ -66,6 +67,11 @@ describe.skipIf(!url)('pilot smoke test: sign-up to refund', () => {
   const get = (path: string, headers: Record<string, string>) => app.inject({ method: 'GET', url: path, headers });
 
   async function signIn(dest: { phone?: string; email?: string }, role: 'rider' | 'driver' | 'admin') {
+    if (role === 'admin') {
+      const res = await staffLogin(app, db, dest.email!);
+      expect(res.statusCode).toBe(200);
+      return res.json().access_token as string;
+    }
     const start = await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { ...dest, role } });
     expect(start.statusCode).toBeLessThan(300);
     const { challenge_id, dev_code } = start.json();

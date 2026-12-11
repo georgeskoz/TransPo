@@ -1,28 +1,41 @@
 /**
  * Sign-in and sessions.
  *
- * Passwordless: the user asks for a 6-digit code by SMS (phone) or email, then trades it for
+ * Riders and drivers are passwordless: they ask for a 6-digit code by SMS (phone) or email, then trade it for
  * - an access token: a JWT valid 15 minutes, sent as `Authorization: Bearer <token>`;
  * - a refresh token: "<session id>.<secret>", valid 60 days, replaced on every refresh.
  *
  * Each session belongs to one app role (rider, driver or admin). The same person can hold a rider and a
  * driver session at once, but a rider token never opens driver or admin endpoints. Nobody can sign up as
  * an admin: only users listed in `staff_members` can open an admin session.
+ *
+ * Staff (admin portal) are the exception: they sign in with an email and a password that a super admin
+ * set for them (POST /v1/auth/staff/login). No codes and no "forgot password" for staff: a super admin
+ * resets it (see admin-people.ts). A temporary password opens only the "choose your password" page.
  */
 import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { SignJWT, jwtVerify } from 'jose';
 import { z } from 'zod';
+import { hashPassword, passwordProblem, verifyPassword, PASSWORD_MAX } from './staff-password';
 
 export type AppRole = 'rider' | 'driver' | 'admin';
+/** super_admin: everything, and the only one who manages staff and their passwords. admin: everything else. reviewer: looks, reviews documents. */
+export type StaffRole = 'super_admin' | 'admin' | 'reviewer';
 
 export interface AuthContext {
   userId: string;
   role: AppRole;
   sessionId: string;
-  staffRole?: 'admin' | 'reviewer';
+  staffRole?: StaffRole;
+  /** Staff signed in with a temporary password: only /v1/me, the password change and sign-out work. */
+  mustChangePassword?: boolean;
 }
+
+/** Admin or super admin: may change accounts, settings and money. */
+export const isAdminStaff = (a: Pick<AuthContext, 'staffRole'>) => a.staffRole === 'admin' || a.staffRole === 'super_admin';
+export const isSuperAdmin = (a: Pick<AuthContext, 'staffRole'>) => a.staffRole === 'super_admin';
 
 declare module 'fastify' {
   interface FastifyRequest { auth?: AuthContext }
@@ -72,6 +85,11 @@ const MAX_ATTEMPTS = 5;
 const MAX_CODES_PER_WINDOW = 5; // per destination
 const CODE_WINDOW_MIN = 15;
 const DEFAULT_RESEND_COOLDOWN_S = 30;
+/** Staff portal: wrong passwords in a row before the account locks, and for how long. */
+export const STAFF_MAX_FAILURES = 5;
+export const STAFF_LOCK_MIN = 15;
+/** Staff portal: failed sign-ins from one address in STAFF_LOCK_MIN minutes before it is refused (429). */
+export const STAFF_MAX_FAILURES_PER_IP = 20;
 const ISSUER = 'transpo';
 const AUDIENCE = 'transpo-api';
 
@@ -225,6 +243,8 @@ const VerifyBody = z.object({
    */
   intent: z.enum(['sign_in', 'sign_up']).optional(),
 });
+const StaffLoginBody = z.object({ email: z.string().max(254), password: z.string().min(1).max(PASSWORD_MAX) });
+const StaffPasswordBody = z.object({ current_password: z.string().min(1).max(PASSWORD_MAX), new_password: z.string().max(PASSWORD_MAX + 1) });
 const RefreshBody = z.object({ refresh_token: z.string().min(10).max(200) });
 const ProfileBody = z.object({ full_name: z.string().trim().min(1).max(120).optional(), locale: z.enum(['fr-CA', 'en-CA']).optional() });
 
@@ -236,7 +256,7 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
   const codeHash = (challengeId: string, code: string) => createHmac('sha256', opts.secret).update(`${challengeId}:${code}`).digest('hex');
 
   async function accessToken(a: AuthContext) {
-    return new SignJWT({ role: a.role, sid: a.sessionId, ...(a.staffRole ? { staff: a.staffRole } : {}) })
+    return new SignJWT({ role: a.role, sid: a.sessionId, ...(a.staffRole ? { staff: a.staffRole } : {}), ...(a.mustChangePassword ? { pwc: true } : {}) })
       .setProtectedHeader({ alg: 'HS256' })
       .setSubject(a.userId)
       .setIssuer(ISSUER)
@@ -247,14 +267,15 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
   }
 
   /** Who this user is allowed to be in the requested app. */
-  async function eligibility(userId: string, role: AppRole): Promise<{ ok: true; staffRole?: AuthContext['staffRole'] } | { ok: false; error: string }> {
+  type Eligible = { ok: true; staffRole?: StaffRole; mustChangePassword?: boolean };
+  async function eligibility(userId: string, role: AppRole): Promise<Eligible | { ok: false; error: string }> {
     const u = (await db.query(`SELECT disabled_at FROM users WHERE id = $1`, [userId])).rows[0];
     if (!u) return { ok: false, error: 'account_not_found' };
     if (u.disabled_at) return { ok: false, error: 'account_disabled' };
     if (role === 'admin') {
-      const s = (await db.query(`SELECT staff_role FROM staff_members WHERE user_id = $1`, [userId])).rows[0];
+      const s = (await db.query(`SELECT staff_role, must_change_password FROM staff_members WHERE user_id = $1`, [userId])).rows[0];
       if (!s) return { ok: false, error: 'not_staff' };
-      return { ok: true, staffRole: s.staff_role };
+      return { ok: true, staffRole: s.staff_role, mustChangePassword: s.must_change_password };
     }
     if (role === 'driver') {
       const d = (await db.query(`SELECT status FROM drivers WHERE user_id = $1`, [userId])).rows[0];
@@ -263,7 +284,7 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
     return { ok: true };
   }
 
-  async function issue(userId: string, role: AppRole, staffRole: AuthContext['staffRole'], userAgent?: string) {
+  async function issue(userId: string, role: AppRole, el: Omit<Eligible, 'ok'>, userAgent?: string) {
     const secret = randomBytes(32).toString('base64url');
     const expires = new Date(now().getTime() + REFRESH_TTL_DAYS * 86_400_000);
     const { rows } = await db.query(
@@ -271,7 +292,7 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
        VALUES ($1, $2, $3, $4, $5, $6, $6) RETURNING id`,
       [userId, role, sha256(secret), userAgent?.slice(0, 300) ?? null, expires, now()]);
     const sessionId = rows[0].id as string;
-    return tokens({ userId, role, sessionId, staffRole }, `${sessionId}.${secret}`);
+    return tokens({ userId, role, sessionId, staffRole: el.staffRole, mustChangePassword: el.mustChangePassword }, `${sessionId}.${secret}`);
   }
 
   async function tokens(a: AuthContext, refresh: string) {
@@ -280,7 +301,7 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
 
   async function profile(userId: string) {
     const { rows } = await db.query(
-      `SELECT u.id, u.phone_e164 AS phone, u.email, u.full_name, u.locale, s.staff_role, d.id AS driver_id,
+      `SELECT u.id, u.phone_e164 AS phone, u.email, u.full_name, u.locale, s.staff_role, s.must_change_password, d.id AS driver_id,
               (u.phone_verified_at IS NOT NULL) AS phone_verified, (u.email_verified_at IS NOT NULL) AS email_verified
          FROM users u LEFT JOIN staff_members s ON s.user_id = u.id LEFT JOIN drivers d ON d.user_id = u.id
         WHERE u.id = $1`, [userId]);
@@ -298,10 +319,18 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
       // A signed-out or deleted account's session is gone at once, not when its 15-minute token runs out.
       const live = await db.query(`SELECT 1 FROM auth_sessions WHERE id = $1 AND revoked_at IS NULL`, [payload.sid]);
       if (!live.rowCount) return;
-      req.auth = { userId: payload.sub, role: role.data, sessionId: payload.sid, staffRole: payload.staff as AuthContext['staffRole'] };
+      req.auth = { userId: payload.sub, role: role.data, sessionId: payload.sid, staffRole: payload.staff as StaffRole | undefined, ...(payload.pwc === true ? { mustChangePassword: true } : {}) };
     } catch {
       // Invalid or expired: treated as signed out; the client refreshes on 401.
     }
+  });
+
+  // A temporary password opens nothing but the password change (and reading who you are, signing out).
+  const OPEN_WITH_TEMP_PASSWORD = new Set(['/v1/me', '/v1/auth/staff/password', '/v1/auth/logout', '/v1/auth/refresh']);
+  app.addHook('preHandler', async (req, reply) => {
+    if (!req.auth?.mustChangePassword) return;
+    if (OPEN_WITH_TEMP_PASSWORD.has(req.url.split('?')[0]!)) return;
+    return reply.status(403).send({ error: 'password_change_required' });
   });
 
   /**
@@ -396,8 +425,10 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
     const channel = body.phone ? 'sms' : 'email';
     const destination = body.phone ? normalizePhone(body.phone) : normalizeEmail(body.email!);
     if (!destination) return reply.status(400).send({ error: body.phone ? 'invalid_phone' : 'invalid_email' });
-    // Recovery is by email, for riders and drivers. Staff who lose their email ask another admin.
-    if (body.purpose === 'recover' && (channel !== 'email' || body.role === 'admin')) return reply.status(400).send({ error: 'recovery_not_available' });
+    // Staff sign in with the password a super admin gave them, never with a code (POST /v1/auth/staff/login).
+    if (body.role === 'admin') return reply.status(400).send({ error: body.purpose === 'recover' ? 'recovery_not_available' : 'use_password' });
+    // Recovery is by email, for riders and drivers.
+    if (body.purpose === 'recover' && channel !== 'email') return reply.status(400).send({ error: 'recovery_not_available' });
     // Same answer whether or not an account exists, so the endpoint can't be used to look people up.
     const brand = body.role === 'rider' && body.market ? await brandName(body.market) : undefined;
     const r = await startChallenge(channel, destination, body.role, body.locale, req.ip, brand, { purpose: body.purpose });
@@ -414,6 +445,7 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
     if (!ch.ok) return codeError(reply, ch);
 
     const role = ch.app_role as AppRole;
+    if (role === 'admin') return reply.status(400).send({ error: 'use_password' }); // a code sent before passwords existed
     const col = ch.channel === 'sms' ? 'phone_e164' : 'email';
     const verifiedCol = ch.channel === 'sms' ? 'phone_verified_at' : 'email_verified_at';
     const lookup = ch.channel === 'sms' ? `phone_e164 = $1` : `lower(email) = $1`;
@@ -426,17 +458,15 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
       if (!owner) return reply.status(404).send({ error: 'no_account_for_email' });
       const el = await eligibility(owner.id, role);
       if (!el.ok) return reply.status(403).send({ error: el.error });
-      return { ...(await issue(owner.id, role, el.staffRole, req.headers['user-agent'])), recovered: true, new_account: false };
+      return { ...(await issue(owner.id, role, el, req.headers['user-agent'])), recovered: true, new_account: false };
     }
-    if (!user && body.intent === 'sign_in' && role !== 'admin') {
+    if (!user && body.intent === 'sign_in') {
       // "Sign in" with a number no account uses. Saying so is safe: the caller has just proved they own it.
       // Give the code back (the try still counts) so "Create my account" can use it without a new text.
       await db.query(`UPDATE otp_challenges SET consumed_at = NULL WHERE id = $1`, [ch.id]);
       return reply.status(404).send({ error: 'no_account' });
     }
     if (!user) {
-      // Staff accounts are created by an existing admin, never by signing in.
-      if (role === 'admin') return reply.status(403).send({ error: 'not_staff' });
       user = (await db.query(
         `INSERT INTO users (${col}, ${verifiedCol}) VALUES ($1, $2)
          ON CONFLICT DO NOTHING RETURNING id`, [ch.destination, now()])).rows[0]
@@ -448,7 +478,81 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
 
     const el = await eligibility(user.id, role);
     if (!el.ok) return reply.status(403).send({ error: el.error });
-    return { ...(await issue(user.id, role, el.staffRole, req.headers['user-agent'])), new_account: created };
+    return { ...(await issue(user.id, role, el, req.headers['user-agent'])), new_account: created };
+  });
+
+  // ------------------------------------------------------------------ staff: email + password
+  /**
+   * Admin portal sign-in. One answer (401 invalid_credentials) for an unknown email, a wrong password and
+   * an account with no password yet, so the form can't be used to find staff emails. After
+   * STAFF_MAX_FAILURES wrong passwords in a row the account locks for STAFF_LOCK_MIN minutes (423
+   * account_locked, retry_after); a super admin's reset unlocks it. Too many failures from one address: 429.
+   */
+  app.post('/v1/auth/staff/login', async (req, reply) => {
+    const body = StaffLoginBody.parse(req.body);
+    const email = normalizeEmail(body.email);
+    if (!email) return reply.status(400).send({ error: 'invalid_email' });
+    const t = now();
+    const windowStart = new Date(t.getTime() - STAFF_LOCK_MIN * 60_000);
+    const ipFails = (await db.query(
+      `SELECT count(*)::int AS n FROM staff_login_attempts WHERE ip = $1 AND NOT ok AND created_at > $2`, [req.ip, windowStart])).rows[0].n as number;
+    if (ipFails >= STAFF_MAX_FAILURES_PER_IP) return reply.status(429).send({ error: 'too_many_attempts', retry_after: STAFF_LOCK_MIN * 60 });
+
+    const s = (await db.query(
+      `SELECT u.id, u.disabled_at, s.password_hash, s.failed_logins, s.locked_until
+         FROM users u JOIN staff_members s ON s.user_id = u.id WHERE lower(u.email) = $1`, [email])).rows[0];
+    const log = (ok: boolean) => db.query(`INSERT INTO staff_login_attempts (email, ip, ok, created_at) VALUES ($1, $2, $3, $4)`, [email, req.ip, ok, t]);
+    if (s?.locked_until && s.locked_until > t) {
+      await verifyPassword(body.password, null); // same time as a real check
+      await log(false);
+      return reply.status(423).send({ error: 'account_locked', retry_after: Math.ceil((s.locked_until.getTime() - t.getTime()) / 1000) });
+    }
+    const good = await verifyPassword(body.password, s?.password_hash);
+    if (!s || !good) {
+      await log(false);
+      if (s) {
+        const r = (await db.query(
+          `UPDATE staff_members SET failed_logins = failed_logins + 1,
+                  locked_until = CASE WHEN failed_logins + 1 >= $2 THEN $3::timestamptz ELSE locked_until END
+            WHERE user_id = $1 RETURNING failed_logins, locked_until`,
+          [s.id, STAFF_MAX_FAILURES, new Date(t.getTime() + STAFF_LOCK_MIN * 60_000)])).rows[0];
+        if (r.failed_logins >= STAFF_MAX_FAILURES) {
+          app.log.warn({ staff: s.id }, 'staff account locked after wrong passwords');
+          return reply.status(423).send({ error: 'account_locked', retry_after: STAFF_LOCK_MIN * 60 });
+        }
+      }
+      return reply.status(401).send({ error: 'invalid_credentials' });
+    }
+    await log(true);
+    await db.query(`UPDATE staff_members SET failed_logins = 0, locked_until = NULL WHERE user_id = $1`, [s.id]);
+    await db.query(`UPDATE users SET email_verified_at = coalesce(email_verified_at, $2) WHERE id = $1`, [s.id, t]);
+    const el = await eligibility(s.id, 'admin');
+    if (!el.ok) return reply.status(403).send({ error: el.error });
+    return { ...(await issue(s.id, 'admin', el, req.headers['user-agent'])), must_change_password: !!el.mustChangePassword };
+  });
+
+  /**
+   * A signed-in staff member chooses a new password (needs the current one). Required after a temporary
+   * password. Every other portal session of theirs ends; the answer is a fresh session for this browser.
+   */
+  app.post('/v1/auth/staff/password', async (req, reply) => {
+    const a = requireRole(req, reply, 'admin');
+    if (!a) return reply;
+    const body = StaffPasswordBody.parse(req.body);
+    const s = (await db.query(
+      `SELECT u.email, s.password_hash FROM users u JOIN staff_members s ON s.user_id = u.id WHERE u.id = $1`, [a.userId])).rows[0];
+    if (!s) return reply.status(403).send({ error: 'not_staff' });
+    if (!(await verifyPassword(body.current_password, s.password_hash))) return reply.status(400).send({ error: 'wrong_password' });
+    const problem = passwordProblem(body.new_password, s.email);
+    if (problem) return reply.status(400).send({ error: problem });
+    if (body.new_password === body.current_password) return reply.status(400).send({ error: 'password_unchanged' });
+    await db.query(
+      `UPDATE staff_members SET password_hash = $2, password_set_at = $3, password_set_by = $1, must_change_password = false,
+              failed_logins = 0, locked_until = NULL WHERE user_id = $1`, [a.userId, await hashPassword(body.new_password), now()]);
+    await db.query(`UPDATE auth_sessions SET revoked_at = $2 WHERE user_id = $1 AND app_role = 'admin' AND revoked_at IS NULL`, [a.userId, now()]);
+    const el = await eligibility(a.userId, 'admin');
+    if (!el.ok) return reply.status(403).send({ error: el.error });
+    return issue(a.userId, 'admin', el, req.headers['user-agent']);
   });
 
   // ------------------------------------------------------------------ refresh (rotating)
@@ -476,7 +580,7 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
       `UPDATE auth_sessions SET previous_hash = refresh_hash, refresh_hash = $2, last_used_at = $3
         WHERE id = $1 AND refresh_hash = $4 AND revoked_at IS NULL`, [sid, sha256(next), now(), s.refresh_hash]);
     if (!rotated.rowCount) return reply.status(401).send({ error: 'invalid_refresh_token' }); // lost a race with another refresh
-    return tokens({ userId: s.user_id, role: s.app_role, sessionId: sid, staffRole: el.staffRole }, `${sid}.${next}`);
+    return tokens({ userId: s.user_id, role: s.app_role, sessionId: sid, staffRole: el.staffRole, mustChangePassword: el.mustChangePassword }, `${sid}.${next}`);
   });
 
   // ------------------------------------------------------------------ sign out

@@ -10,6 +10,7 @@ import WebSocket from 'ws';
 import { buildApp, createPool, type RouteProvider } from '../src/app';
 import { FakeGateway } from '../src/payments/fake-gateway';
 import { qcBillingConfigFromEnv } from '../src/quebec/billing';
+import { staffLogin } from './staff-login';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 3_000, duration_s: 420 }; } };
@@ -81,6 +82,11 @@ describe.skipIf(!url)('Gatineau pilot smoke test: sign-up to CTQ report', () => 
   const get = (path: string, headers: Record<string, string>) => app.inject({ method: 'GET', url: path, headers });
 
   async function signIn(dest: { phone?: string; email?: string }, role: 'rider' | 'driver' | 'admin') {
+    if (role === 'admin') {
+      const res = await staffLogin(app, db, dest.email!);
+      expect(res.statusCode).toBe(200);
+      return res.json().access_token as string;
+    }
     const start = await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { ...dest, role, market: 'CA-QC' } });
     expect(start.statusCode).toBeLessThan(300);
     const { challenge_id, dev_code } = start.json();

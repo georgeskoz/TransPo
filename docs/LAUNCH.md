@@ -262,12 +262,15 @@ Revenu Québec invoice, CTQ report, Ottawa pickups closed). `DATABASE_URL=postgr
 If the API stops right away, `$C logs api` names the missing setting (it refuses to start in
 production without sign-in senders, S3, Stripe, Google Routes or `CORS_ORIGIN`).
 
-**7. Staff accounts.** Give yourself admin access, then sign in at `https://admin.<domain>` with
-the code emailed to you:
+**7. Staff accounts.** Make yourself the first super admin. The script prints a temporary password
+once; sign in at `https://admin.<domain>` with your email and that password, then choose your own.
+After that, add everyone else from the portal's Staff page (super admins only). Staff never get
+codes and there is no "forgot password": a super admin gives them a new temporary password.
 
 ```bash
-$C run --rm --entrypoint node api /app/scripts/add-staff.mjs you@<domain>
-# a reviewer who can check documents:  ... add-staff.mjs reviewer@<domain> reviewer
+$C run --rm --entrypoint node api /app/scripts/add-staff.mjs you@<domain> super_admin
+# a super admin who forgot their own password (from the server only):
+$C run --rm --entrypoint node api /app/scripts/add-staff.mjs --reset-password you@<domain>
 ```
 
 **8. Stripe webhook.** Add the endpoint `https://api.<domain>/v1/payments/webhook` with the events

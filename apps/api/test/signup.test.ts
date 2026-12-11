@@ -157,7 +157,7 @@ describe.skipIf(!url)('sign-up and recovery (PostGIS)', () => {
     await db.query(`INSERT INTO users (phone_e164, email) VALUES ($1, $2)`, [P4, E3]);
     expect((await signIn({ email: E3 }, 'rider', { purpose: 'recover' })).json().error).toBe('no_account_for_email');
     tick(31);
-    expect((await post('/v1/auth/otp/start', { email: E1, role: 'admin', purpose: 'recover' })).json().error).toBe('recovery_not_available');
+    expect((await post('/v1/auth/otp/start', { email: E1, role: 'admin', purpose: 'recover' })).json().error).toBe('recovery_not_available'); // staff: a super admin resets the password
   });
 
   it('refuses a number or email that belongs to someone else', async () => {

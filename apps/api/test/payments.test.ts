@@ -8,6 +8,7 @@ import { bundledSchema } from '../src/schemas';
 import { FakeGateway } from '../src/payments/fake-gateway';
 import { paymentsConfigFromEnv } from '../src/payments/config';
 import { meterHoldCents } from '@transpo/pricing';
+import { staffLogin } from './staff-login';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 5_000, duration_s: 600 }; } };
@@ -63,6 +64,10 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
   const h: Record<'rider' | 'driver' | 'staff', Record<string, string>> = { rider: {}, driver: {}, staff: {} };
 
   async function signIn(dest: { phone?: string; email?: string }, role: 'rider' | 'driver' | 'admin') {
+    if (role === 'admin') {
+      const res = await staffLogin(app, db, dest.email!);
+      return { authorization: `Bearer ${res.json().access_token}` };
+    }
     const start = await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { ...dest, role } });
     const { challenge_id, dev_code } = start.json();
     const res = await app.inject({ method: 'POST', url: '/v1/auth/otp/verify', payload: { challenge_id, code: dev_code } });

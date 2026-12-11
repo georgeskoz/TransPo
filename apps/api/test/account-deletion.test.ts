@@ -4,6 +4,7 @@ import { buildApp, createPool, type RouteProvider } from '../src/app';
 import { FakeGateway } from '../src/payments/fake-gateway';
 import { purgeExpiredAccounts, retainUntil, retryPendingExternal } from '../src/account-deletion';
 import type { ObjectStore } from '../src/storage';
+import { staffLogin } from './staff-login';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 5_000, duration_s: 600 }; } };
@@ -47,6 +48,11 @@ describe.skipIf(!url)('account deletion (PostGIS)', () => {
   let ids: { jurisdiction: string; tariff: string; tax: string };
 
   async function signIn(who: { phone?: string; email?: string }, role: 'rider' | 'driver' | 'admin') {
+    if (role === 'admin') {
+      const res = await staffLogin(app, db, who.email!);
+      expect(res.statusCode).toBe(200);
+      return { authorization: `Bearer ${res.json().access_token}` };
+    }
     const { challenge_id, dev_code } = (await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { ...who, role } })).json();
     const res = await app.inject({ method: 'POST', url: '/v1/auth/otp/verify', payload: { challenge_id, code: dev_code } });
     expect(res.statusCode).toBe(200);

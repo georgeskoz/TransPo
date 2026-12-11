@@ -16,7 +16,7 @@
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
-import { requireAuth, requireRole, type AppRole, type AuthHelpers } from './auth';
+import { isAdminStaff, requireAuth, requireRole, type AppRole, type AuthHelpers } from './auth';
 import type { ObjectStore } from './storage';
 import type { PaymentGateway } from './payments/gateway';
 import type { LiveHub } from './live/hub';
@@ -350,7 +350,7 @@ export function registerAccountDeletion(app: FastifyInstance, deps: DeletionDeps
   app.post('/v1/admin/users/:id/delete', async (req, reply) => {
     const a = requireRole(req, reply, 'admin');
     if (!a) return reply;
-    if (a.staffRole !== 'admin') return reply.status(403).send({ error: 'admin_only' });
+    if (!isAdminStaff(a)) return reply.status(403).send({ error: 'admin_only' });
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const body = AdminBody.parse(req.body ?? {});
     const r = await deleteAccount(deps, id, 'staff', { processedBy: a.userId, ignoreUnpaidPayouts: body.ignore_unpaid_payouts });

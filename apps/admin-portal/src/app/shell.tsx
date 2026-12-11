@@ -71,6 +71,7 @@ function Nav({ onPick }: { onPick: () => void }) {
       { href: "/tariffs", label: n.tariffs, icon: "meter", on: path === "/tariffs" },
       { href: "/settings", label: n.settings, icon: "gear", on: path === "/settings" },
       { href: "/staff", label: n.staff, icon: "key", on: path === "/staff" },
+      { href: "/password", label: n.password, icon: "shield", on: path === "/password" },
     ] },
   ];
   return (
