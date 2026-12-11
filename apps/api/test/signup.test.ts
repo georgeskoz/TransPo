@@ -14,10 +14,11 @@ describe.skipIf(!url)('sign-up and recovery (PostGIS)', () => {
   const app = buildApp({
     db,
     auth: { secret: 'signup-test-secret-signup-test-secret-12', sender: { async send(m) { sent.push(m); } }, now: () => clock, resendCooldownSeconds: 30 },
+    requireRiderEmail: true,
   });
-  const P1 = '+18195550781', P2 = '+18195550782', P3 = '+18195550783', P4 = '+18195550784';
+  const P1 = '+18195550781', P2 = '+18195550782', P3 = '+18195550783', P4 = '+18195550784', P5 = '+18195550785';
   const E1 = 'su-one@transpo.test', E2 = 'su-two@transpo.test', E3 = 'su-unconfirmed@transpo.test';
-  const all = [P1, P2, P3, P4, E1, E2, E3];
+  const all = [P1, P2, P3, P4, P5, E1, E2, E3];
 
   async function cleanup() {
     await db.query(`DELETE FROM otp_challenges WHERE destination = ANY($1)`, [all]);
@@ -93,6 +94,15 @@ describe.skipIf(!url)('sign-up and recovery (PostGIS)', () => {
     expect((await post('/v1/me/email', { challenge_id: signInCode.challenge_id, code: lastCode() }, bearer(t))).json().error).toBe('code_expired');
     const ok = await post('/v1/me/email', { challenge_id: c.challenge_id, code }, bearer(t));
     expect(ok.json().user).toMatchObject({ email: E1, email_verified: true });
+    // With a confirmed email the booking goes on to its usual checks (here: an empty body).
+    expect((await post('/v1/trips', {}, bearer(t))).statusCode).toBe(400);
+  });
+
+  it('refuses bookings from riders without a confirmed email', async () => {
+    const t = (await signIn({ phone: P5 })).json().access_token;
+    const r = await post('/v1/trips', {}, bearer(t));
+    expect(r.statusCode).toBe(403);
+    expect(r.json().error).toBe('email_required');
   });
 
   it('recovers an account by its confirmed email, then moves it to a new number', async () => {

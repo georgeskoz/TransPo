@@ -8,6 +8,8 @@ export function Header() {
   const n = t.nav;
   return (
     <header className="top">
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img src="/transpo-mark.png" alt="" width={30} height={30} style={{ display: "block" }} />
       <StaffNav fallback={<strong>TransPo</strong>}><strong>{n.admin}</strong></StaffNav>
       <StaffNav>
         <nav>

@@ -91,6 +91,11 @@ export interface BuildOptions {
    * Default: TAXI_CLOSED_AREAS, comma-separated. Tests may change the array in place.
    */
   taxiClosedAreas?: string[];
+  /**
+   * Riders need a confirmed email before booking (receipts, account recovery). Default: on, except
+   * under NODE_ENV=test; REQUIRE_RIDER_EMAIL=off switches it off.
+   */
+  requireRiderEmail?: boolean;
   /** Maps for the apps (/v1/geo/*). Default: from the environment (GEO_PROVIDER, GOOGLE_MAPS_API_KEY). */
   geo?: GeoOptions;
   /** Operations checks (/health/ops). Default: from the environment (OPS_TOKEN). */
@@ -348,6 +353,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   const texts = opts.texts ?? textSenderFromEnv(process.env, (m) => app.log.info(m));
   registerV2(app, {
     db: opts.db, repo, store, texts, payments, onTripCreated: (id) => live.dispatcher.start(id),
+    requireRiderEmail: opts.requireRiderEmail ?? (process.env.NODE_ENV !== 'test' && process.env.REQUIRE_RIDER_EMAIL !== 'off'),
     price: async (b) => {
       const body = QuoteBody.parse(b);
       const p = await price(body);

@@ -41,7 +41,7 @@ const SubmissionBody = z.object({
 });
 
 /** Trips, driver profile, onboarding submissions and admin endpoints used by the apps. */
-export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; store: ObjectStore; price: (body: unknown) => Promise<Priced>; onTripCreated?: (tripId: string) => void; payments?: PaymentsService | null; texts?: TextSender }) {
+export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; store: ObjectStore; price: (body: unknown) => Promise<Priced>; onTripCreated?: (tripId: string) => void; payments?: PaymentsService | null; texts?: TextSender; requireRiderEmail?: boolean }) {
   const { db, repo } = deps;
 
   async function schemaFor(lat: number, lng: number, cls: string): Promise<OnboardingSchema | null> {
@@ -55,6 +55,11 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     const me = requireRole(req, reply, 'rider');
     if (!me) return reply;
     const userId = me.userId;
+    if (deps.requireRiderEmail) {
+      // The app asks for it at sign-up; older accounts are sent back to sign-up to add one.
+      const u = (await db.query(`SELECT email_verified_at FROM users WHERE id = $1`, [userId])).rows[0];
+      if (!u?.email_verified_at) return reply.status(403).send({ error: 'email_required' });
+    }
     const body = TripBody.parse(req.body);
     if (body.service_type === 'parcel' && !body.parcel) return reply.status(400).send({ error: 'parcel_details_required' });
     const p = await deps.price(req.body);

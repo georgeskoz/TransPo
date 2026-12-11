@@ -10,7 +10,8 @@
 import React, { useState } from 'react';
 import { Linking, Text, TextInput, View } from 'react-native';
 import { DEMO_CODE, type OtpChallenge, type SignInResult, type Strings, type TransPoClient } from '@transpo/client';
-import { Banner, Button, Card, FieldLabel, Field, Screen, Title, colors, space } from './index';
+import { Button, FieldLabel, Field, colors, space } from './index';
+import { AuthShell, SheetTitle, SoftNote } from './auth-shell';
 import { CodeInput, TextLink, describeAuthError, displayPhone, emailLooksValid, formatPhone, phoneComplete, useCountdown } from './auth-parts';
 
 export interface SignInProps {
@@ -20,8 +21,12 @@ export interface SignInProps {
   locale: 'fr-CA' | 'en-CA';
   /** Called once signed in (after a recovered account has confirmed its new number, or chosen "Later"). */
   onSignedIn: (r?: SignInResult) => void;
-  /** Language switch, shown above the form. */
-  header?: React.ReactNode;
+  /** Brand block in the dark band at the top (logo, name, "Powered by TransPo"). */
+  hero: React.ReactNode;
+  /** Top safe-area inset, so the band clears the status bar. */
+  insetTop?: number;
+  /** FR | EN switch in the band's corner. */
+  language?: { value: 'fr' | 'en'; onChange: (v: 'fr' | 'en') => void };
   /** Shown when someone can't recover by email (EXPO_PUBLIC_SUPPORT_EMAIL). */
   supportEmail?: string;
 }
@@ -34,7 +39,7 @@ type Step =
   | { k: 'newPhone'; r: SignInResult }
   | { k: 'newPhoneCode'; r: SignInResult; ch: OtpChallenge };
 
-export function SignInScreen({ api, s, subtitle, locale, onSignedIn, header, supportEmail }: SignInProps) {
+export function SignInScreen({ api, s, subtitle, locale, onSignedIn, hero, insetTop, language, supportEmail }: SignInProps) {
   const a = s.auth;
   const [step, setStep] = useState<Step>({ k: 'phone' });
   const [phone, setPhone] = useState('');
@@ -76,11 +81,12 @@ export function SignInScreen({ api, s, subtitle, locale, onSignedIn, header, sup
     case 'phone':
       body = (
         <>
-          <Card>
+          <View style={{ gap: space(3) }}>
             <PhoneField label={s.phone} value={phone} onChange={setPhone} onSubmit={() => phoneComplete(phone) && sendPhone()} autoFocus={false} />
             <Button title={a.continue} onPress={sendPhone} loading={busy} disabled={!phoneComplete(phone) || cooldown > 0} />
             {cooldown > 0 ? <Text style={hint}>{a.resendIn(cooldown)}</Text> : <Text style={hint}>{a.smsRates}</Text>}
-          </Card>
+          </View>
+          <Divider />
           <TextLink title={a.lostPhone} onPress={() => back({ k: 'recover' })} />
         </>
       );
@@ -108,7 +114,7 @@ export function SignInScreen({ api, s, subtitle, locale, onSignedIn, header, sup
       title = a.recoverTitle; sub = a.recoverSub;
       body = (
         <>
-          <Card>
+          <View style={{ gap: space(1) }}>
             <Field
               label={a.email} placeholder={a.emailPlaceholder} value={email} onChangeText={setEmail}
               keyboardType="email-address" autoCapitalize="none" autoCorrect={false} autoComplete="email" textContentType="emailAddress"
@@ -116,11 +122,11 @@ export function SignInScreen({ api, s, subtitle, locale, onSignedIn, header, sup
             />
             <Button title={a.sendCode} onPress={sendRecover} loading={busy} disabled={!emailLooksValid(email) || cooldown > 0} />
             {cooldown > 0 ? <Text style={hint}>{a.resendIn(cooldown)}</Text> : null}
-          </Card>
-          <Card>
+          </View>
+          <View style={helpBox}>
             <Text style={{ color: colors.ink, fontSize: 15, lineHeight: 21 }}>{a.noEmailHelp}</Text>
             {support ? <Button title={a.contactSupport} variant="secondary" onPress={support} /> : null}
-          </Card>
+          </View>
           <TextLink title={a.backToSignIn} onPress={() => back({ k: 'phone' })} />
         </>
       );
@@ -145,11 +151,11 @@ export function SignInScreen({ api, s, subtitle, locale, onSignedIn, header, sup
       title = a.newPhoneTitle; sub = a.newPhoneSub;
       body = (
         <>
-          <Card>
+          <View style={{ gap: space(3) }}>
             <PhoneField label={s.phone} value={newPhone} onChange={setNewPhone} onSubmit={() => phoneComplete(newPhone) && sendNewPhone(step.r)} />
             <Button title={a.continue} onPress={() => sendNewPhone(step.r)} loading={busy} disabled={!phoneComplete(newPhone) || cooldown > 0} />
             {cooldown > 0 ? <Text style={hint}>{a.resendIn(cooldown)}</Text> : <Text style={hint}>{a.smsRates}</Text>}
-          </Card>
+          </View>
           <TextLink title={a.later} onPress={() => onSignedIn(step.r)} />
         </>
       );
@@ -169,37 +175,46 @@ export function SignInScreen({ api, s, subtitle, locale, onSignedIn, header, sup
   }
 
   return (
-    <Screen>
-      {header}
-      <Title sub={sub}>{title}</Title>
-      {api.demo ? <Banner text={`${s.demoCodeHint} ${DEMO_CODE}`} /> : null}
-      {error ? <Banner tone="danger" text={error} /> : null}
+    <AuthShell hero={hero} insetTop={insetTop} language={language}>
+      <SheetTitle title={title} sub={sub} />
+      {api.demo ? <SoftNote text={`🔑  ${s.demoCodeHint} ${DEMO_CODE}`} /> : null}
+      {error ? <SoftNote tone="danger" text={error} /> : null}
       {body}
-    </Screen>
+    </AuthShell>
   );
 }
 
-const hint = { color: colors.muted, fontSize: 13, textAlign: 'center' as const };
+const hint = { color: colors.muted, fontSize: 13, textAlign: 'center' as const, lineHeight: 18 };
+const helpBox = { backgroundColor: colors.bg, borderRadius: 14, padding: space(4), gap: space(3) };
+
+function Divider() {
+  return <View style={{ height: 1, backgroundColor: colors.line, marginVertical: -space(1) }} />;
+}
 
 /** Mobile number with a fixed +1 in front, formatted as it is typed. */
 export function PhoneField({ label, value, onChange, onSubmit, autoFocus = true }: {
   label: string; value: string; onChange: (v: string) => void; onSubmit?: () => void; autoFocus?: boolean;
 }) {
   const intl = value.trim().startsWith('+');
+  const [focused, setFocused] = useState(false);
   return (
-    <View style={{ marginBottom: space(3) }}>
+    <View>
       <FieldLabel>{label}</FieldLabel>
-      <View style={{ flexDirection: 'row', gap: 8 }}>
+      <View style={{
+        flexDirection: 'row', alignItems: 'center', minHeight: 58, borderRadius: 16, borderWidth: 2,
+        borderColor: focused ? colors.brand : colors.line, backgroundColor: focused ? colors.card : colors.bg, overflow: 'hidden',
+      }}>
         {!intl ? (
-          <View style={{ minHeight: 50, paddingHorizontal: 12, borderRadius: 14, borderWidth: 1.5, borderColor: colors.line, backgroundColor: colors.bg, justifyContent: 'center' }}>
-            <Text style={{ fontSize: 16, fontWeight: '600', color: colors.ink }}>🇨🇦 +1</Text>
+          <View style={{ paddingHorizontal: 14, alignSelf: 'stretch', justifyContent: 'center', borderRightWidth: 1, borderRightColor: colors.line }}>
+            <Text style={{ fontSize: 17, fontWeight: '700', color: colors.ink }}>🇨🇦  +1</Text>
           </View>
         ) : null}
         <TextInput
-          value={value} onChangeText={(v) => onChange(formatPhone(v))} placeholder="819 555-0101" placeholderTextColor={colors.muted}
+          value={value} onChangeText={(v) => onChange(formatPhone(v))} placeholder="819 555-0101" placeholderTextColor="#94A3B8"
           keyboardType="phone-pad" autoComplete="tel" textContentType="telephoneNumber" autoFocus={autoFocus}
           onSubmitEditing={onSubmit} returnKeyType="next" accessibilityLabel={label}
-          style={{ flex: 1, minWidth: 0, borderWidth: 1.5, borderColor: colors.line, borderRadius: 14, paddingHorizontal: 14, minHeight: 50, fontSize: 18, color: colors.ink, backgroundColor: colors.card, letterSpacing: 0.5 }}
+          onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}
+          style={{ flex: 1, minWidth: 0, paddingHorizontal: 14, minHeight: 56, fontSize: 20, fontWeight: '600', color: colors.ink, letterSpacing: 0.8 }}
         />
       </View>
     </View>
@@ -237,17 +252,18 @@ export function CodeStep({ s, ch, cooldown, verify, resend, onError, clearError,
 
   return (
     <>
-      <Card>
-        <FieldLabel>{a.codeLabel}</FieldLabel>
+      <View style={{ gap: space(3) }}>
         <CodeInput value={code} onChange={(v) => { setCode(v); if (bad) setBad(false); }} onComplete={(v) => submit(v)} label={a.codeLabel} error={bad} editable={!dead} />
-        {resent ? <Text style={[hint, { color: colors.parcel }]}>{a.resent}</Text> : <Text style={hint}>{a.expires(Math.round(ch.expires_in / 60))}</Text>}
+        {resent ? <Text style={[hint, { color: colors.parcel, fontWeight: '600' }]}>{a.resent}</Text> : <Text style={hint}>{a.expires(Math.round(ch.expires_in / 60))}</Text>}
         <Button title={s.verify} onPress={() => submit()} loading={busy} disabled={code.length !== 6 || dead} />
-        <Button title={cooldown > 0 ? a.resendIn(cooldown) : a.resend} variant="secondary" onPress={again} disabled={busy || cooldown > 0} />
-      </Card>
-      <View style={{ gap: 0 }}>
-        <TextLink title={changeLabel} onPress={onChange} />
+        <View style={{ flexDirection: 'row', justifyContent: 'space-between', flexWrap: 'wrap', gap: space(2) }}>
+          <TextLink title={changeLabel} onPress={onChange} />
+          <TextLink title={cooldown > 0 ? a.resendIn(cooldown) : a.resend} onPress={again} disabled={busy || cooldown > 0} />
+        </View>
+      </View>
+      <View>
         <TextLink title={a.noCodeTitle} onPress={() => setHelp((h) => !h)} />
-        {help ? <Card><Text style={{ color: colors.ink, fontSize: 15, lineHeight: 21 }}>{tips}</Text>{extra}</Card> : null}
+        {help ? <View style={helpBox}><Text style={{ color: colors.ink, fontSize: 15, lineHeight: 21 }}>{tips}</Text>{extra}</View> : null}
       </View>
     </>
   );
