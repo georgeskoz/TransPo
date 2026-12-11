@@ -144,11 +144,25 @@ export class DemoLive {
     }
     this.later(13_000, () => this.trips.get(trip.id)?.status === 'matched' && this.set(trip.id, 'arrived', { driver_location: pickup }));
     this.later(18_000, () => this.trips.get(trip.id)?.status === 'arrived' && this.set(trip.id, trip.service_type === 'taxi' ? 'in_progress' : 'picked_up'));
+    // Taxi: the driver's meter runs during the ride and ends near the estimate.
+    const meterAt = (i: number) => Math.round(trip.total_cents * (0.35 + 0.6 * (i / 5)));
+    if (trip.service_type === 'taxi') {
+      for (let i = 0; i <= 5; i++) {
+        this.later(19_000 + i * 2000, () => {
+          if (this.trips.get(trip.id)?.status !== 'in_progress') return;
+          const meter = { distance_m: Math.round(1000 + i * 900), wait_seconds: i * 20, fare_cents: meterAt(i), at: Date.now() };
+          this.trips.get(trip.id)!.meter = meter;
+          this.emit({ type: 'meter', trip_id: trip.id, ...meter });
+        });
+      }
+    }
     this.later(30_000, () => {
       const t = this.trips.get(trip.id);
       if (!t || !['in_progress', 'picked_up'].includes(t.status)) return;
       if (t.parcel) this.deliver(t, t.parcel.proof_required === 'photo' ? 'photo' : 'pin');
-      this.set(trip.id, 'completed', { driver_location: dropoff });
+      // Demo riders pay by card: the final amount is charged and a tip can be added.
+      const final = trip.service_type === 'taxi' ? meterAt(5) : trip.total_cents;
+      this.set(trip.id, 'completed', { driver_location: dropoff, final_cents: final, tip_allowed: true });
     });
   }
 

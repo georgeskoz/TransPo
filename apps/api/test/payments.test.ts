@@ -212,7 +212,8 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     const receipt = (await get(`/v1/trips/${trip.id}/receipt`, h.rider)).json();
     expect(receipt).toMatchObject({ total_cents: charged, estimate_total_cents: trip.total_cents, fare_basis: 'meter', meter: { distance_m: 2_000, wait_seconds: 0 }, currency: 'CAD' });
     expect(receipt.receipt_number).toBeGreaterThan(0);
-    expect(receipt.lines.map((l: any) => l.code)).toEqual(['FARE', 'HST', 'TIP']);
+    // The rider asked for a 10 % tip at booking: taxis take tips only after the ride, so none is on the fare.
+    expect(receipt.lines.map((l: any) => l.code)).toEqual(['FARE', 'HST']);
     expect(receipt.lines.reduce((s: number, l: any) => s + l.amount_cents, 0)).toBe(charged);
     expect(receipt.supplier).toEqual({ name: 'Dana Driver', gst_hst_number: '123456789RT0001', qst_number: null });
     expect((await get(`/v1/trips/${trip.id}/receipt`, h.driver)).statusCode).toBe(200);
@@ -301,13 +302,30 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
   // ---------------------------------------------------------------- tips and refunds
   it('takes a tip after the trip and passes all of it to the driver', async () => {
     const trip = await ride();
+    expect((await post(`/v1/trips/${trip.id}/tip`, { amount_cents: 500 }, h.rider)).json().error).toBe('trip_not_completed');
     await post(`/v1/trips/${trip.id}/status`, { status: 'completed' }, h.driver);
+    // The rider sees the final (meter) amount and is offered a tip, as the fare was paid by card.
+    const ended = (await get(`/v1/trips/${trip.id}`, h.rider)).json();
+    expect(ended).toMatchObject({ status: 'completed', final_cents: (await paymentRow(trip.id)).captured_cents, tip_allowed: true });
     const tip = await post(`/v1/trips/${trip.id}/tip`, { amount_cents: 500 }, h.rider);
     expect(tip.statusCode).toBe(201);
     expect(tip.json()).toMatchObject({ status: 'captured', amount_cents: 500 });
     expect((await post(`/v1/trips/${trip.id}/tip`, { amount_cents: 500 }, h.rider)).json().error).toBe('already_tipped');
     expect(await transferRow(trip.id, 'tip')).toMatchObject({ amount_cents: 500, status: 'sent' });
     expect((await get(`/v1/trips/${trip.id}/receipt`, h.rider)).json().tip_after_trip_cents).toBe(500);
+    expect((await get(`/v1/trips/${trip.id}`, h.rider)).json().tip_allowed).toBe(false);
+  });
+
+  it('offers no in-app tip when the fare was not paid in the app', async () => {
+    const trip = await ride();
+    await post(`/v1/trips/${trip.id}/status`, { status: 'completed' }, h.driver);
+    // As for a ride paid in cash: no card charge for the fare.
+    await db.query(`DELETE FROM driver_transfers WHERE trip_id = $1`, [trip.id]);
+    await db.query(`DELETE FROM payments WHERE trip_id = $1`, [trip.id]);
+    expect((await get(`/v1/trips/${trip.id}`, h.rider)).json().tip_allowed).toBe(false);
+    const tip = await post(`/v1/trips/${trip.id}/tip`, { amount_cents: 500 }, h.rider);
+    expect(tip.statusCode).toBe(409);
+    expect(tip.json().error).toBe('tip_needs_card_payment');
   });
 
   it('refunds part of a fare and takes the same share back from the driver', async () => {

@@ -66,6 +66,14 @@ export const GAZETTEER: (GeoPlace & { aliases?: string[] })[] = [
 const fold = (s: string) => s.normalize('NFD').replace(/[̀-ͯ’']/g, '').toLowerCase();
 const COORDS = /^\s*(-?\d{1,2}\.\d+)\s*[, ]\s*(-?\d{1,3}\.\d+)\s*$/;
 
+/** A stable point in Gatineau (Hull and Gatineau sectors) for a typed address, in demo mode. */
+export function demoSpot(text: string): LatLng {
+  let h = 2166136261;
+  for (const c of fold(text)) h = Math.imul(h ^ c.charCodeAt(0), 16777619) >>> 0;
+  const a = ((h & 0xffff) / 0xffff) * 2 * Math.PI, r = 0.004 + ((h >>> 16) / 0xffff) * 0.012;
+  return { lat: +(45.47 + r * Math.sin(a)).toFixed(5), lng: +(-75.72 + r * 1.4 * Math.cos(a)).toFixed(5) };
+}
+
 export function demoProvider(): GeoProvider {
   const asSuggestion = (p: GeoPlace): Suggestion => ({ id: p.label, label: p.label, secondary: p.address, place: { label: p.label, address: p.address, lat: p.lat, lng: p.lng } });
   return {
@@ -75,10 +83,18 @@ export function demoProvider(): GeoProvider {
       if (m) { const p = { lat: Number(m[1]), lng: Number(m[2]) }; return [{ id: q, label: coordLabel(p), place: { ...p, label: coordLabel(p) } }]; }
       const words = fold(q).split(/\s+/).filter(Boolean);
       if (!words.length) return [];
-      return GAZETTEER.filter((p) => {
+      const hits = GAZETTEER.filter((p) => {
         const hay = fold([p.label, p.address ?? '', ...(p.aliases ?? [])].join(' '));
         return words.every((w) => hay.includes(w));
       }).slice(0, 6).map(asSuggestion);
+      // Demo mode has no real geocoder: any other address the rider types is still usable,
+      // placed at a stable spot in Gatineau so the price and the trip can be tried out.
+      if (!hits.length && q.trim().length >= 3) {
+        const label = q.trim();
+        const at = demoSpot(label);
+        return [{ id: `demo:${label}`, label, secondary: 'Gatineau, QC · démo / demo', place: { label, address: `${label}, Gatineau, QC`, ...at } }];
+      }
+      return hits;
     },
     async resolve(s) {
       if (!s.place) throw new GeoError('not_found');

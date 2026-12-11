@@ -109,6 +109,25 @@ describe('demo live feed', () => {
     vi.useRealTimers();
   });
 
+  it('runs a demo taxi meter, then offers a tip on the final amount (never at booking)', async () => {
+    vi.useFakeTimers();
+    const api = createClient({ demoSpeedup: 10 });
+    const meters: number[] = [];
+    let done: LiveTrip | undefined;
+    api.live('rider', { onMessage: (m) => {
+      if (m.type === 'meter') meters.push(m.fare_cents);
+      if (m.type === 'trip' && m.trip.status === 'completed') done = m.trip;
+    } });
+    const trip = await api.createTrip({ service_type: 'taxi', pickup: { lat: 45.42, lng: -75.7 }, dropoff: { lat: 45.4, lng: -75.68 }, tip_rate: 0.15 });
+    expect(trip.estimate?.tip_cents ?? 0).toBe(0);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(meters.length).toBeGreaterThan(2);
+    expect(meters).toEqual([...meters].sort((x, y) => x - y));
+    expect(done?.final_cents).toBe(meters.at(-1));
+    expect(done?.tip_allowed).toBe(true);
+    vi.useRealTimers();
+  });
+
   it('offers a demo driver a trip and needs PIN 1234 to deliver a parcel', async () => {
     vi.useFakeTimers();
     const api = createClient();

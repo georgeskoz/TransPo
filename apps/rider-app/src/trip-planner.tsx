@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Keyboard, Pressable, Text, TextInput, View } from 'react-native';
 import * as Location from 'expo-location';
 import { Banner, Chip, Label, colors } from '@transpo/ui';
 import { PLACES, km, minutes, toPlace, type Place } from '@transpo/client';
@@ -9,20 +9,26 @@ import { MapPreview } from './map';
 
 type End = 'from' | 'to';
 
-/** Search-as-you-type address field. Picking a row resolves coordinates and the jurisdiction. */
+/**
+ * Search-as-you-type address field. Picking a row resolves coordinates and the jurisdiction.
+ * What the rider typed stays in the field when the keyboard closes (with its suggestions under
+ * it) until they pick a place; the return key picks the first suggestion.
+ */
 function AddressField({ label, value, near, active, onFocus, onPick, onError, extra }: {
   label: string; value?: Place; near?: LatLng; active: boolean;
   onFocus: () => void; onPick: (p: GeoPlace) => Promise<void>; onError: (m?: string) => void; extra?: React.ReactNode;
 }) {
   const { geo, s, locale } = useApp();
   const [text, setText] = useState('');
-  const [editing, setEditing] = useState(false);
+  /** The rider typed since the last pick: show their text, not the picked place. */
+  const [dirty, setDirty] = useState(false);
+  const [focused, setFocused] = useState(false);
   const [rows, setRows] = useState<Suggestion[]>([]);
   const [loading, setLoading] = useState(false);
   const seq = useRef(0);
 
   useEffect(() => {
-    if (!editing || !text.trim()) { setRows([]); return; }
+    if (!dirty || !text.trim()) { setRows([]); return; }
     const ctl = new AbortController(), n = ++seq.current;
     const timer = setTimeout(async () => {
       setLoading(true);
@@ -34,13 +40,15 @@ function AddressField({ label, value, near, active, onFocus, onPick, onError, ex
       } finally { if (n === seq.current) setLoading(false); }
     }, 250);
     return () => { clearTimeout(timer); ctl.abort(); };
-  }, [text, editing]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [text, dirty]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function choose(x: Suggestion) {
     setLoading(true);
     try {
       await onPick(await geo.resolve(x, { locale }));
-      setEditing(false); setText(''); setRows([]);
+      seq.current++; // drop any search still in flight
+      setDirty(false); setText(''); setRows([]);
+      Keyboard.dismiss();
     } catch { onError(s.searchFailed); } finally { setLoading(false); }
   }
 
@@ -50,22 +58,26 @@ function AddressField({ label, value, near, active, onFocus, onPick, onError, ex
       <Label>{label}</Label>
       <View style={{ flexDirection: 'row', alignItems: 'center', borderWidth: 1.5, borderColor: active ? colors.brand : colors.line, borderRadius: 12, backgroundColor: '#fff', paddingHorizontal: 12 }}>
         <TextInput
-          value={editing ? text : value?.label ?? ''}
+          value={dirty ? text : value?.label ?? ''}
           placeholder={s.searchAddress}
           placeholderTextColor={colors.muted}
-          onFocus={() => { setEditing(true); onFocus(); }}
-          onBlur={() => setTimeout(() => setEditing(false), 200)}
-          onChangeText={setText}
+          onFocus={() => { setFocused(true); onFocus(); }}
+          // Closing the keyboard keeps the typed text; an emptied field shows the picked place again.
+          onBlur={() => { setFocused(false); if (!text.trim()) setDirty(false); }}
+          onChangeText={(t) => { setText(t); setDirty(true); }}
+          onSubmitEditing={() => { if (rows[0]) void choose(rows[0]); }}
+          returnKeyType="search"
           autoCorrect={false}
           accessibilityLabel={label}
           style={{ flex: 1, paddingVertical: 12, fontSize: 16, color: colors.ink }}
         />
         {loading ? <ActivityIndicator /> : null}
       </View>
-      {!editing && value ? (
+      {!dirty && value ? (
         <Text style={{ color: colors.muted, fontSize: 13 }}>{value.address ?? `${value.city}, ${value.side}`}</Text>
       ) : null}
-      {editing && rows.length > 0 ? (
+      {dirty && !focused && rows.length > 0 ? <Text style={{ color: colors.brand, fontSize: 13 }}>{s.pickFromList}</Text> : null}
+      {dirty && rows.length > 0 ? (
         <View style={{ borderWidth: 1, borderColor: colors.line, borderRadius: 12, backgroundColor: '#fff' }}>
           {rows.map((x, i) => (
             <Pressable key={x.id} onPress={() => choose(x)} style={{ padding: 12, borderTopWidth: i ? 1 : 0, borderColor: colors.line }}>
@@ -75,8 +87,8 @@ function AddressField({ label, value, near, active, onFocus, onPick, onError, ex
           ))}
         </View>
       ) : null}
-      {editing && text.trim() && !loading && rows.length === 0 ? <Text style={{ color: colors.muted }}>{s.noResults}</Text> : null}
-      {editing && !text.trim() ? (
+      {dirty && text.trim() && !loading && rows.length === 0 ? <Text style={{ color: colors.muted }}>{s.noResults}</Text> : null}
+      {focused && !(dirty && text.trim()) ? (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
           {extra}
           {quick.map((p) => (

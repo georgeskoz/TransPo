@@ -60,6 +60,14 @@ describe('demo provider', () => {
     expect((await geo.search('musee histoire'))[0]?.label).toBe('Musée canadien de l’histoire');
   });
 
+  it('places any other typed address in Gatineau, so demo rides can be priced', async () => {
+    const [s] = await geo.search('123 rue Principale');
+    expect(s?.label).toBe('123 rue Principale');
+    expect(resolveJurisdiction(s!.place!)?.side).toBe('QC');
+    expect((await geo.search('123 rue Principale'))[0]?.place).toEqual(s?.place);
+    expect(await geo.search('x')).toEqual([]);
+  });
+
   it('accepts raw coordinates and reverse-geocodes taps', async () => {
     const [s] = await geo.search('45.4236, -75.7009');
     expect(s?.place?.lat).toBe(45.4236);

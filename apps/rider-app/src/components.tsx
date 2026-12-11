@@ -1,21 +1,7 @@
 import { View, Text } from 'react-native';
-import { Card, Divider, Label, Row, Segmented, colors } from '@transpo/ui';
+import { Card, Divider, Row, colors } from '@transpo/ui';
 import { km, lineLabel, minutes, money, type QuoteResponse } from '@transpo/client';
 import { useApp } from './app-context';
-
-export function TipPicker({ value, onChange }: { value: number; onChange: (v: number) => void }) {
-  const { s } = useApp();
-  return (
-    <View>
-      <Label>{s.tip}</Label>
-      <Segmented
-        value={String(value)}
-        onChange={(v) => onChange(Number(v))}
-        options={[{ value: '0', label: s.noTip }, { value: '0.1', label: '10 %' }, { value: '0.15', label: '15 %' }, { value: '0.2', label: '20 %' }]}
-      />
-    </View>
-  );
-}
 
 /**
  * Itemised price: fare, surcharges, regulatory fees, each tax line, tip, total.

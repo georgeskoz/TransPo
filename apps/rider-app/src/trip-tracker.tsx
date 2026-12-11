@@ -4,6 +4,7 @@ import { Banner, Button, Card, colors } from '@transpo/ui';
 import { errorText, km, money } from '@transpo/client';
 import { useApp } from './app-context';
 import { MapPreview } from './map';
+import { TipPrompt } from './tip';
 
 const CANCELLABLE = ['requested', 'matched', 'arrived'];
 const ON_THE_ROAD = ['matched', 'arrived', 'in_progress', 'picked_up'];
@@ -43,6 +44,18 @@ export function TripTracker({ id }: { id: string }) {
             <Text style={{ color: '#CBD5E1' }}>{km(trip.meter.distance_m, locale)} · {s.waitingTime} {Math.floor(trip.meter.wait_seconds / 60)} min</Text>
           </View>
         ) : <Text style={{ color: colors.muted }}>{s.meterRunning} · {s.estimate} {money(trip.total_cents, locale)}</Text>
+      ) : null}
+      {status === 'completed' && trip ? (
+        // End of the ride: the final amount (the meter for taxis), then an optional tip on the card.
+        <View style={{ gap: 10 }}>
+          <View style={{ alignItems: 'center' }}>
+            <Text style={{ color: colors.muted }}>{s.finalFare}</Text>
+            <Text style={{ fontSize: 32, fontWeight: '800', fontVariant: ['tabular-nums'] }}>{money(trip.final_cents ?? trip.meter?.fare_cents ?? trip.total_cents, locale)}</Text>
+          </View>
+          {trip.tip_allowed ? (
+            <TipPrompt tripId={id} fareCents={trip.final_cents ?? trip.meter?.fare_cents ?? trip.total_cents} />
+          ) : trip.final_cents == null && !api.demo ? <Text style={{ color: colors.muted, textAlign: 'center' }}>{s.tipCashNote}</Text> : null}
+        </View>
       ) : null}
       {trip && onTheRoad ? (
         <MapPreview pickup={trip.pickup} dropoff={trip.dropoff} driver={trip.driver_location} heading={trip.driver_heading} trail={trip.driver_trail} />
