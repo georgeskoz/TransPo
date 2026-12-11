@@ -205,6 +205,14 @@ describe.skipIf(!url)('admin settings (PostGIS)', () => {
     expect(r.json().changed.sort()).toEqual(['brand', 'platform_fee', 'receipt']);
     const brand = (await app.inject({ method: 'GET', url: `/v1/brand?market=${MARKET}` })).json();
     expect(brand).toMatchObject({ name: 'Pro Taxi Test', powered_by_fr: 'Propulsé par TransPo' });
+    // Express parcels: 30 % by default, editable per market (0 to 100 %), logged.
+    expect((await get('/v1/admin/markets')).json().markets.find((m: any) => m.market === MARKET).parcel).toEqual({ express_rate: 0.3 });
+    expect((await put(`/v1/admin/markets/${MARKET}`, { parcel: { express_rate: 30 } })).statusCode).toBe(400);
+    const ex = await put(`/v1/admin/markets/${MARKET}`, { parcel: { express_rate: 0.4 }, reason: 'express plus cher' });
+    expect(ex.json()).toMatchObject({ changed: ['parcel'], parcel: { express_rate: 0.4 } });
+    const m = await repo.marketForChain(await repo.chainForCode(MARKET), new Date());
+    expect(m.parcel.express_rate).toBe(0.4);
+    expect((await db.query(`SELECT after FROM settings_changes WHERE area = 'parcel' AND target = $1`, [MARKET])).rows[0].after).toEqual({ express_rate: 0.4 });
     // The older fees endpoint still works and is logged too.
     expect((await put(`/v1/admin/markets/${MARKET}/fees`, { taxi: { rate: 0.2, flat_cents: 0 }, parcel: { rate: 0.2, flat_cents: 100 } })).statusCode).toBe(200);
   });

@@ -28,6 +28,11 @@ export interface Surcharge {
   code: string;
   label: string;
   amount_cents: number;
+  /**
+   * Percentage surcharge instead of a fixed amount: rate x the pre-tax fare (after demand pricing),
+   * e.g. 0.3 for Express parcels. Priced before tax; taxed on top when taxable.
+   */
+  rate?: number;
   /** Condition key the caller must pass in QuoteInput.conditions, e.g. 'airport_pickup'. */
   applies_when: string;
   taxable: boolean;

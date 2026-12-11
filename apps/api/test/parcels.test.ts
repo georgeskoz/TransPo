@@ -180,7 +180,11 @@ describe.skipIf(!url)('package delivery (PostGIS + websockets)', () => {
     expect(heavy.parcel_tier).toEqual({ tier: 'large', heavy: true, upgraded: true });
     expect(small.estimate.fare_cents).toBe(450 + 4 * 100); // fixed 5 km route
     expect(heavy.estimate.fare_cents).toBe(small.estimate.fare_cents);
-    expect(heavy.estimate.surcharges).toEqual([]);
+    // Express: 30 % of the pre-tax price by default, taxed on top.
+    expect(small.estimate.surcharges).toEqual([]);
+    expect(heavy.estimate.surcharges).toEqual([{ code: 'PARCEL_EXPRESS', label: expect.any(String), amount_cents: 255 }]);
+    expect(heavy.estimate.taxes).toEqual([expect.objectContaining({ code: 'HST', amount_cents: Math.round((850 + 255) * 0.13) })]);
+    expect(heavy.estimate.driver_payout.platform_fee_cents).toBe(small.estimate.driver_payout.platform_fee_cents); // the extra goes to the courier
     expect(small.estimate.taxes).toEqual([expect.objectContaining({ code: 'HST', amount_cents: 111 })]);
     expect((await q({ size: 'large', weight_kg: 60 })).statusCode).toBe(400);
   });

@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { defaultMarket, isTaxRemitter, validFeeRule, type MarketSettings, type TariffProfile, type TaxRules } from '@transpo/pricing';
+import { defaultMarket, isTaxRemitter, validExpressRate, validFeeRule, type MarketSettings, type TariffProfile, type TaxRules } from '@transpo/pricing';
 import type { OnboardingSchema } from '@transpo/onboarding';
 
 export interface JurisdictionLevel { id: string; code: string; level: string; timezone: string; depth: number }
@@ -46,7 +46,7 @@ export class Repo {
   async marketForChain(chain: JurisdictionLevel[], at: Date, defaultFeeRate = 0): Promise<MarketSettings> {
     if (!chain.length) return defaultMarket(defaultFeeRate);
     const { rows } = await this.db.query(
-      `SELECT DISTINCT ON (m.jurisdiction_id) m.id, m.jurisdiction_id, j.code AS market, m.brand, m.platform_fee, m.receipt, m.tax, row_to_json(o) AS operator
+      `SELECT DISTINCT ON (m.jurisdiction_id) m.id, m.jurisdiction_id, j.code AS market, m.brand, m.platform_fee, m.receipt, m.tax, m.parcel, row_to_json(o) AS operator
          FROM market_settings m JOIN jurisdictions j ON j.id = m.jurisdiction_id
          LEFT JOIN operators o ON o.code = m.operator_code
         WHERE m.jurisdiction_id = ANY($1) AND m.effective_from <= $2
@@ -73,7 +73,7 @@ export class Repo {
   /** The market settings a trip was booked under (by id), or null. */
   async marketById(id: string): Promise<MarketSettings | null> {
     const { rows } = await this.db.query(
-      `SELECT m.id, m.jurisdiction_id, j.code AS market, m.brand, m.platform_fee, m.receipt, m.tax, row_to_json(o) AS operator
+      `SELECT m.id, m.jurisdiction_id, j.code AS market, m.brand, m.platform_fee, m.receipt, m.tax, m.parcel, row_to_json(o) AS operator
          FROM market_settings m JOIN jurisdictions j ON j.id = m.jurisdiction_id
          LEFT JOIN operators o ON o.code = m.operator_code WHERE m.id = $1`, [id]);
     return rows[0] ? toMarket(rows[0], 0) : null;
@@ -149,5 +149,6 @@ function toMarket(r: Record<string, any>, defaultFeeRate: number): MarketSetting
     },
     receipt: { ...d.receipt, ...r.receipt },
     tax: { remitter: isTaxRemitter(r.tax?.remitter) ? r.tax.remitter : null },
+    parcel: { express_rate: validExpressRate(r.parcel?.express_rate) ? r.parcel.express_rate : d.parcel.express_rate },
   };
 }

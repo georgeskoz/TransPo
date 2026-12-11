@@ -3,7 +3,7 @@
  * When no API URL is configured, the client runs in demo mode: quotes are computed locally
  * with the real pricing engine and the seed tariffs, so the apps can be tried without a server.
  */
-import { quote as priceQuote, mergeTaxRules, meterEstimateRange, meterHoldCents, parcelTier, selectTariff, presets, type Quote, type TariffProfile, type TaxRules } from '@transpo/pricing';
+import { quote as priceQuote, expressSurcharge, DEFAULT_EXPRESS_RATE, mergeTaxRules, meterEstimateRange, meterHoldCents, parcelTier, selectTariff, presets, type Quote, type TariffProfile, type TaxRules } from '@transpo/pricing';
 import type { OnboardingSchema, FieldError, SubmissionValue } from '@transpo/onboarding';
 import { GAZETTEER, haversineM, resolveJurisdiction, type GeoPlace, type LatLng } from '@transpo/geo';
 
@@ -313,6 +313,8 @@ export interface AdminMarket {
   receipt: { show_operator: boolean };
   /** remitter = set in the portal (null = environment default); in_force = what applies now. */
   tax: { remitter: TaxRemitterMode | null; default_remitter: TaxRemitterMode; in_force: TaxRemitterMode };
+  /** Express parcel surcharge, fraction of the pre-tax delivery price (0.3 = 30 %). */
+  parcel: { express_rate: number };
   /** Drivers in this market with their own GST/QST mode. */
   driver_tax_exceptions: number;
   operator: OperatorSettings | null;
@@ -328,6 +330,7 @@ export interface MarketPatch {
   brand?: MarketBrandSettings;
   receipt?: { show_operator: boolean };
   tax?: { remitter: TaxRemitterMode | null };
+  parcel?: { express_rate: number };
   reason?: string;
 }
 export interface TariffPatch {
@@ -336,7 +339,7 @@ export interface TariffPatch {
 }
 export interface SettingsChange {
   id: string; changed_at: string; changed_by: string | null; changed_by_name: string | null;
-  area: 'market' | 'platform_fee' | 'brand' | 'receipt' | 'tax' | 'operator' | 'tariff' | 'driver_tax';
+  area: 'market' | 'platform_fee' | 'brand' | 'receipt' | 'tax' | 'operator' | 'tariff' | 'driver_tax' | 'parcel';
   target: string; before: unknown; after: unknown; reason: string | null;
 }
 export interface PlatformFeeReport {
@@ -1144,7 +1147,9 @@ export function demoQuote(req: QuoteRequest): QuoteResponse {
   const chain = side === 'QC'
     ? { codes: j.codes, tariffs: [[], [p.CTQ_DAY, p.CTQ_NIGHT], [p.PARCEL_DAY, p.PARCEL_NIGHT]], tax: [null, p.QC_TAX, null] }
     : { codes: j.codes, tariffs: [[p.OTTAWA_TAXI], [], [p.PARCEL_DAY, p.PARCEL_NIGHT]], tax: [p.OTTAWA_TAX, p.ON_TAX, null] };
-  const tariff = selectTariff(chain.tariffs, req.service_type, at, 'America/Toronto');
+  const picked = selectTariff(chain.tariffs, req.service_type, at, 'America/Toronto');
+  const express = req.service_type === 'parcel' ? expressSurcharge({ parcel: { express_rate: DEFAULT_EXPRESS_RATE } }) : null;
+  const tariff = express ? { ...picked, surcharges: [...picked.surcharges, express] } : picked;
   const tier = req.service_type === 'parcel' && req.parcel ? parcelTier(req.parcel) : null;
   const estimate = priceQuote(tariff, mergeTaxRules(chain.tax), {
     service_type: req.service_type,

@@ -1,6 +1,6 @@
 import { roundCents } from './quote';
 import type { TaxRemitter } from './settle';
-import type { ServiceType } from './types';
+import type { ServiceType, Surcharge } from './types';
 
 /**
  * Markets: what riders see and what TransPo earns, per jurisdiction (most specific wins).
@@ -73,6 +73,22 @@ export interface MarketTax {
   remitter: TaxRemitter | null;
 }
 
+/** Parcel options per market. */
+export interface MarketParcel {
+  /** Express surcharge, fraction of the pre-tax delivery price (0.3 = 30 %), taxed on top. 0 = free. */
+  express_rate: number;
+}
+
+/** Express parcels cost 30 % more unless a market sets otherwise (Georges, 2026-12-11). */
+export const DEFAULT_EXPRESS_RATE = 0.3;
+
+/** The Express line added to parcel quotes in a market (none when the rate is 0). */
+export function expressSurcharge(m: Pick<MarketSettings, 'parcel'>): Surcharge | null {
+  const rate = m.parcel?.express_rate ?? DEFAULT_EXPRESS_RATE;
+  if (!(rate > 0)) return null;
+  return { code: 'PARCEL_EXPRESS', label: 'Express (direct, no other stops)', amount_cents: 0, rate, applies_when: 'parcel_express', taxable: true, taxes_included: false };
+}
+
 export interface MarketSettings {
   /** market_settings row id (null for the built-in default). */
   id: string | null;
@@ -83,6 +99,7 @@ export interface MarketSettings {
   platform_fee: PlatformFee;
   receipt: MarketReceipt;
   tax: MarketTax;
+  parcel: MarketParcel;
 }
 
 export const TRANSPO_BRAND: MarketBrand = {
@@ -104,6 +121,7 @@ export function defaultMarket(feeRate = 0): MarketSettings {
     platform_fee: { taxi: { rate: feeRate, flat_cents: 0 }, parcel: { rate: feeRate, flat_cents: 0 }, placeholder: false },
     receipt: { show_operator: false },
     tax: { remitter: null },
+    parcel: { express_rate: DEFAULT_EXPRESS_RATE },
   };
 }
 
@@ -136,6 +154,11 @@ export function platformFeeCents(rule: FeeRule, farePreTaxCents: number, surchar
 export function poweredByLine(b: MarketBrand, lang: 'fr' | 'en'): string | null {
   if (!b.powered_by || b.name === TRANSPO_BRAND.name) return null;
   return lang === 'fr' ? 'Propulsé par TransPo' : 'Powered by TransPo';
+}
+
+/** Checks an Express rate read from the database or an admin form (0 to 100 %). */
+export function validExpressRate(x: unknown): x is number {
+  return typeof x === 'number' && Number.isFinite(x) && x >= 0 && x <= 1;
 }
 
 /** Checks a fee rule read from the database or an admin form. */

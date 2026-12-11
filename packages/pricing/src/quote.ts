@@ -71,6 +71,12 @@ export function quote(tariff: TariffProfile, taxRules: TaxRules, input: QuoteInp
   let taxableAddOnBase = 0;
   for (const s of tariff.surcharges) {
     if (!conditions.has(s.applies_when)) continue;
+    if (s.rate != null) {
+      const amount = roundCents(farePreTax * s.rate);
+      surchargeLines.push({ code: s.code, label: s.label, amount_cents: amount });
+      if (s.taxable) taxableAddOnBase += amount;
+      continue;
+    }
     const included = s.taxes_included ?? tariff.taxes_included;
     if (s.taxable && included) {
       const split = backOutTax(s.amount_cents, components);

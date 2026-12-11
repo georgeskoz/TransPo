@@ -36,6 +36,7 @@ function useDescribe() {
       const r = (y: { rate: number; flat_cents: number }) => (y.flat_cents ? `${pct(y.rate)} + ${$(y.flat_cents)}` : pct(y.rate));
       return x.describeFees(r(o.taxi as never), r(o.parcel as never));
     }
+    if ("express_rate" in o) return x.describeExpress(pct(Number(o.express_rate)));
     if ("remitter" in o || "tax_remitter" in o || Object.keys(o).length === 0) {
       const m = (o.remitter ?? o.tax_remitter) as TaxRemitterMode | null | undefined;
       return m ? TAX[m].title : x.serverDefault;
@@ -99,6 +100,7 @@ export default function SettingsPage() {
         <div key={`${market.market}:${market.version}`}>
           <TaxCard m={market} onSaved={done} onError={fail} />
           <FeesCard m={market} onSaved={done} onError={fail} />
+          <ExpressCard m={market} onSaved={done} onError={fail} />
           <BrandCard m={market} onSaved={done} onError={fail} />
           {market.operator ? <OperatorCard m={market} onSaved={done} onError={fail} /> : null}
         </div>
@@ -218,6 +220,38 @@ function FeesCard({ m, onSaved, onError }: CardProps) {
         <>
           <Reason value={reason} onChange={setReason} />
           <div className="row"><button onClick={save} disabled={busy || errors.length > 0}>{t.common.save}</button><button className="secondary" onClick={() => setF(init)}>{t.common.cancel}</button></div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function ExpressCard({ m, onSaved, onError }: CardProps) {
+  const { t, x, $ } = useFmt();
+  const init = String(Math.round((m.parcel?.express_rate ?? 0.3) * 10_000) / 100);
+  const [v, setV] = useState(init);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const rate = num(v) / 100;
+  const ok = Number.isFinite(rate) && rate >= 0 && rate <= 1;
+  async function save() {
+    setBusy(true);
+    try {
+      await patch(m, { parcel: { express_rate: rate }, reason: reason || undefined });
+      await onSaved(x.expressSaved(m.market));
+    } catch (e) { onError(e); } finally { setBusy(false); }
+  }
+  return (
+    <div className="card">
+      <h2>{x.expressTitle}</h2>
+      <p className="sub" style={{ marginBottom: 12 }}>{x.expressIntro}</p>
+      <div className="field"><label htmlFor={`${m.market}-express`}>{x.expressRate}</label>
+        <input id={`${m.market}-express`} inputMode="decimal" value={v} onChange={(e) => setV(e.target.value)} /></div>
+      {ok ? <p className="sub" style={{ margin: "0 0 12px" }}>{x.expressExample($(Math.round(2000 * rate)))}</p> : <p className="err">{x.expressRange}</p>}
+      {v !== init ? (
+        <>
+          <Reason value={reason} onChange={setReason} />
+          <div className="row"><button onClick={save} disabled={busy || !ok}>{t.common.save}</button><button className="secondary" onClick={() => setV(init)}>{t.common.cancel}</button></div>
         </>
       ) : null}
     </div>
