@@ -22,6 +22,7 @@ import { opsOptionsFromEnv, registerOps, type OpsOptions } from './ops';
 import { registerSupport } from './support';
 import { registerAdminPeople } from './admin-people';
 import { registerAdminLive } from './admin-live';
+import { registerPayoutsReport } from './payouts-report';
 import { purgeExpiredAccounts, registerAccountDeletion, retryPendingExternal } from './account-deletion';
 import { storeFromEnv, type ObjectStore } from './storage';
 import { PaymentsService, type MeterReading, type PaymentsConfig, type TripRow as PaymentTripRow } from './payments/service';
@@ -408,6 +409,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   registerSupport(app, { db: opts.db });
   registerAdminPeople(app, { db: opts.db });
   registerAdminLive(app, { db: opts.db, hub: live.hub });
+  registerPayoutsReport(app, { db: opts.db });
   registerConsents(app, { db: opts.db });
   registerContactChange(app, { db: opts.db, auth });
   const deletionDeps = {

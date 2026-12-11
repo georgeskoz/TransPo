@@ -16,7 +16,7 @@ const fr = {
   nav: {
     admin: 'TransPo · Admin', home: 'Tableau de bord', tariffs: 'Tarifs', trips: 'Courses', people: 'Clients', drivers: 'Chauffeurs',
     permits: 'Permis à vérifier', payments: 'Paiements', quebec: 'Québec', fees: 'Frais plateforme', settings: 'Paramètres',
-    signOut: 'Déconnexion', switchTo: 'English', switchLabel: 'Langue / Language', deliveries: 'Livraisons', staff: 'Personnel', live: 'Carte en direct',
+    signOut: 'Déconnexion', switchTo: 'English', switchLabel: 'Langue / Language', deliveries: 'Livraisons', staff: 'Personnel', live: 'Carte en direct', payouts: 'Versements',
   },
   groups: { ops: 'Opérations', drivers: 'Chauffeurs', money: 'Argent', compliance: 'Conformité', setup: 'Configuration' },
   shell: { menu: 'Menu', portal: 'Portail des opérations', demoBadge: 'DÉMO', demoShort: 'Données fictives · rien n’est enregistré sur un serveur', demoBanner: 'Mode démo : données fictives, aucun serveur. Vos changements disparaissent quand la page est rechargée.' },
@@ -93,6 +93,16 @@ const fr = {
     noDrivers: 'Aucun chauffeur en ligne.', noTrips: 'Aucune course ouverte.', updated: (time: string) => `Mis à jour ${time}`,
     legend: { free: 'Chauffeur libre', busy: 'Chauffeur en course', stale: 'Pas de signal depuis 2 min', searching: 'Client en attente d’un chauffeur', trip: 'Départ d’une course' },
     pickup: 'Départ', dropoff: 'Arrivée', openTrip: 'Ouvrir la course', driverPage: 'Fiche chauffeur', modes: { taxi: 'taxi', parcel: 'livraison', both: 'taxi + livraison' } as Record<string, string>,
+  },
+  payouts: {
+    title: 'Versements aux chauffeurs', intro: 'Ce que chaque chauffeur a gagné avec les paiements dans l’application pendant la semaine, et où en est l’argent : envoyé à son compte bancaire, retenu (configuration des versements pas terminée) ou refusé par Stripe.',
+    week: (from: string, to: string) => `Semaine du ${from} au ${to}`, prev: 'Semaine précédente', next: 'Semaine suivante', thisWeek: 'Cette semaine', csv: 'Exporter (CSV)',
+    cols: { driver: 'Chauffeur', trips: 'Courses', earned: 'Gagné', tips: 'dont pourboires', tax: 'dont taxes', fee: 'Frais TransPo', sent: 'Envoyé', held: 'Retenu', failed: 'Échoué', setup: 'Versements' },
+    ready: 'Actifs', notReady: 'À terminer', total: 'Total', empty: 'Aucun paiement dans l’application cette semaine.',
+    failedTitle: 'Versements échoués', failedIntro: 'Stripe a refusé ces virements (compte fermé, information manquante…). Faites corriger le compte du chauffeur, puis réessayez.',
+    noFailed: 'Aucun versement échoué.', retry: 'Réessayer les versements échoués', retried: (n: number) => `${n} versement(s) renvoyé(s).`,
+    kind: { fare: 'Course', tip: 'Pourboire' } as Record<string, string>, openTrip: 'Voir la course',
+    reversedNote: (amount: string) => `Repris sur remboursements : ${amount} (déjà déduit des montants envoyés, retenus et échoués).`,
   },
   staff: {
     title: 'Personnel', intro: 'Les personnes qui peuvent ouvrir ce portail. Elles se connectent avec un code envoyé à leur courriel. « Admin » peut tout modifier ; « Vérification » peut consulter, approuver les documents et aider les clients.',
@@ -328,7 +338,7 @@ const en: PortalStrings = {
   nav: {
     admin: 'TransPo · Admin', home: 'Dashboard', tariffs: 'Tariffs', trips: 'Trips', people: 'Riders', drivers: 'Drivers',
     permits: 'Permits to review', payments: 'Payments', quebec: 'Quebec', fees: 'Platform fees', settings: 'Settings',
-    signOut: 'Sign out', switchTo: 'Français', switchLabel: 'Langue / Language', deliveries: 'Deliveries', staff: 'Staff', live: 'Live map',
+    signOut: 'Sign out', switchTo: 'Français', switchLabel: 'Langue / Language', deliveries: 'Deliveries', staff: 'Staff', live: 'Live map', payouts: 'Payouts',
   },
   groups: { ops: 'Operations', drivers: 'Drivers', money: 'Money', compliance: 'Compliance', setup: 'Setup' },
   shell: { menu: 'Menu', portal: 'Operations portal', demoBadge: 'DEMO', demoShort: 'Sample data · nothing is saved on a server', demoBanner: 'Demo mode: sample data, no server. Your changes disappear when the page is reloaded.' },
@@ -405,6 +415,16 @@ const en: PortalStrings = {
     noDrivers: 'No drivers online.', noTrips: 'No open trips.', updated: (time) => `Updated ${time}`,
     legend: { free: 'Free driver', busy: 'Driver on a trip', stale: 'No signal for 2 min', searching: 'Rider waiting for a driver', trip: 'Trip pickup' },
     pickup: 'Pickup', dropoff: 'Drop-off', openTrip: 'Open the trip', driverPage: 'Driver page', modes: { taxi: 'taxi', parcel: 'delivery', both: 'taxi + delivery' },
+  },
+  payouts: {
+    title: 'Driver payouts', intro: 'What each driver earned from in-app payments during the week, and where the money is: sent to their bank account, held (payout setup not finished) or refused by Stripe.',
+    week: (from, to) => `Week of ${from} to ${to}`, prev: 'Previous week', next: 'Next week', thisWeek: 'This week', csv: 'Export (CSV)',
+    cols: { driver: 'Driver', trips: 'Trips', earned: 'Earned', tips: 'incl. tips', tax: 'incl. tax', fee: 'TransPo fee', sent: 'Sent', held: 'Held', failed: 'Failed', setup: 'Payouts' },
+    ready: 'Active', notReady: 'To finish', total: 'Total', empty: 'No in-app payments this week.',
+    failedTitle: 'Failed payouts', failedIntro: 'Stripe refused these transfers (account closed, missing details…). Have the driver fix their account, then retry.',
+    noFailed: 'No failed payouts.', retry: 'Retry failed payouts', retried: (n) => `${n} payout(s) sent again.`,
+    kind: { fare: 'Trip', tip: 'Tip' }, openTrip: 'Open trip',
+    reversedNote: (amount) => `Taken back for refunds: ${amount} (already removed from the sent, held and failed amounts).`,
   },
   staff: {
     title: 'Staff', intro: 'People who can open this portal. They sign in with a code sent to their email. “Admin” can change everything; “Reviewer” can look, approve documents and help riders.',

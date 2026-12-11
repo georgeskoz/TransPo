@@ -156,6 +156,9 @@ a.kpi:hover { border-color: #BFDBFE; }
   .auth-sheet { padding: 28px 24px; margin-top: -28px; background: #fff; border-radius: 28px 28px 0 0; position: relative; }
 }
 
+.table-wrap { overflow-x: auto; }
+.table-wrap table { min-width: 860px; }
+
 /* ---------- Live map ---------- */
 .live { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: start; }
 .live-map { position: relative; padding: 0; overflow: hidden; }
