@@ -27,12 +27,15 @@ Run it locally: `NEXT_PUBLIC_DEMO_MODE=1 pnpm --filter @transpo/admin-portal dev
 | `NEXT_PUBLIC_API_URL` | API base URL, e.g. `https://api.transpo.site`. Required in production. |
 | `NEXT_PUBLIC_DEMO_MODE` | `1` = demo mode (ignored on Vercel production). |
 | `NEXT_PUBLIC_SUPPORT_EMAIL` | Shown on the public account deletion page. |
+| `NEXT_PUBLIC_MAP_TILES` | Map tiles for the live map, `{z}/{x}/{y}` URL. Default = OpenStreetMap's public tiles, which allow light use only: for a dispatch screen open all day, use a paid tile provider (MapTiler, Stadia, Mapbox raster tiles). |
+| `NEXT_PUBLIC_MAP_TILES_CREDIT` | Attribution shown on the map for those tiles. |
 
 ## Pages
 
 | Group | Page | What staff do there |
 | --- | --- | --- |
 | Operations | Dashboard `/` | Today's trips and money, trips running now, work waiting (drivers, documents, disputes), system status |
+| | Live map `/live` | Drivers online (free, on a trip, no signal for 2 min) and open trips on a map, refreshed every 5 s; click to see pickup and drop-off, open the trip or the driver |
 | | Trips `/trips` | Search by id, phone, name or address; filters; trip detail with meter check and GPS trail |
 | | Deliveries `/trips?s=parcel` | Same, parcels only |
 | | Riders `/people` | Find a person, open their trips; disable / enable sign-in, delete the account (requests outside the app) |
@@ -51,8 +54,8 @@ Run it locally: `NEXT_PUBLIC_DEMO_MODE=1 pnpm --filter @transpo/admin-portal dev
 
 Still missing for a comfortable launch with Pro Taxi; each needs API work as well:
 
-1. **Live board / map**: drivers online and trips in progress on a map (the live state is in
-   Redis; no admin endpoint reads it yet). The dashboard shows running trips as a list only.
+1. ~~Live board / map~~: done (PR 3, `GET /v1/admin/live` reads the Redis live state, page `/live`).
+   It only shows; dispatch stays automatic (see 4).
 2. ~~Driver profile page~~, ~~staff management~~, ~~disable / delete accounts~~: done (PR 2).
 3. **Payouts report**: what each driver was paid per week, and failed payouts.
 4. **Dispatch help**: assign or re-dispatch a trip by hand, contact the driver or rider.
