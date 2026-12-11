@@ -83,7 +83,7 @@ export function TextLink({ title, onPress, disabled, align = 'center' }: { title
       onPress={disabled ? undefined : onPress} hitSlop={8}
       style={({ pressed }) => [{ minHeight: 44, justifyContent: 'center', alignSelf: align === 'center' ? 'center' : 'flex-start', opacity: disabled ? 0.45 : pressed ? 0.6 : 1 }]}
     >
-      <Text style={{ color: colors.brand, fontSize: 15, fontWeight: '700', textAlign: align, textDecorationLine: 'underline' }}>{title}</Text>
+      <Text style={{ color: colors.brand, fontSize: 15, fontWeight: '700', textAlign: align }}>{title}</Text>
     </Pressable>
   );
 }
@@ -105,7 +105,7 @@ export function CodeInput({ value, onChange, onComplete, label, error, autoFocus
         {Array.from({ length: 6 }, (_, i) => {
           const active = focused && (i === value.length || (i === 5 && value.length === 6));
           return (
-            <View key={i} style={[st.box, active && st.boxActive, error && st.boxError]}>
+            <View key={i} style={[st.box, !!value[i] && st.boxFilled, active && st.boxActive, error && st.boxError]}>
               <Text style={st.digit}>{value[i] ?? ''}</Text>
             </View>
           );
@@ -144,12 +144,13 @@ export function Checkbox({ checked, onChange, label, linkTitle, onLink }: {
 const st = StyleSheet.create({
   boxes: { flexDirection: 'row', justifyContent: 'space-between', gap: 6 },
   box: {
-    flex: 1, maxWidth: 52, aspectRatio: 0.82, minHeight: 48, borderWidth: 1.5, borderColor: colors.line, borderRadius: radius - 4,
-    backgroundColor: colors.card, alignItems: 'center', justifyContent: 'center',
+    flex: 1, maxWidth: 58, aspectRatio: 0.84, minHeight: 54, borderWidth: 2, borderColor: colors.line, borderRadius: radius,
+    backgroundColor: colors.bg, alignItems: 'center', justifyContent: 'center',
   },
-  boxActive: { borderColor: colors.brand, borderWidth: 2 },
-  boxError: { borderColor: colors.danger },
-  digit: { fontSize: 24, fontWeight: '700', color: colors.ink, fontVariant: ['tabular-nums'] },
+  boxFilled: { borderColor: '#C7D2FE', backgroundColor: colors.card },
+  boxActive: { borderColor: colors.brand, backgroundColor: colors.card },
+  boxError: { borderColor: colors.danger, backgroundColor: '#FEF2F2' },
+  digit: { fontSize: 28, fontWeight: '800', color: colors.ink, fontVariant: ['tabular-nums'] },
   // Covers the boxes so a tap lands in the input; invisible but still focusable and autofillable.
   hidden: { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0, opacity: 0.011, color: 'transparent', fontSize: 16 },
   checkRow: { flexDirection: 'row', alignItems: 'flex-start', gap: 8 },

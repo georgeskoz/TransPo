@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Text, View } from 'react-native';
-import { useLocalSearchParams } from 'expo-router';
-import { Banner, Card, Row, Screen, Segmented, Title, colors } from '@transpo/ui';
+import { ActivityIndicator, Platform, Text, View } from 'react-native';
+import { router, useLocalSearchParams } from 'expo-router';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Banner, Card, Row, Screen, Segmented, Title, TopBar, colors } from '@transpo/ui';
 import { ApiError, type TrackingView } from '@transpo/client';
 import { useApp } from '@/src/app-context';
 import { MapPreview } from '@/src/map';
@@ -19,6 +20,7 @@ export default function TrackScreen() {
   const { s, api, locale, setLocale } = useApp();
   const [view, setView] = useState<TrackingView>();
   const [error, setError] = useState<'trackNotFound' | 'trackExpired' | 'searchFailed'>();
+  const insets = useSafeAreaInsets();
 
   useEffect(() => {
     if (!token) return;
@@ -44,7 +46,13 @@ export default function TrackScreen() {
   const time = (iso: string | null) => (iso ? new Date(iso).toLocaleTimeString(locale === 'en' ? 'en-CA' : 'fr-CA', { hour: '2-digit', minute: '2-digit' }) : '—');
   const tone = view?.status === 'delivered' ? colors.parcel : view && ENDED.includes(view.status) ? colors.danger : colors.brand;
 
+  // Opened from a link inside the app: always a way back (the web page has the browser's).
+  const bar = Platform.OS !== 'web' ? (
+    <TopBar insetTop={insets.top} backLabel={locale === 'en' ? 'Back' : 'Retour'} onBack={() => (router.canGoBack() ? router.back() : router.replace('/'))} />
+  ) : null;
   return (
+    <View style={{ flex: 1, backgroundColor: colors.bg }}>
+    {bar}
     <Screen>
       <Segmented value={locale} onChange={setLocale} options={[{ value: 'fr', label: 'Français' }, { value: 'en', label: 'English' }]} />
       <Title sub={view?.sender_first_name ? `${s.trackFrom} ${view.sender_first_name}` : undefined}>📦 {s.trackTitle}</Title>
@@ -73,5 +81,6 @@ export default function TrackScreen() {
         </>
       ) : null}
     </Screen>
+    </View>
   );
 }

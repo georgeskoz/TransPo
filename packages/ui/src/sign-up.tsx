@@ -2,8 +2,9 @@
  * Sign-up, after the first sign-in: name, email (confirmed with a code) and consent to the legal documents.
  * Also shown alone, with "Our terms have changed", when a document gets a new version.
  *
- * Riders: name required, email optional (it is how they recover the account without their phone).
- * Drivers: legal name and a confirmed email are required (contract, tax statements, recovery).
+ * Everyone needs a name and a confirmed email (receipts, account recovery without the phone; drivers
+ * also get their contract and tax statements there). Riders without one are sent back here.
+ * Drivers give their legal name.
  * Each document is accepted with its own box (Quebec Law 25: consent is specific and separate), and is
  * recorded with its version (POST /v1/me/consents).
  */
@@ -12,7 +13,8 @@ import { Text, View } from 'react-native';
 import {
   pendingLegalDocs, type Account, type Consent, type LegalDoc, type LegalRole, type OtpChallenge, type Strings, type TransPoClient,
 } from '@transpo/client';
-import { Banner, Button, Card, Field, FieldLabel, Screen, Title, colors } from './index';
+import { Button, Field, FieldLabel, colors, space } from './index';
+import { AuthShell, Section, SheetTitle, SoftNote } from './auth-shell';
 import { Checkbox, CodeInput, TextLink, describeAuthError, emailLooksValid, useCountdown } from './auth-parts';
 
 /** What the signed-in person still has to do before using the app. */
@@ -46,7 +48,7 @@ export function useAccountSetup(api: TransPoClient, account: Account | null | un
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, id, n]);
   const pending = consents === undefined ? undefined : consents === null ? [] : pendingLegalDocs(role, market, consents);
-  const needsProfile = !!account && (!account.full_name?.trim() || (role === 'driver' && !account.email_verified));
+  const needsProfile = !!account && (!account.full_name?.trim() || !account.email_verified);
   const reload = useCallback(() => setN((x) => x + 1), []);
   return useMemo(() => ({
     pending, needsProfile,
@@ -69,10 +71,13 @@ export interface CompleteAccountProps {
   /** Called with the updated account once everything is saved. */
   onDone: (a: Account) => void;
   onSignOut?: () => void;
-  header?: React.ReactNode;
+  /** Brand block in the dark band at the top. */
+  hero: React.ReactNode;
+  insetTop?: number;
+  language?: { value: 'fr' | 'en'; onChange: (v: 'fr' | 'en') => void };
 }
 
-export function CompleteAccount({ api, s, locale, role, account, setup, onOpenDoc, onDone, onSignOut, header }: CompleteAccountProps) {
+export function CompleteAccount({ api, s, locale, role, account, setup, onOpenDoc, onDone, onSignOut, hero, insetTop, language }: CompleteAccountProps) {
   const a = s.auth;
   const driver = role === 'driver';
   const docs = setup.pending ?? [];
@@ -127,8 +132,7 @@ export function CompleteAccount({ api, s, locale, role, account, setup, onOpenDo
     setError(undefined); setNameError(undefined); setEmailError(undefined);
     if (profileStep) {
       if (!name.trim()) { setNameError(a.nameNeeded); return; }
-      if (driver && !emailDone) { setEmailError(a.emailNeeded); return; }
-      if (!driver && email.trim() && !emailDone) { setEmailError(a.emailNotConfirmed); return; }
+      if (!emailDone) { setEmailError(email.trim() && emailLooksValid(email) ? a.emailNotConfirmed : a.emailNeeded); return; }
     }
     if (docs.some((d) => !ticked[d.id])) { setError(a.acceptNeeded); return; }
     setBusy(true);
@@ -146,69 +150,75 @@ export function CompleteAccount({ api, s, locale, role, account, setup, onOpenDo
   const sub = reconsentOnly ? a.consentUpdatedSub : driver ? a.driverSignupSub : a.signupSub;
 
   return (
-    <Screen>
-      {header}
-      <Title sub={sub}>{title}</Title>
+    <AuthShell hero={hero} insetTop={insetTop} language={language}>
+      <SheetTitle title={title} sub={sub} />
 
       {profileStep ? (
-        <Card>
+        <Section>
           <Field
             label={driver ? a.legalName : a.fullName} placeholder={a.namePlaceholder} value={name} onChangeText={(v) => { setName(v); setNameError(undefined); }}
             autoComplete="name" textContentType="name" autoCapitalize="words" error={nameError} maxLength={120}
           />
           {emailDone ? (
             <View>
-              <FieldLabel>{driver ? a.emailRequired : a.emailOptional}</FieldLabel>
-              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <Text style={{ fontSize: 16, color: colors.ink, flexShrink: 1 }} numberOfLines={1}>{confirmed}</Text>
-                <Text style={{ fontSize: 13, fontWeight: '700', color: colors.parcel }}>✓ {a.emailConfirmed}</Text>
+              <FieldLabel>{a.emailRequired}</FieldLabel>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, backgroundColor: '#ECFDF5', borderRadius: 14, paddingHorizontal: 14, minHeight: 54 }}>
+                <Text style={{ fontSize: 18, color: colors.parcel, fontWeight: '900' }}>✓</Text>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 16, color: colors.ink, fontWeight: '600' }} numberOfLines={1}>{confirmed}</Text>
+                  <Text style={{ fontSize: 13, color: '#047857' }}>{a.emailConfirmed}</Text>
+                </View>
+                <TextLink title={a.change} onPress={() => { setConfirmed(undefined); setEmail(''); }} />
               </View>
-              <TextLink align="left" title={a.change} onPress={() => { setConfirmed(undefined); setEmail(''); }} />
             </View>
           ) : (
-            <>
+            <View style={{ gap: space(2) }}>
               <Field
-                label={driver ? a.emailRequired : a.emailOptional} placeholder={a.emailPlaceholder} value={email}
+                label={a.emailRequired} placeholder={a.emailPlaceholder} value={email}
                 onChangeText={(v) => { setEmail(v); setEmailError(undefined); if (ch) setCh(undefined); }}
                 keyboardType="email-address" autoCapitalize="none" autoCorrect={false} autoComplete="email" textContentType="emailAddress"
-                hint={driver ? a.emailWhyDriver : a.emailWhy} error={emailError}
+                hint={driver ? a.emailWhyDriver : a.emailWhy}
+                error={emailError ?? (email.trim() && !emailLooksValid(email) && email.includes('@') && email.includes('.') ? a.emailInvalid : undefined)}
               />
               {!ch ? (
                 <Button title={cooldown > 0 ? a.resendIn(cooldown) : a.sendEmailCode} variant="secondary" onPress={sendEmailCode}
                   loading={busy} disabled={!emailLooksValid(email) || cooldown > 0} />
               ) : (
-                <View style={{ gap: 8 }}>
-                  <Text style={{ color: colors.muted, fontSize: 14 }}>{a.emailCodeSent(email.trim())}</Text>
+                <View style={{ gap: space(3), backgroundColor: colors.bg, borderRadius: 16, padding: space(4) }}>
+                  <Text style={{ color: colors.ink, fontSize: 15, lineHeight: 21 }}>{a.emailCodeSent(email.trim())}</Text>
                   <CodeInput value={code} onChange={(v) => { setCode(v); setCodeBad(false); }} onComplete={(v) => confirmEmail(v)} label={a.codeLabel} error={codeBad} />
                   <Button title={a.confirm} onPress={() => confirmEmail()} loading={busy} disabled={code.length !== 6} />
                   <TextLink title={cooldown > 0 ? a.resendIn(cooldown) : a.resend} onPress={sendEmailCode} disabled={busy || cooldown > 0} />
                 </View>
               )}
-            </>
+            </View>
           )}
-        </Card>
+        </Section>
       ) : null}
 
       {docs.length ? (
-        <Card>
-          <FieldLabel>{a.consentTitle}</FieldLabel>
-          <Text style={{ color: colors.muted, fontSize: 14 }}>{a.consentIntro}</Text>
-          {docs.map((d) => (
-            <Checkbox
-              key={d.id} checked={!!ticked[d.id]} onChange={(v) => { setTicked((t) => ({ ...t, [d.id]: v })); setError(undefined); }}
-              label={a.accept(d.title[lang])} linkTitle={a.read} onLink={() => onOpenDoc(d.id)}
-            />
-          ))}
+        <Section title={a.consentTitle}>
+          <Text style={{ color: colors.muted, fontSize: 14, lineHeight: 20, marginTop: -space(1) }}>{a.consentIntro}</Text>
+          <View style={{ borderWidth: 1, borderColor: colors.line, borderRadius: 16, paddingHorizontal: space(3), paddingVertical: space(1) }}>
+            {docs.map((d, i) => (
+              <View key={d.id} style={{ borderTopWidth: i ? 1 : 0, borderTopColor: colors.line, paddingVertical: space(2) }}>
+                <Checkbox
+                  checked={!!ticked[d.id]} onChange={(v) => { setTicked((t) => ({ ...t, [d.id]: v })); setError(undefined); }}
+                  label={a.accept(d.title[lang])} linkTitle={a.read} onLink={() => onOpenDoc(d.id)}
+                />
+              </View>
+            ))}
+          </View>
           <Text style={{ color: colors.muted, fontSize: 13, lineHeight: 18 }}>{a.consentWithdraw}</Text>
-        </Card>
+        </Section>
       ) : null}
 
       {/* Next to the button, so it is seen on small phones where the top of the form is scrolled away. */}
-      {error ? <Banner tone="danger" text={error} /> : null}
-      <View style={{ gap: 4 }}>
+      {error ? <SoftNote tone="danger" text={error} /> : null}
+      <View style={{ gap: space(1) }}>
         <Button title={reconsentOnly ? a.acceptContinue : a.createAccount} onPress={finish} loading={busy && !ch} />
         {onSignOut ? <TextLink title={s.signOut} onPress={onSignOut} /> : null}
       </View>
-    </Screen>
+    </AuthShell>
   );
 }
