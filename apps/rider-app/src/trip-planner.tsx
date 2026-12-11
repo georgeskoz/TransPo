@@ -87,7 +87,7 @@ function AddressField({ label, value, near, active, onFocus, onPick, onError, ex
           ))}
         </View>
       ) : null}
-      {dirty && text.trim() && !loading && rows.length === 0 ? <Text style={{ color: colors.muted }}>{s.noResults}</Text> : null}
+      {dirty && text.trim() && !loading && rows.length === 0 ? <Text style={{ color: colors.muted }}>{geo.name === 'demo' ? s.noResultsDemo : s.noResults}</Text> : null}
       {focused && !(dirty && text.trim()) ? (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
           {extra}
