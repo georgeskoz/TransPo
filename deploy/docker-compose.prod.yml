@@ -1,4 +1,5 @@
-# TransPo pilot: API + admin portal + Caddy (automatic HTTPS) on one Linux server.
+# TransPo pilot: API + Caddy (automatic HTTPS) on one Linux server. The admin portal runs on Vercel
+# (docs/VERCEL.md); to run it on this server instead, add --profile admin and set ADMIN_DOMAIN.
 # The database is a managed PostgreSQL with PostGIS (see docs/LAUNCH.md), not a container.
 #
 #   cp deploy/.env.production.example deploy/.env.production   # fill it in
@@ -37,7 +38,9 @@ services:
     command: ["node", "scripts/migrate.mjs", "--seed"]
     profiles: ["tools"]
 
+  # Only with --profile admin (self-hosted admin portal). By default it is on Vercel: docs/VERCEL.md.
   admin:
+    profiles: ["admin"]
     build:
       context: ..
       dockerfile: deploy/admin.Dockerfile
@@ -50,13 +53,16 @@ services:
     ports: ["80:80", "443:443", "443:443/udp"]
     environment:
       API_DOMAIN: ${API_DOMAIN}
-      ADMIN_DOMAIN: ${ADMIN_DOMAIN:?set ADMIN_DOMAIN}
+      # Leave unset when the admin portal is on Vercel (Caddy then serves nothing public for it).
+      ADMIN_DOMAIN: ${ADMIN_DOMAIN:-admin.localhost}
       ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
-    depends_on: [api, admin]
+    depends_on:
+      api: { condition: service_started }
+      admin: { condition: service_started, required: false }
     restart: unless-stopped
 
   # Backup check (scripts/backup-check.sh): an off-provider copy of the database, restored into a

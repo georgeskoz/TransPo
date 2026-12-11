@@ -20,6 +20,8 @@
 	}
 }
 
+# Self-hosted admin portal only (--profile admin). With the portal on Vercel, ADMIN_DOMAIN is unset
+# and this answers only on admin.localhost, so Caddy never asks Let's Encrypt for it.
 {$ADMIN_DOMAIN} {
 	encode gzip
 	header {
