@@ -200,7 +200,8 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
       wait_seconds: body.expected_wait_seconds,
       // Tier conditions are derived from the parcel only; a client can't switch them on or off.
       conditions: [...body.conditions.filter((c) => !c.startsWith('parcel_')), ...(tier?.conditions ?? [])],
-      tip_rate: body.tip_rate,
+      // Taxi tips are chosen after the ride, on the final meter fare (POST /v1/trips/:id/tip), never at booking.
+      tip_rate: body.service_type === 'taxi' ? 0 : body.tip_rate,
       surge_multiplier: surge,
       platform_fee_rate: fee.rate,
       platform_fee_flat_cents: fee.flat_cents,

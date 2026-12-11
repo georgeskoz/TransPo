@@ -6,13 +6,12 @@ import { useApp } from '@/src/app-context';
 import { bookTrip } from '@/src/book';
 import { TripTracker } from '@/src/trip-tracker';
 import { TripPlanner } from '@/src/trip-planner';
-import { QuoteSummary, TipPicker } from '@/src/components';
+import { QuoteSummary } from '@/src/components';
 
 export default function RideScreen() {
   const { s, api, addTrip, locale , brandAt } = useApp();
   const [from, setFrom] = useState<Place>();
   const [to, setTo] = useState<Place>();
-  const [tip, setTip] = useState(0.15);
   const [airport, setAirport] = useState(false);
   const [quote, setQuote] = useState<QuoteResponse>();
   const [busy, setBusy] = useState(false);
@@ -23,10 +22,10 @@ export default function RideScreen() {
   // The brand follows the pickup's market (Pro Taxi in Gatineau, TransPo in Ottawa).
   useEffect(() => { if (from) brandAt(from); }, [from, brandAt]);
   useEffect(() => setAirport(!!from?.label.includes('YOW')), [from]);
-  useEffect(() => { setQuote(undefined); setDone(undefined); }, [from, to, tip, airport]);
+  useEffect(() => { setQuote(undefined); setDone(undefined); }, [from, to, airport]);
 
   const req = from && to ? {
-    service_type: 'taxi' as const, operator_type: 'taxi' as const, pickup: from, dropoff: to, tip_rate: tip,
+    service_type: 'taxi' as const, operator_type: 'taxi' as const, pickup: from, dropoff: to,
     conditions: airport ? ['airport_pickup'] : [],
   } : undefined;
 
@@ -54,15 +53,15 @@ export default function RideScreen() {
         <TripPlanner from={from} to={to} onFrom={setFrom} onTo={setTo} />
       </Card>
 
-      <Card>
-        {from?.side === 'ON' ? (
+      {/* No tip at booking: the rider can add one at the end, on the final meter fare. */}
+      {from?.side === 'ON' ? (
+        <Card>
           <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
             <Text style={{ fontSize: 15 }}>{s.airportPickup}</Text>
             <Switch value={airport} onValueChange={setAirport} />
           </View>
-        ) : null}
-        <TipPicker value={tip} onChange={setTip} />
-      </Card>
+        </Card>
+      ) : null}
 
       {error ? <Banner tone="danger" text={error} /> : null}
       {quote ? <QuoteSummary q={quote} /> : null}

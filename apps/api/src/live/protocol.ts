@@ -37,6 +37,9 @@ export interface LiveTrip {
   };
   /** Rider messages only, once a driver is assigned. */
   driver_location?: { lat: number; lng: number } | null;
+  /** Rider, once completed: what was charged (taxi: the meter), and whether an in-app tip can be added (fare paid by card, no tip yet). */
+  final_cents?: number | null;
+  tip_allowed?: boolean;
 }
 
 export type ServerMessage =

@@ -40,6 +40,9 @@ export interface LiveTrip {
   driver_trail?: LatLng[];
   /** Taxi in progress: the driver's running meter, as their app shows it (taxes included where the tariff is). */
   meter?: LiveMeter;
+  /** Rider, once completed: what was charged (taxi: the meter), and whether an in-app tip can be added (fare paid by card, no tip yet). */
+  final_cents?: number | null;
+  tip_allowed?: boolean;
 }
 
 /** A running taxi meter. `at` is epoch ms. */

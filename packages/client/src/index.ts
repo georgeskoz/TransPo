@@ -1152,7 +1152,7 @@ export function demoQuote(req: QuoteRequest): QuoteResponse {
     distance_m,
     wait_seconds: 0,
     conditions: [...(req.conditions ?? []).filter((c) => !c.startsWith('parcel_')), ...(tier?.conditions ?? [])],
-    tip_rate: req.tip_rate,
+    tip_rate: req.service_type === 'taxi' ? 0 : req.tip_rate,
   });
   const pricing: TripPricing = req.service_type === 'taxi'
     ? { basis: 'meter', range: meterEstimateRange(estimate), hold_cents: meterHoldCents(estimate) }

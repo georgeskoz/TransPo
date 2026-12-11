@@ -249,6 +249,10 @@ export class PaymentsService {
     if (trip.customer_id !== userId) throw new PaymentError('trip_not_found', 404);
     if (trip.status !== 'completed' || !trip.driver_id) throw new PaymentError('trip_not_completed', 409);
     if (await this.payment(tripId, 'tip')) throw new PaymentError('already_tipped', 409);
+    // In-app tips only on rides whose fare was paid in the app (card, Apple Pay or Google Pay),
+    // once the final meter fare is charged; a ride paid in cash has no in-app tip.
+    const fare = await this.payment(tripId, 'fare');
+    if (fare?.status !== 'captured') throw new PaymentError('tip_needs_card_payment', 409);
     const card = await this.defaultCard(userId);
     const pay = (await this.db.query(
       `INSERT INTO payments (trip_id, kind, authorized_cents) VALUES ($1, 'tip', $2) ON CONFLICT (trip_id, kind) DO NOTHING RETURNING id`,

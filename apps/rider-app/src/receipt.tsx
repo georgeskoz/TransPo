@@ -4,8 +4,7 @@ import { Banner, Button, Divider, Row, colors } from '@transpo/ui';
 import { errorText, km, money, type Receipt } from '@transpo/client';
 import { useApp } from './app-context';
 import { BrandLogo } from './brand';
-
-const TIPS = [200, 500, 1000];
+import { TipPrompt } from './tip';
 
 /** Receipt for a completed trip, with refunds and an optional tip after the ride. */
 export function TripReceipt({ tripId }: { tripId: string }) {
@@ -17,14 +16,6 @@ export function TripReceipt({ tripId }: { tripId: string }) {
   async function load() {
     setBusy(true);
     try { setR(await api.payments.receipt(tripId)); } catch (e) { setNote({ text: errorText(e, locale), tone: 'danger' }); } finally { setBusy(false); }
-  }
-  async function tip(cents: number) {
-    setBusy(true);
-    try {
-      await api.payments.tip(tripId, cents);
-      setNote({ text: s.tipSent, tone: 'info' });
-      setR(await api.payments.receipt(tripId));
-    } catch (e) { setNote({ text: errorText(e, locale), tone: 'danger' }); } finally { setBusy(false); }
   }
 
   if (!r) return <>{note ? <Banner text={note.text} tone={note.tone} /> : null}<Button title={s.viewReceipt} variant="secondary" onPress={load} loading={busy} /></>;
@@ -79,10 +70,7 @@ export function TripReceipt({ tripId }: { tripId: string }) {
         </>
       ) : null}
       {!r.tip_after_trip_cents ? (
-        <>
-          <Text style={{ fontWeight: '600' }}>{s.addTip}</Text>
-          {TIPS.map((c) => <Button key={c} title={money(c, locale)} variant="secondary" onPress={() => tip(c)} disabled={busy} />)}
-        </>
+        <TipPrompt tripId={tripId} fareCents={r.total_cents} onTipped={() => { api.payments.receipt(tripId).then(setR).catch(() => undefined); }} />
       ) : null}
       {note ? <Banner text={note.text} tone={note.tone} /> : null}
     </>
