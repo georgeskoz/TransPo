@@ -1,23 +1,28 @@
 /**
  * Sign-in and sign-up by phone, shared by the rider and driver apps. Passwordless: a 6-digit code by SMS.
+ * The first screen has two tabs, "Sign in" (returning people, the default) and "Create account". Both send
+ * a code to the number; "Sign in" never creates an account: with an unknown number it offers to create one
+ * with the same code, or to recover an account that had another number.
  * There is no password to forget; "forgot" means losing the phone number, so recovery is by the email the
  * person confirmed on their account: a code by email signs them in, then they confirm their new number
  * (which signs out every other device). Without a confirmed email, support verifies them by hand.
  *
- *   phone -> code -> signed in (new accounts then see CompleteAccount)
- *   "I can't use this number" -> email -> code -> new number -> code -> signed in
+ *   Sign in | Create account: phone -> code -> signed in (new accounts then see CompleteAccount)
+ *   Sign in with an unknown number -> "No account" -> create with this number | other number | recover
+ *   "Can't sign in? Recover my account by email" -> email -> code -> new number -> code -> signed in
  */
 import React, { useState } from 'react';
 import { Linking, Text, TextInput, View } from 'react-native';
-import { DEMO_CODE, type OtpChallenge, type SignInResult, type Strings, type TransPoClient } from '@transpo/client';
-import { Button, FieldLabel, Field, colors, space } from './index';
+import { ApiError, DEMO_CODE, type OtpChallenge, type SignInIntent, type SignInResult, type Strings, type TransPoClient } from '@transpo/client';
+import { Button, FieldLabel, Field, Segmented, colors, space } from './index';
 import { AuthShell, SheetTitle, SoftNote } from './auth-shell';
 import { CodeInput, TextLink, describeAuthError, displayPhone, emailLooksValid, formatPhone, phoneComplete, useCountdown } from './auth-parts';
 
 export interface SignInProps {
   api: TransPoClient;
   s: Strings;
-  subtitle: string;
+  /** Line under the title of each tab ("Sign in", "Create account"). */
+  subtitles: Record<SignInIntent, string>;
   locale: 'fr-CA' | 'en-CA';
   /** Called once signed in (after a recovered account has confirmed its new number, or chosen "Later"). */
   onSignedIn: (r?: SignInResult) => void;
@@ -34,14 +39,16 @@ export interface SignInProps {
 type Step =
   | { k: 'phone' }
   | { k: 'code'; ch: OtpChallenge }
+  | { k: 'noAccount'; ch: OtpChallenge; code: string }
   | { k: 'recover' }
   | { k: 'recoverCode'; ch: OtpChallenge }
   | { k: 'newPhone'; r: SignInResult }
   | { k: 'newPhoneCode'; r: SignInResult; ch: OtpChallenge };
 
-export function SignInScreen({ api, s, subtitle, locale, onSignedIn, hero, insetTop, language, supportEmail }: SignInProps) {
+export function SignInScreen({ api, s, subtitles, locale, onSignedIn, hero, insetTop, language, supportEmail }: SignInProps) {
   const a = s.auth;
   const [step, setStep] = useState<Step>({ k: 'phone' });
+  const [mode, setMode] = useState<SignInIntent>('sign_in');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [newPhone, setNewPhone] = useState('');
@@ -74,11 +81,25 @@ export function SignInScreen({ api, s, subtitle, locale, onSignedIn, hero, inset
   const support = supportEmail ? () => Linking.openURL(`mailto:${supportEmail}`).catch(() => undefined) : undefined;
 
   let body: React.ReactNode;
-  let title = a.phoneTitle;
-  let sub: string | undefined = subtitle;
+  /** Above the title: the "Sign in | Create account" tabs on the first screen. */
+  let tabs: React.ReactNode = null;
+  let title = mode === 'sign_in' ? a.signInTitle : a.signUpTitle;
+  let sub: string | undefined = subtitles[mode];
+  const recoverLink = <TextLink title={a.forgotLink} onPress={() => back({ k: 'recover' })} />;
+  const signedIn = async (r: SignInResult) => {
+    // A new account keeps the language chosen on this screen (accounts start in French).
+    if (r.newAccount && r.user.locale !== locale) await api.auth.updateProfile({ locale }).catch(() => undefined);
+    onSignedIn(r);
+  };
 
   switch (step.k) {
     case 'phone':
+      tabs = (
+        <Segmented
+          options={[{ value: 'sign_in', label: a.tabSignIn }, { value: 'sign_up', label: a.tabSignUp }]}
+          value={mode} onChange={(m) => { setError(undefined); setMode(m); }}
+        />
+      );
       body = (
         <>
           <View style={{ gap: space(3) }}>
@@ -87,7 +108,10 @@ export function SignInScreen({ api, s, subtitle, locale, onSignedIn, hero, inset
             {cooldown > 0 ? <Text style={hint}>{a.resendIn(cooldown)}</Text> : <Text style={hint}>{a.smsRates}</Text>}
           </View>
           <Divider />
-          <TextLink title={a.lostPhone} onPress={() => back({ k: 'recover' })} />
+          <View style={{ gap: space(1) }}>
+            <Text style={hint}>{mode === 'sign_in' ? a.forgotTitle : a.haveAccountOtherNumber}</Text>
+            {recoverLink}
+          </View>
         </>
       );
       break;
@@ -98,15 +122,52 @@ export function SignInScreen({ api, s, subtitle, locale, onSignedIn, hero, inset
         <CodeStep
           key={step.ch.challenge_id} s={s} ch={step.ch} cooldown={cooldown} onError={fail} clearError={() => setError(undefined)}
           verify={async (code) => {
-            const r = await api.auth.verify(step.ch, code, { phone });
-            // A new account keeps the language chosen on this screen (accounts start in French).
-            if (r.newAccount && r.user.locale !== locale) await api.auth.updateProfile({ locale }).catch(() => undefined);
-            onSignedIn(r);
+            let r: SignInResult;
+            try {
+              r = await api.auth.verify(step.ch, code, { phone }, 'sign_in', mode);
+            } catch (e) {
+              // "Sign in" with a number no account uses: the code still works for "Create my account".
+              if (e instanceof ApiError && e.code === 'no_account') { setStep({ k: 'noAccount', ch: step.ch, code }); return; }
+              throw e;
+            }
+            await signedIn(r);
           }}
           resend={async () => setStep({ k: 'code', ch: started(await api.auth.start({ phone }, locale)) })}
           changeLabel={a.notMyNumber} onChange={() => back({ k: 'phone' })}
-          tips={a.noCodeTips} extra={<TextLink title={a.lostPhone} onPress={() => back({ k: 'recover' })} />}
+          tips={a.noCodeTips} extra={recoverLink}
         />
+      );
+      break;
+
+    case 'noAccount':
+      title = a.noAccountTitle; sub = a.noAccountSub(displayPhone(phone));
+      body = (
+        <>
+          <View style={{ gap: space(3) }}>
+            <Button
+              title={a.createWithNumber} loading={busy}
+              onPress={() => run(async () => {
+                const { ch, code } = step;
+                try {
+                  await signedIn(await api.auth.verify(ch, code, { phone }, 'sign_in', 'sign_up'));
+                } catch (e) {
+                  // The code was used up meanwhile (expired, too many tries): send a fresh one for sign-up.
+                  if (e instanceof ApiError && (e.code === 'code_expired' || e.code === 'wrong_code')) {
+                    setMode('sign_up'); setStep({ k: 'code', ch: started(await api.auth.start({ phone }, locale)) });
+                    return;
+                  }
+                  throw e;
+                }
+              })}
+            />
+            <Button title={a.otherNumber} variant="secondary" onPress={() => { setPhone(''); back({ k: 'phone' }); }} />
+          </View>
+          <Divider />
+          <View style={{ gap: space(1) }}>
+            <Text style={hint}>{a.haveAccountOtherNumber}</Text>
+            {recoverLink}
+          </View>
+        </>
       );
       break;
 
@@ -176,6 +237,7 @@ export function SignInScreen({ api, s, subtitle, locale, onSignedIn, hero, inset
 
   return (
     <AuthShell hero={hero} insetTop={insetTop} language={language}>
+      {tabs}
       <SheetTitle title={title} sub={sub} />
       {api.demo ? <SoftNote text={`🔑  ${s.demoCodeHint} ${DEMO_CODE}`} /> : null}
       {error ? <SoftNote tone="danger" text={error} /> : null}

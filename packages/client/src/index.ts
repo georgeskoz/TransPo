@@ -555,6 +555,8 @@ export type SignInResult = Session & { newAccount: boolean; recovered: boolean }
 
 /** What a sign-in code is for: signing in, or recovering an account by its confirmed email. */
 export type SignInPurpose = 'sign_in' | 'recover';
+/** What the person chose on the first screen: sign in to an existing account, or create one. */
+export type SignInIntent = 'sign_in' | 'sign_up';
 
 export interface Session {
   access_token: string;
@@ -708,15 +710,19 @@ export function createClient(opts: ClientOptions = {}) {
         if (!res.ok) throw new ApiError(res.status, body.error ?? 'request_failed', body.detail, body as unknown as Record<string, unknown>);
         return body;
       },
-      /** Trades the code for a session and stores it. A wrong code's error has `attempts_left` in `error.body`. */
-      async verify(challenge: OtpChallenge, code: string, dest?: { phone?: string; email?: string }, purpose: SignInPurpose = 'sign_in'): Promise<SignInResult> {
+      /**
+       * Trades the code for a session and stores it. A wrong code's error has `attempts_left` in `error.body`.
+       * `intent: 'sign_in'` opens an existing account only: with none, it throws `no_account` (404) and the same
+       * code can be sent again with `intent: 'sign_up'`. Demo mode has no accounts to look up and always signs in.
+       */
+      async verify(challenge: OtpChallenge, code: string, dest?: { phone?: string; email?: string }, purpose: SignInPurpose = 'sign_in', intent?: SignInIntent): Promise<SignInResult> {
         if (demo) {
           if (code.trim() !== DEMO_CODE) throw new ApiError(400, 'wrong_code', undefined, { attempts_left: 4 });
           const known = demoKnown.has(dest?.phone ?? dest?.email ?? '');
           demoKnown.add(dest?.phone ?? dest?.email ?? '');
-          return { ...(await demoSignIn(dest ?? {})), newAccount: purpose === 'sign_in' && !known, recovered: purpose === 'recover' };
+          return { ...(await demoSignIn(dest ?? {})), newAccount: purpose === 'sign_in' && intent !== 'sign_in' && !known, recovered: purpose === 'recover' };
         }
-        const { res, body } = await raw<TokenResponse & { new_account?: boolean; recovered?: boolean }>('/v1/auth/otp/verify', { method: 'POST', body: JSON.stringify({ challenge_id: challenge.challenge_id, code: code.trim() }) });
+        const { res, body } = await raw<TokenResponse & { new_account?: boolean; recovered?: boolean }>('/v1/auth/otp/verify', { method: 'POST', body: JSON.stringify({ challenge_id: challenge.challenge_id, code: code.trim(), ...(intent && purpose === 'sign_in' ? { intent } : {}) }) });
         if (!res.ok) throw new ApiError(res.status, body.error ?? 'request_failed', body.detail, body as unknown as Record<string, unknown>);
         const s = toSession(body);
         await store.save(s);
