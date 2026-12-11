@@ -43,6 +43,7 @@ Run it locally: `NEXT_PUBLIC_DEMO_MODE=1 pnpm --filter @transpo/admin-portal dev
 | | Driver page `/driver?id=` | Documents with expiry warnings, car, trips and money over 30 days, payouts waiting; approve, suspend, disable, delete |
 | | Documents `/permits` | Review each document photo, expiry date, approve or refuse with a reason |
 | Money | Payments `/payments` | Latest payments and open disputes, payment / payout / receipt of a trip, refunds, retry payouts |
+| | Payouts `/payouts` | Per week: what each driver earned from in-app payments (tips, tax, TransPo fee) and where it is: sent, held (payout setup not finished) or failed; failed transfers with retry; CSV export (also `GET /v1/admin/reports/payouts?from=&to=&format=csv`) |
 | | Platform fees `/fees` | TransPo fee per market, what it brought in per period |
 | Compliance | Quebec `/quebec` | Mandatory billing (Revenu Québec), cars to register, CTQ / SAAQ / Revenu Québec reports (view, CSV) |
 | Setup | Tariffs `/tariffs` | Meter and parcel tariffs with a price simulator |
@@ -57,5 +58,5 @@ Still missing for a comfortable launch with Pro Taxi; each needs API work as wel
 1. ~~Live board / map~~: done (PR 3, `GET /v1/admin/live` reads the Redis live state, page `/live`).
    It only shows; dispatch stays automatic (see 4).
 2. ~~Driver profile page~~, ~~staff management~~, ~~disable / delete accounts~~: done (PR 2).
-3. **Payouts report**: what each driver was paid per week, and failed payouts.
+3. ~~Payouts report~~: done (PR 4, `GET /v1/admin/reports/payouts`, page `/payouts`).
 4. **Dispatch help**: assign or re-dispatch a trip by hand, contact the driver or rider.
