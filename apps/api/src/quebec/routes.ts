@@ -168,7 +168,7 @@ export function registerQuebec(app: FastifyInstance, deps: { db: pg.Pool; billin
   });
 }
 
-function vehicleView(v: Record<string, any>) {
+export function vehicleView(v: Record<string, any>) {
   return {
     vehicle: {
       id: v.id, owner_name: v.owner_name, owner_contact: v.owner_contact, owner_identifier: v.owner_identifier,

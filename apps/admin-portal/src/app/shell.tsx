@@ -7,10 +7,11 @@ import { AccountBox, isPublicPage } from "./auth-guard";
 import { LangPill, useLang } from "./i18n";
 import { DEMO_MODE } from "../demo/mode";
 
-type IconName = "home" | "trips" | "box" | "people" | "driver" | "doc" | "card" | "percent" | "shield" | "meter" | "gear";
+type IconName = "key" | "home" | "trips" | "box" | "people" | "driver" | "doc" | "card" | "percent" | "shield" | "meter" | "gear";
 
 /** Line icons (24px grid, stroke = currentColor). */
 const PATHS: Record<IconName, string> = {
+  key: "M15 7a4 4 0 1 1-3.9 4.9L4 19v2h3v-2h2v-2h2l1.1-1.1A4 4 0 0 1 15 7zm1 2h.01",
   home: "M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z",
   trips: "M5 17h14M6 17l1.5-6h9L18 17M8 11l1-4h6l1 4M7 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2zm10 0a1 1 0 1 0 0-2 1 1 0 0 0 0 2z",
   box: "M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10",
@@ -58,7 +59,7 @@ function Nav({ onPick }: { onPick: () => void }) {
       { href: "/people", label: n.people, icon: "people", on: path === "/people" },
     ] },
     { title: g.drivers, items: [
-      { href: "/drivers", label: n.drivers, icon: "driver", on: path === "/drivers", count: waiting?.drivers },
+      { href: "/drivers", label: n.drivers, icon: "driver", on: path === "/drivers" || path === "/driver", count: waiting?.drivers },
       { href: "/permits", label: n.permits, icon: "doc", on: path === "/permits", count: waiting?.docs },
     ] },
     { title: g.money, items: [
@@ -69,6 +70,7 @@ function Nav({ onPick }: { onPick: () => void }) {
     { title: g.setup, items: [
       { href: "/tariffs", label: n.tariffs, icon: "meter", on: path === "/tariffs" },
       { href: "/settings", label: n.settings, icon: "gear", on: path === "/settings" },
+      { href: "/staff", label: n.staff, icon: "key", on: path === "/staff" },
     ] },
   ];
   return (

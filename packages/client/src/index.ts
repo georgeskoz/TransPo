@@ -395,6 +395,23 @@ export interface AdminTripSearch {
   before?: string; limit?: number;
 }
 
+/** One driver in full, for the portal's driver page. */
+export interface AdminDriverProfile {
+  driver: AdminDriver & {
+    user_id: string; email: string | null; locale: string; disabled_at: string | null;
+    gst_hst_number: string | null; qst_number: string | null; licence_file_number: string | null;
+    registered_at: string | null; struck_off_at: string | null; home_jurisdiction: string | null;
+  };
+  documents: { id: string; jurisdiction_code: string; permit_type: string; status: 'pending' | 'verified' | 'rejected' | 'expired' | 'suspended'; expires_at: string | null; created_at: string; reviewed_at: string | null; review_note: string | null; has_document: boolean }[];
+  vehicle: DriverVehicle | null;
+  /** Last 30 days unless named otherwise. */
+  stats: { completed: number; completed_30d: number; cancelled_30d: number; charged_30d_cents: number; fee_30d_cents: number; last_trip_at: string | null };
+  payouts: { paid_30d_cents: number; held_cents: number; failed: number };
+}
+
+/** Someone who can open the admin portal. */
+export interface StaffMember { user_id: string; email: string | null; full_name: string | null; staff_role: 'admin' | 'reviewer'; created_at: string; disabled_at: string | null; last_seen_at: string | null }
+
 /** A person found by the staff lookup (rider, and possibly also a driver or staff member). */
 export interface AdminPerson {
   id: string; full_name: string | null; phone: string | null; email: string | null; locale: string;
@@ -1061,6 +1078,17 @@ export function createClient(opts: ClientOptions = {}) {
       tariffs: (): Promise<TariffRow[]> => call('/v1/admin/tariffs'),
       /** Driver accounts, newest first. A driver can go online only once approved. */
       drivers: (status?: DriverAccountStatus): Promise<AdminDriver[]> => call(`/v1/admin/drivers${status ? `?status=${status}` : ''}`),
+      /** One driver: account, documents, car, trips and money over 30 days. */
+      driver: (id: string) => call<AdminDriverProfile>(`/v1/admin/drivers/${id}`),
+      /** Blocks sign-in and ends every session of this person (admins only). */
+      disableUser: (userId: string, reason: string) => call<{ id: string; disabled_at: string | null }>(`/v1/admin/users/${userId}/disable`, { method: 'POST', body: JSON.stringify({ reason }) }),
+      enableUser: (userId: string) => call<{ id: string; disabled_at: string | null }>(`/v1/admin/users/${userId}/enable`, { method: 'POST', body: '{}' }),
+      /** Deletes the account for a request made outside the app (admins only). 409 cannot_delete_yet lists blockers. */
+      deleteUser: (userId: string, opts: { ignore_unpaid_payouts?: boolean } = {}) => call<Record<string, unknown>>(`/v1/admin/users/${userId}/delete`, { method: 'POST', body: JSON.stringify(opts) }),
+      staff: () => call<StaffMember[]>('/v1/admin/staff'),
+      /** Gives portal access (or changes the role). They then sign in with a code sent to this email. */
+      addStaff: (email: string, staff_role: 'admin' | 'reviewer') => call<{ user_id: string; email: string; staff_role: string }>('/v1/admin/staff', { method: 'POST', body: JSON.stringify({ email, staff_role }) }),
+      removeStaff: (userId: string) => call<{ ok: true }>(`/v1/admin/staff/${userId}`, { method: 'DELETE', body: '{}' }),
       /** Approve (needs every document reviewed and at least one verified) or suspend (takes them offline). */
       setDriverStatus: (id: string, status: 'approved' | 'suspended') =>
         call<{ id: string; status: DriverAccountStatus; active_mode: string; taxi_approved: boolean }>(`/v1/admin/drivers/${id}/status`, { method: 'POST', body: JSON.stringify({ status }) }),
