@@ -1,0 +1,60 @@
+# Admin portal (admin.transpo.site)
+
+Next.js app in `apps/admin-portal`. Staff sign in with their work email and a 6-digit code.
+French by default, English with the FR | EN switch (kept per browser).
+
+## Demo mode
+
+The portal can run with **no API server**, on sample data kept in the browser: Pro Taxi in
+Gatineau, TransPo in Ottawa, 14 drivers, 18 riders, about three weeks of rides and parcels
+ending today. Sign in with **any email** and the code **123456**. A yellow DÉMO / DEMO badge
+is on every page. Changes (approve a driver, edit a fee, refund) last until the page is reloaded.
+
+| When | Demo mode |
+| --- | --- |
+| `NEXT_PUBLIC_DEMO_MODE=1` | on |
+| Vercel **preview** deployment without `NEXT_PUBLIC_API_URL` | on |
+| Vercel **production** deployment | **always off**, whatever the variables say |
+| Anything else | off (talks to `NEXT_PUBLIC_API_URL`) |
+
+The sample data and the pretend server are in `src/demo/` and are only downloaded in demo mode.
+Run it locally: `NEXT_PUBLIC_DEMO_MODE=1 pnpm --filter @transpo/admin-portal dev`.
+
+## Environment variables
+
+| Variable | Meaning |
+| --- | --- |
+| `NEXT_PUBLIC_API_URL` | API base URL, e.g. `https://api.transpo.site`. Required in production. |
+| `NEXT_PUBLIC_DEMO_MODE` | `1` = demo mode (ignored on Vercel production). |
+| `NEXT_PUBLIC_SUPPORT_EMAIL` | Shown on the public account deletion page. |
+
+## Pages
+
+| Group | Page | What staff do there |
+| --- | --- | --- |
+| Operations | Dashboard `/` | Today's trips and money, trips running now, work waiting (drivers, documents, disputes), system status |
+| | Trips `/trips` | Search by id, phone, name or address; filters; trip detail with meter check and GPS trail |
+| | Deliveries `/trips?s=parcel` | Same, parcels only |
+| | Riders `/people` | Find a person, open their trips |
+| Drivers | Drivers `/drivers` | Approve or suspend, GST/QST mode per driver; waiting count in the side bar |
+| | Documents `/permits` | Review each document photo, expiry date, approve or refuse with a reason |
+| Money | Payments `/payments` | Latest payments and open disputes, payment / payout / receipt of a trip, refunds, retry payouts |
+| | Platform fees `/fees` | TransPo fee per market, what it brought in per period |
+| Compliance | Quebec `/quebec` | Mandatory billing (Revenu Québec), cars to register, CTQ / SAAQ / Revenu Québec reports (view, CSV) |
+| Setup | Tariffs `/tariffs` | Meter and parcel tariffs with a price simulator |
+| | Settings `/settings` | GST/QST mode, fees, express surcharge, brand, operator, tariffs, new markets, change history |
+| Public | `/legal`, `/delete-account` | Legal documents and account deletion without the app |
+
+## Gaps (December 2026 audit)
+
+Still missing for a comfortable launch with Pro Taxi; each needs API work as well:
+
+1. **Live board / map**: drivers online and trips in progress on a map (the live state is in
+   Redis; no admin endpoint reads it yet). The dashboard shows running trips as a list only.
+2. **Driver profile page**: one page per driver with documents, car, trips, earnings and payouts.
+3. **Staff management**: add or remove staff and set their role from the portal (today:
+   `scripts/add-staff.mjs`).
+4. **Account actions**: disable / delete a rider account from Riders (the API has
+   `POST /v1/admin/users/:id/delete`; no button yet).
+5. **Payouts report**: what each driver was paid per week, and failed payouts.
+6. **Dispatch help**: assign or re-dispatch a trip by hand, contact the driver or rider.

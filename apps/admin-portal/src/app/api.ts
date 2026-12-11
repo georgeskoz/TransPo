@@ -1,7 +1,9 @@
 "use client";
 import { createClient, type Session, type SessionStore, type TransPoClient } from "@transpo/client";
+import { DEMO_MODE } from "../demo/mode";
 
-const KEY = "transpo-admin-session";
+/** Demo sessions are kept apart, so a demo sign-in never looks like a real one. */
+const KEY = DEMO_MODE ? "transpo-admin-demo-session" : "transpo-admin-session";
 
 /** Session kept in this browser's localStorage. Access tokens last 15 minutes and refresh automatically. */
 const browserStore: SessionStore = {
@@ -16,12 +18,13 @@ const browserStore: SessionStore = {
 
 let client: TransPoClient | undefined;
 
-/** Browser-side API client, signed in as staff. */
+/** The sample-data server is loaded only in demo mode, so production pages never download it. */
+const demoFetch: typeof fetch = async (input, init) => (await import("../demo/api")).demoFetch(input, init);
+
+/** Browser-side API client, signed in as staff. In demo mode it talks to the sample data in demo/api.ts. */
 export function adminClient(): TransPoClient {
-  client ??= createClient({
-    baseUrl: process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3000",
-    role: "admin",
-    store: browserStore,
-  });
+  client ??= createClient(DEMO_MODE
+    ? { baseUrl: "https://demo.transpo.invalid", role: "admin", store: browserStore, fetchImpl: demoFetch }
+    : { baseUrl: process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3000", role: "admin", store: browserStore });
   return client;
 }

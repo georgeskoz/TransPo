@@ -6,7 +6,7 @@ import { adminClient } from "./api";
 import { useLang } from "./i18n";
 
 /** Pages anyone may open: account deletion for riders and drivers without the app, legal documents. */
-function isPublicPage(path: string) {
+export function isPublicPage(path: string) {
   return path === "/delete-account" || path === "/legal" || path.startsWith("/legal/");
 }
 
@@ -43,15 +43,13 @@ export function AccountBox() {
     return () => window.removeEventListener("transpo-session", read);
   }, []);
   if (!account) return null;
+  const who = account.full_name ?? account.email ?? account.phone ?? "";
+  const initials = who.split(/[\s.@]+/).filter(Boolean).slice(0, 2).map((w) => w[0]!.toUpperCase()).join("");
   return (
     <span className="account">
-      <span title={account.staff_role ?? ""}>{account.email ?? account.phone}</span>
+      <span className="avatar" aria-hidden>{initials}</span>
+      <span className="who" title={account.staff_role ?? ""}>{account.email ?? account.phone}</span>
       <button className="secondary" onClick={() => adminClient().auth.signOut()}>{t.nav.signOut}</button>
     </span>
   );
-}
-
-/** Staff-only header parts, hidden on the public pages (account deletion, legal documents). */
-export function StaffNav({ children, fallback = null }: { children: React.ReactNode; fallback?: React.ReactNode }) {
-  return isPublicPage(usePathname()) ? <>{fallback}</> : <>{children}</>;
 }

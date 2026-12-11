@@ -1,9 +1,9 @@
 "use client";
 import { Suspense, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { errorText, lineLabel, money, type AdminTripPayments, type Receipt } from "@transpo/client";
+import { errorText, lineLabel, money, type AdminTripPayments, type AdminTripRow, type Receipt } from "@transpo/client";
 import { adminClient } from "../api";
-import { useLang } from "../i18n";
+import { tag, useLang } from "../i18n";
 
 export default function PaymentsPage() {
   return <Suspense><Payments /></Suspense>;
@@ -25,6 +25,36 @@ function Payments() {
   const [reason, setReason] = useState("");
   const [reverse, setReverse] = useState(true);
   const [busy, setBusy] = useState(false);
+  const [recent, setRecent] = useState<AdminTripRow[]>();
+  const [disputes, setDisputes] = useState<AdminTripRow[]>();
+
+  useEffect(() => {
+    const api = adminClient().admin;
+    api.trips({ status: "completed", limit: 12 }).then((r) => setRecent(r.trips)).catch(() => setRecent([]));
+    api.disputes().then(setDisputes).catch(() => setDisputes([]));
+  }, []);
+
+  async function retryPayouts() {
+    setBusy(true);
+    try { const r = await adminClient().admin.retryPayouts(); setNotice(x.payoutsRetried(r.retried)); }
+    catch (e) { setNotice(t.common.error(errorText(e, lang))); } finally { setBusy(false); }
+  }
+  const pick = (id: string) => { setTripId(id); void load(id); window.scrollTo({ top: 0, behavior: "smooth" }); };
+  const when = (s: string) => new Date(s).toLocaleString(tag(lang), { dateStyle: "short", timeStyle: "short" });
+  const list = (rows: AdminTripRow[] | undefined, empty: string) => (
+    <table><tbody>
+      {(rows ?? []).map((r) => (
+        <tr key={r.id} onClick={() => pick(r.id)} style={{ cursor: "pointer", background: r.id === tripId ? "#eef4ff" : undefined }}>
+          <td>{when(r.requested_at)}<br /><span className="sub"><code>{r.id.slice(0, 8)}</code> · {r.service_type === "taxi" ? t.common.taxi : t.common.parcelShort}</span></td>
+          <td>{r.rider_name ?? "—"}<br /><span className="sub">{r.driver_name ?? ""}</span></td>
+          <td style={{ textAlign: "right" }}><strong>{r.charged_cents != null ? $(r.charged_cents) : "—"}</strong>
+            {r.refunded_cents ? <><br /><span className="sub">−{$(r.refunded_cents)}</span></> : null}</td>
+        </tr>
+      ))}
+      {rows && rows.length === 0 ? <tr><td>{empty}</td></tr> : null}
+      {!rows ? <tr><td>{t.common.loading}</td></tr> : null}
+    </tbody></table>
+  );
 
   async function load(id = tripId.trim()) {
     setError(undefined); setNotice(undefined);
@@ -63,6 +93,7 @@ function Payments() {
           <input id="trip" value={tripId} onChange={(e) => setTripId(e.target.value)} placeholder="00000000-0000-0000-0000-000000000000" style={{ width: "100%", padding: "8px 10px" }} />
         </div>
         <button onClick={() => load()} disabled={!tripId.trim()}>{t.common.open}</button>
+        <button className="secondary" disabled={busy} onClick={retryPayouts}>{x.retryPayouts}</button>
       </div>
       {error ? <div className="banner danger">{t.common.api} : {error}</div> : null}
       {notice ? <div className="banner">{notice}</div> : null}
@@ -108,6 +139,17 @@ function Payments() {
           ) : null}
         </div>
       ) : null}
+      <div className="grid" style={{ marginTop: 18 }}>
+        <div className="card">
+          <div className="card-head"><h2>{x.recent}</h2></div>
+          <p className="sub" style={{ marginBottom: 8 }}>{x.pickHint}</p>
+          {list(recent, t.trips.empty)}
+        </div>
+        <div className="card">
+          <div className="card-head"><h2>{x.disputes}</h2></div>
+          {list(disputes, x.noDisputes)}
+        </div>
+      </div>
     </>
   );
 }

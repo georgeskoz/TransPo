@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import { AuthGuard } from "./auth-guard";
-import { Header } from "./header";
+import { Shell } from "./shell";
 import { LangProvider } from "./i18n";
 
 export const metadata: Metadata = {
@@ -14,8 +14,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     <html lang="fr-CA">
       <body>
         <LangProvider>
-          <Header />
-          <main><AuthGuard>{children}</AuthGuard></main>
+          <Shell><AuthGuard>{children}</AuthGuard></Shell>
         </LangProvider>
       </body>
     </html>
