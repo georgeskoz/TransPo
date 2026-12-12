@@ -71,6 +71,16 @@ export interface MarketReceipt {
  */
 export interface MarketTax {
   remitter: TaxRemitter | null;
+  /**
+   * Charge GST/QST (HST) on top of TransPo's platform fee, taken from the driver's share.
+   * Missing = on (Georges, 2026-12-12); false turns it off for the market.
+   */
+  fee_tax?: boolean;
+}
+
+/** Whether TransPo's fee carries sales tax in a market (on unless the market turns it off). */
+export function feeTaxOn(m: Pick<MarketSettings, 'tax'> | null | undefined): boolean {
+  return m?.tax?.fee_tax !== false;
 }
 
 /** Parcel options per market. */
