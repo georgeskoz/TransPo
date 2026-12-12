@@ -14,8 +14,6 @@ img { display: block; border-radius: 8px; }
 .nav nav a { text-decoration: none; color: var(--muted); font-weight: 600; }
 .nav nav a:hover { color: var(--ink); }
 .nav-actions { display: flex; align-items: center; gap: 14px; }
-.btn.admin { background: var(--navy); color: #fff; }
-.btn.admin:hover { background: var(--navy-2); }
 .lang { font-weight: 700; font-size: 14px; text-decoration: none; color: var(--brand); }
 
 .btn { display: inline-block; padding: 13px 22px; border-radius: 12px; font-weight: 700; text-decoration: none; border: 2px solid transparent; }

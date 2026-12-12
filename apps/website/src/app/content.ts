@@ -1,7 +1,7 @@
 // Every word on www.transpo.site, in French (first: Quebec launch) and English.
 // The English object is typed from the French one, so a missing translation fails `pnpm typecheck`.
 
-/** Where the staff portal and the public API live. Override per deployment in Vercel if they move. */
+/** Where the public legal and account-deletion pages live (served by the portal host); the site has no admin link. Override per deployment in Vercel if they move. */
 export const LINKS = {
   admin: process.env.NEXT_PUBLIC_ADMIN_URL ?? "https://admin.transpo.site",
   contactEmail: process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? "",
@@ -13,7 +13,7 @@ const fr = {
   title: "TransPo · Taxi et livraison de colis à Gatineau",
   description:
     "Commandez un taxi Pro Taxi à Gatineau ou envoyez un colis entre Gatineau et Ottawa. Estimation avant le départ, prix au taximètre, suivi en direct. Propulsé par TransPo.",
-  nav: { riders: "Passagers", parcels: "Colis", drivers: "Chauffeurs", companies: "Compagnies de taxi", staff: "Connexion admin", switchTo: "English", switchHref: "/en" },
+  nav: { riders: "Passagers", parcels: "Colis", drivers: "Chauffeurs", companies: "Compagnies de taxi", switchTo: "English", switchHref: "/en" },
   hero: {
     badge: "Taxi à Gatineau · Colis à Gatineau et Ottawa · Bientôt sur l'App Store et Google Play",
     title: "Votre taxi et vos colis, au bout des doigts.",
@@ -82,7 +82,6 @@ const fr = {
     terms: "Conditions d'utilisation",
     privacy: "Politique de confidentialité",
     deleteAccount: "Supprimer mon compte",
-    staff: "Connexion admin",
     rights: "TransPo. Tous droits réservés.",
     langNote: "Ce site est aussi offert en anglais.",
   },
@@ -96,7 +95,7 @@ const en: Content = {
   title: "TransPo · Taxi and parcel delivery in Gatineau",
   description:
     "Book a Pro Taxi cab in Gatineau or send a parcel between Gatineau and Ottawa. Estimate before you ride, metered fare, live tracking. Powered by TransPo.",
-  nav: { riders: "Riders", parcels: "Parcels", drivers: "Drivers", companies: "Taxi companies", staff: "Admin login", switchTo: "Français", switchHref: "/" },
+  nav: { riders: "Riders", parcels: "Parcels", drivers: "Drivers", companies: "Taxi companies", switchTo: "Français", switchHref: "/" },
   hero: {
     badge: "Taxi in Gatineau · Parcels in Gatineau and Ottawa · Coming soon to the App Store and Google Play",
     title: "Your taxi and your parcels, at your fingertips.",
@@ -165,7 +164,6 @@ const en: Content = {
     terms: "Terms of use",
     privacy: "Privacy policy",
     deleteAccount: "Delete my account",
-    staff: "Admin login",
     rights: "TransPo. All rights reserved.",
     langNote: "This site is also available in French.",
   },
