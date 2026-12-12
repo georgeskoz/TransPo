@@ -43,6 +43,16 @@ export type GatewayEvent =
   | { id: string; type: 'dispute.created'; payment_intent_id: string | null; charge_id: string }
   | { id: string; type: 'ignored'; raw_type: string };
 
+/** A movement on the platform's Stripe balance (see StripeTxn in @transpo/pricing). */
+export interface BalanceTxn {
+  id: string; type: string;
+  /** The charge / refund / transfer / payout id; for a transfer reversal, the transfer reversed. */
+  source_id: string | null;
+  amount_cents: number; fee_cents: number; net_cents: number;
+  /** ISO time. */
+  created: string;
+}
+
 export class GatewayError extends Error {
   constructor(message: string, readonly code: string, readonly status = 402) { super(message); }
 }
@@ -86,6 +96,12 @@ export interface PaymentGateway {
   dashboardLink(accountId: string): Promise<string>;
   transfer(input: { account_id: string; amount_cents: number; source_charge_id: string | null; transfer_group: string; metadata: Record<string, string>; idempotency_key: string }): Promise<{ id: string }>;
   reverseTransfer(input: { transfer_id: string; amount_cents: number; idempotency_key: string }): Promise<void>;
+
+  /**
+   * Balance transactions (charges, refunds, transfers, reversals, bank payouts, fees, disputes) created
+   * in [from, to), for reconciliation in the accounting pages. Optional: null when the provider can't list them.
+   */
+  listBalanceTransactions?(from: Date, to: Date): Promise<BalanceTxn[]>;
 
   /** Verifies a webhook's signature and decodes it. Throws GatewayError('bad_signature') if forged. */
   parseWebhook(rawBody: Buffer, signature: string | undefined): GatewayEvent;

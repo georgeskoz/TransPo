@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { driverShare, fareTaxes, finalCharge, isQuebec, isTaxRemitter, meterHoldCents, resolveTaxRemitter, reversalFor, type MarketSettings, type Quote, type TaxRemitter, type TaxRules } from '@transpo/pricing';
+import { driverShare, fareTaxes, feeTaxOn, finalCharge, isQuebec, isTaxRemitter, meterHoldCents, resolveTaxRemitter, reversalFor, type MarketSettings, type Quote, type TaxRemitter, type TaxRules } from '@transpo/pricing';
 import { GatewayError, type GatewayEvent, type IntentResult, type PaymentGateway, type PayoutAccountStatus } from './gateway';
 import { buildReceipt } from './receipts';
 
@@ -203,10 +203,13 @@ export class PaymentsService {
       rules ??= (await this.pricing(trip, null)).rules;
       const final = trip.final_quote ?? trip.quote;
       const remitter = await this.remitterFor(tripId);
-      const share = driverShare(final, rules, remitter);
+      const msId = (await this.db.query(`SELECT market_setting_id FROM trips WHERE id = $1`, [tripId])).rows[0]?.market_setting_id;
+      const market = msId && this.cfg.marketFor ? await this.cfg.marketFor(msId) : null;
+      // GST/QST on TransPo's fee, taken from the driver's share (on unless the market turns it off).
+      const share = driverShare(final, rules, remitter, { feeTax: feeTaxOn(market) });
       // GST/QST on the fare, kept with the transfer for the drivers' tax statements (Quebec agent model).
       const ft = fareTaxes(final, rules);
-      const breakdown = { ...share, tax_remitter: remitter, platform_fee_cents: final.driver_payout.platform_fee_cents, fare_gst_cents: ft.gst_cents, fare_qst_cents: ft.qst_cents };
+      const breakdown = { ...share, tax_remitter: remitter, platform_fee_cents: final.driver_payout.platform_fee_cents, platform_fee_tax_cents: share.platform_fee_tax_cents, platform_fee_taxes: share.platform_fee_taxes, fare_gst_cents: ft.gst_cents, fare_qst_cents: ft.qst_cents };
       // A transfer can't exceed the charge it is paid from: the part above the hold comes from the extra charge.
       const fromFare = Math.min(share.amount_cents, fresh.captured_cents);
       await this.queueTransfer(fresh.id, tripId, trip.driver_id, fromFare, breakdown);

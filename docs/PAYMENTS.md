@@ -49,9 +49,15 @@ in the admin portal, the driver's share above the hold waits, and nothing is ret
 
 ```
 driver share = fare + surcharges − TransPo platform fee      (market's rate × pre-tax fare + flat amount)
+             − GST/QST (HST) on the platform fee            (on by default; market_settings.tax.fee_tax = false turns it off)
              + sales tax on the fare                         (only when the remitter is `driver`)
              + tip
 ```
+
+TransPo charges sales tax on top of its fee (decided by Mr. Kozah, 2026-12-12; in Quebec 25 % fee + GST 5 % + QST 9.975 % of
+that fee). TransPo remits it; registered drivers claim it back as input tax credits, and their statement in the admin
+portal (Comptabilité → Chauffeurs) shows it. The amounts are kept in the transfer breakdown (`platform_fee_taxes`).
+**Have the accountant confirm before launch.**
 
 Regulatory fees (Quebec $0.90 redevance) and the GST/QST on them stay with the platform, which
 remits them. When a taxi meter ran above the hold, the share is paid in two transfers: from the

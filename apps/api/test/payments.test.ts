@@ -228,7 +228,10 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     const t = await transferRow(trip.id);
     expect(t.status).toBe('held');
     const final = (await db.query(`SELECT final_quote FROM trips WHERE id = $1`, [trip.id])).rows[0].final_quote;
-    expect(t.amount_cents).toBe(final.fare_cents - final.driver_payout.platform_fee_cents + final.tax_total_cents + final.tip_cents);
+    // HST on TransPo's fee is taken from the driver's share (claimable by the driver as an input tax credit).
+    const feeTax = Math.round(final.driver_payout.platform_fee_cents * 0.13);
+    expect(t.breakdown).toMatchObject({ platform_fee_tax_cents: feeTax, platform_fee_taxes: { HST: feeTax } });
+    expect(t.amount_cents).toBe(final.fare_cents - final.driver_payout.platform_fee_cents - feeTax + final.tax_total_cents + final.tip_cents);
     expect(final.driver_payout.platform_fee_cents).toBe(Math.round(final.fare_cents * 0.2));
   });
 
@@ -245,7 +248,7 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     expect((await get(`/v1/trips/${trip.id}/receipt`, h.rider)).json()).toMatchObject({ total_cents: owed, fare_basis: 'meter' });
 
     const final = (await db.query(`SELECT final_quote FROM trips WHERE id = $1`, [trip.id])).rows[0].final_quote;
-    const share = final.fare_cents - final.driver_payout.platform_fee_cents + final.tax_total_cents + final.tip_cents;
+    const share = final.fare_cents - final.driver_payout.platform_fee_cents - Math.round(final.driver_payout.platform_fee_cents * 0.13) + final.tax_total_cents + final.tip_cents;
     const a = await transferRow(trip.id), b = await transferRow(trip.id, 'fare_extra');
     expect(a.amount_cents).toBeLessThanOrEqual(fare.captured_cents);
     expect(a.amount_cents + (b?.amount_cents ?? 0)).toBe(share);

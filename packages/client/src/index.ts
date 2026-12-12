@@ -4,6 +4,7 @@
  * with the real pricing engine and the seed tariffs, so the apps can be tried without a server.
  */
 import { quote as priceQuote, expressSurcharge, DEFAULT_EXPRESS_RATE, mergeTaxRules, meterEstimateRange, meterHoldCents, parcelTier, selectTariff, presets, type Quote, type TariffProfile, type TaxRules } from '@transpo/pricing';
+import type { driverStatement, LedgerEntry, reconcile, SummaryRow, TaxAmounts, TaxLine } from '@transpo/pricing';
 import type { OnboardingSchema, FieldError, SubmissionValue } from '@transpo/onboarding';
 import { GAZETTEER, haversineM, resolveJurisdiction, type GeoPlace, type LatLng } from '@transpo/geo';
 
@@ -349,6 +350,21 @@ export interface PlatformFeeReport {
   detail: QuebecReport;
 }
 
+/** Accounting pages (Comptabilité): local dates, `to` exclusive; market CA-QC also matches CA-QC-GATINEAU. */
+export interface AccountingQuery { from: string; to: string; market?: string; driver?: string; service?: ServiceType; group?: 'day' | 'month' }
+export type AccountingCsvKind = 'summary' | 'ledger' | 'journal' | 'tax' | 'drivers' | 'stripe';
+export interface AccountingSummary { from: string; to: string; group: 'day' | 'month'; rows: SummaryRow[]; total: SummaryRow; markets: string[] }
+export interface AccountingTax { from: string; to: string; lines: TaxLine[]; transpo_total: TaxAmounts; drivers_total: TaxAmounts; reg_fees_cents: number }
+export type DriverStatementTotals = ReturnType<typeof driverStatement>['totals'];
+export interface AccountingDrivers { from: string; to: string; drivers: ({ driver_id: string; driver_name: string | null } & DriverStatementTotals)[] }
+export interface AccountingStatement extends ReturnType<typeof driverStatement> {
+  from: string; to: string;
+  driver: { id: string; full_name: string | null; phone: string | null; email: string | null; gst_hst_number: string | null; qst_number: string | null };
+  quick_method: { gst_cents: number; qst_cents: number } | null;
+}
+export interface AccountingLedger { from: string; to: string; entries: LedgerEntry[]; count: number }
+export interface AccountingStripe extends ReturnType<typeof reconcile> { from: string; to: string; provider: string }
+
 export interface AdminTripPayments {
   payments: { kind: 'fare' | 'fare_extra' | 'tip'; status: TripPayment['status'] | 'pending'; authorized_cents: number; captured_cents: number; refunded_cents: number; failure_code: string | null; disputed: boolean }[];
   transfers: { kind: 'fare' | 'fare_extra' | 'tip'; status: 'held' | 'sent' | 'failed'; amount_cents: number; reversed_cents: number; breakdown: Record<string, number> }[];
@@ -684,7 +700,9 @@ export function createClient(opts: ClientOptions = {}) {
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (token) headers.authorization = `Bearer ${token}`;
     const res = await f(`${base}${path}`, { ...init, headers: { ...headers, ...(init.headers as Record<string, string>) } });
-    const body = res.status === 204 ? ({} as never) : await res.json().catch(() => ({}));
+    const body = res.status === 204 ? ({} as never)
+      : (res.headers.get('content-type') ?? '').includes('text/csv') ? ({ csv: await res.text() } as never)
+      : await res.json().catch(() => ({}));
     return { res, body };
   }
 
@@ -1239,6 +1257,20 @@ export function createClient(opts: ClientOptions = {}) {
       /** Local dates, end exclusive (e.g. a Monday to the next Monday). */
       payouts: (from: string, to: string) => call<PayoutReport>(`/v1/admin/reports/payouts?from=${from}&to=${to}`),
       platformFees: (period: string) => call<PlatformFeeReport>(`/v1/admin/reports/platform-fees?period=${encodeURIComponent(period)}`),
+      /** Accounting (Comptabilité): finance staff and admins. */
+      accounting: {
+        summary: (p: AccountingQuery) => call<AccountingSummary>(`/v1/admin/accounting/summary?${accountingQs(p)}`),
+        ledger: (p: AccountingQuery) => call<AccountingLedger>(`/v1/admin/accounting/ledger?${accountingQs(p)}`),
+        tax: (p: AccountingQuery) => call<AccountingTax>(`/v1/admin/accounting/tax?${accountingQs(p)}`),
+        drivers: (p: AccountingQuery) => call<AccountingDrivers>(`/v1/admin/accounting/drivers?${accountingQs(p)}`),
+        statement: (driverId: string, p: AccountingQuery) => call<AccountingStatement>(`/v1/admin/accounting/drivers/${driverId}/statement?${accountingQs(p)}`),
+        stripe: (p: AccountingQuery) => call<AccountingStripe>(`/v1/admin/accounting/stripe?${accountingQs(p)}`),
+        /** The same report as a CSV file's text (statement: pass the driver in p.driver). */
+        csv: async (kind: AccountingCsvKind | 'statement', p: AccountingQuery) => {
+          const path = kind === 'statement' ? `drivers/${p.driver}/statement` : kind;
+          return (await call<{ csv: string }>(`/v1/admin/accounting/${path}?${accountingQs(p)}&format=csv`)).csv;
+        },
+      },
       /** Resolves a document URL from permitDocument for use in <img>/<a>. */
       absoluteUrl: (url: string) => (url.startsWith('/') ? `${base}${url}` : url),
     },
@@ -1288,4 +1320,8 @@ export function demoQuote(req: QuoteRequest): QuoteResponse {
     jurisdiction: chain.codes, route: { distance_m, duration_s }, estimate, pricing,
     ...(tier ? { parcel_tier: { tier: tier.tier, heavy: tier.heavy, upgraded: tier.upgraded } } : {}),
   };
+}
+
+function accountingQs(p: AccountingQuery): string {
+  return new URLSearchParams(Object.entries(p).filter(([, v]) => v != null && v !== '').map(([k, v]) => [k, String(v)])).toString();
 }

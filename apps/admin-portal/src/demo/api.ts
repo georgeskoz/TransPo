@@ -4,6 +4,7 @@
  * driver, edit a fee, refund) last until the page is reloaded.
  */
 import type { AdminTripPayments, OpsReport, PlatformFeeReport, QuebecBillingStatus, QuebecReport, QuebecReportKind, Receipt } from "@transpo/client";
+import { accountingRoute } from "./accounting";
 import { changes, drivers, markets, permitPicture, permits, riders, STAFF_NAME, tariffs, trips, vehicles, type DemoTrip } from "./data";
 
 type Json = Record<string, unknown>;
@@ -309,6 +310,8 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
   if (p === "/v1/auth/logout") return ok({});
   if (p === "/v1/auth/me") return ok({ role: "admin", user: session().user });
 
+  const acc = accountingRoute(p, q);
+  if (acc) return acc;
   if (p === "/v1/admin/ops") return ok(ops());
   if (p === "/v1/admin/live") return ok(live());
   if (p === "/v1/admin/reports/payouts") return ok(payoutsReport(q.get("from") ?? "", q.get("to") ?? ""));

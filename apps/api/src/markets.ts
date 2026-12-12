@@ -28,7 +28,7 @@ const MarketPatch = z.object({
   brand: BrandBody.optional(),
   receipt: z.object({ show_operator: z.boolean() }).optional(),
   /** remitter null = back to the environment default. */
-  tax: z.object({ remitter: Remitter.nullable() }).optional(),
+  tax: z.object({ remitter: Remitter.nullable(), fee_tax: z.boolean().optional() }).optional(),
   /** Express parcel surcharge, fraction of the pre-tax delivery price (0.3 = 30 %). */
   parcel: z.object({ express_rate: z.number().min(0).max(1) }).optional(),
   reason: Reason,
@@ -124,7 +124,7 @@ export function registerMarkets(app: FastifyInstance, deps: {
     return {
       markets: rows.sort((a, b) => a.market.localeCompare(b.market)).map((m) => ({
         ...m,
-        tax: { remitter: m.tax?.remitter ?? null, default_remitter: defaultFor(m.market), in_force: m.tax?.remitter ?? defaultFor(m.market) },
+        tax: { remitter: m.tax?.remitter ?? null, default_remitter: defaultFor(m.market), in_force: m.tax?.remitter ?? defaultFor(m.market), fee_tax: m.tax?.fee_tax !== false },
       })),
       /** Everywhere else: TransPo, PLATFORM_FEE_RATE on the pre-tax fare. */
       default_fee_rate: deps.defaultFeeRate,
@@ -167,7 +167,7 @@ export function registerMarkets(app: FastifyInstance, deps: {
         platform_fee: patch.platform_fee ? { taxi: patch.platform_fee.taxi, parcel: patch.platform_fee.parcel, placeholder: false } : cur.platform_fee,
         brand: patch.brand ? { ...cur.brand, ...patch.brand } : cur.brand,
         receipt: patch.receipt ? { ...cur.receipt, ...patch.receipt } : cur.receipt,
-        tax: patch.tax ? (patch.tax.remitter ? { ...cur.tax, remitter: patch.tax.remitter } : {}) : cur.tax,
+        tax: patch.tax ? { ...(patch.tax.remitter ? { ...cur.tax, remitter: patch.tax.remitter } : { ...cur.tax, remitter: undefined }), ...(patch.tax.fee_tax === undefined ? {} : { fee_tax: patch.tax.fee_tax }) } : cur.tax,
         parcel: patch.parcel ? { ...cur.parcel, express_rate: patch.parcel.express_rate } : cur.parcel,
       };
       const changed = (['platform_fee', 'brand', 'receipt', 'tax', 'parcel'] as const).filter((k) => !same(cur[k] ?? {}, next[k] ?? {}));

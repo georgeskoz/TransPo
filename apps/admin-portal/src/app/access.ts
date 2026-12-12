@@ -5,12 +5,17 @@ import type { StaffRole } from "@transpo/client";
  * Roles not listed (super admin, admin, reviewer) see every page.
  */
 const PAGES: Partial<Record<StaffRole, string[]>> = {
-  finance: ["/", "/trips", "/people", "/drivers", "/driver", "/payments", "/payouts", "/fees", "/quebec", "/password"],
+  finance: ["/", "/accounting", "/trips", "/people", "/drivers", "/driver", "/payments", "/payouts", "/fees", "/quebec", "/password"],
   dispatcher: ["/", "/live", "/trips", "/people", "/drivers", "/driver", "/password"],
 };
 
+/** Pages only some roles open: accounting is for finance staff, admins and super admins. */
+const ONLY: Record<string, StaffRole[]> = { "/accounting": ["super_admin", "admin", "finance"] };
+
 /** May a staff member with `role` open `href` (query string ignored)? */
 export function canOpen(role: StaffRole | null | undefined, href: string): boolean {
+  const path = href.split("?")[0]!;
+  if (ONLY[path] && !(role && ONLY[path].includes(role))) return false;
   const pages = role ? PAGES[role] : undefined;
-  return !pages || pages.includes(href.split("?")[0]!);
+  return !pages || pages.includes(path);
 }
