@@ -23,6 +23,7 @@ import { registerSupport } from './support';
 import { registerAdminPeople } from './admin-people';
 import { registerAdminLive } from './admin-live';
 import { registerPayoutsReport } from './payouts-report';
+import { registerAccounting } from './accounting';
 import { registerAdminDispatch } from './admin-dispatch';
 import { purgeExpiredAccounts, registerAccountDeletion, retryPendingExternal } from './account-deletion';
 import { storeFromEnv, type ObjectStore } from './storage';
@@ -411,6 +412,10 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   registerAdminPeople(app, { db: opts.db });
   registerAdminLive(app, { db: opts.db, hub: live.hub });
   registerPayoutsReport(app, { db: opts.db });
+  registerAccounting(app, {
+    db: opts.db, gateway: () => payments?.gateway ?? null,
+    defaultRemitter: (market) => payments?.remitterForCode(market) ?? 'driver',
+  });
   registerAdminDispatch(app, { db: opts.db, hub: live.hub, dispatcher: live.dispatcher, payments });
   registerConsents(app, { db: opts.db });
   registerContactChange(app, { db: opts.db, auth });

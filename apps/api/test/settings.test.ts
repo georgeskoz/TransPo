@@ -122,7 +122,7 @@ describe.skipIf(!url)('admin settings (PostGIS)', () => {
     expect((await app.inject({ method: 'POST', url: '/v1/admin/markets', payload: { jurisdiction_code: MARKET }, headers: h.admin })).statusCode).toBe(409);
     const m = (await get('/v1/admin/markets')).json().markets.find((x: any) => x.market === MARKET);
     // Nothing set: the environment default applies, as before the setting existed.
-    expect(m.tax).toEqual({ remitter: null, default_remitter: 'driver', in_force: 'driver' });
+    expect(m.tax).toEqual({ remitter: null, default_remitter: 'driver', in_force: 'driver', fee_tax: true });
     expect(m.brand.name).toBe('TransPo');
     // Reviewers can read but not change.
     expect((await put(`/v1/admin/markets/${MARKET}`, { tax: { remitter: 'agent' } }, 'reviewer')).statusCode).toBe(403);
