@@ -93,6 +93,46 @@ describe.skipIf(!url)('admin people tools (PostGIS)', () => {
     expect((await call('GET', '/v1/admin/drivers/20000000-0000-0000-0000-000000000000')).statusCode).toBe(404);
   });
 
+  it('rates, counts offers and hours, keeps notes, history and the audit trail; hides documents and money by role', async () => {
+    // The rider rates the finished trip once.
+    const rate = (payload: object, who = h.rider) => call('POST', `/v1/trips/${TRIP}/rating`, who, payload);
+    expect((await rate({ stars: 6 })).json().error).toBe('invalid_rating');
+    expect((await rate({ stars: 4, comment: 'Très poli' })).statusCode).toBe(201);
+    expect((await rate({ stars: 5 })).json().error).toBe('already_rated');
+    expect((await rate({ stars: 5 }, h.admin)).statusCode).toBe(403);
+
+    await db.query(
+      `INSERT INTO driver_offers (trip_id, driver_id, result, offered_at) VALUES ($1, $2, 'accepted', now() - interval '2 days'),
+              ($1, $2, 'declined', now() - interval '3 days'), ($1, $2, 'timeout', now() - interval '3 days'), ($1, $2, 'accepted', now() - interval '40 days')`,
+      [TRIP, DRIVER]);
+    await db.query(`INSERT INTO driver_shifts (driver_id, started_at, ended_at) VALUES ($1, now() - interval '2 days', now() - interval '2 days' + interval '3 hours')`, [DRIVER]);
+
+    // Suspending with a reason and adding a note leave a trace.
+    expect((await call('POST', `/v1/admin/drivers/${DRIVER}/status`, h.admin, { status: 'suspended', reason: 'Plainte client' })).statusCode).toBe(200);
+    expect((await call('POST', `/v1/admin/drivers/${DRIVER}/notes`, h.admin, { note: '  ' })).json().error).toBe('note_required');
+    const note = await call('POST', `/v1/admin/drivers/${DRIVER}/notes`, h.reviewer, { note: 'A appelé pour son assurance.' });
+    expect(note.statusCode).toBe(201);
+    expect(note.json()).toMatchObject({ kind: 'note', note: 'A appelé pour son assurance.' });
+
+    const p = (await call('GET', `/v1/admin/drivers/${DRIVER}`)).json();
+    expect(p.rating).toMatchObject({ average: 4, count: 1, count_30d: 1, by_stars: { 4: 1 } });
+    expect(p.rating.comments[0]).toMatchObject({ stars: 4, comment: 'Très poli' });
+    expect(p.offers).toMatchObject({ offered: 3, accepted: 1, declined: 1, missed: 1 });
+    expect(p.offers.acceptance_rate).toBeCloseTo(1 / 3);
+    expect(p.online.online_7d_s).toBe(3 * 3600);
+    expect(p.online.shifts_30d).toBe(1);
+    expect(p.trips[0]).toMatchObject({ id: TRIP, status: 'completed', stars: 4, rider_name: 'Rose Peoplerider' });
+    expect(p.stats.cancellation_rate).toBe(0);
+    expect(p.notes.map((n: any) => n.note)).toEqual(['A appelé pour son assurance.']);
+    expect(p.status_history.map((e: any) => e.kind)).toEqual(['status', 'signed_up']);
+    expect(p.status_history[0]).toMatchObject({ detail: { from: 'approved', to: 'suspended' }, note: 'Plainte client' });
+    expect(p.audit.map((e: any) => e.kind)).toEqual(['note', 'status']);
+    expect(p.earnings).toEqual([]);
+    expect(p.transfers).toEqual([]);
+    expect(p.documents).toHaveLength(2);
+    await call('POST', `/v1/admin/drivers/${DRIVER}/status`, h.admin, { status: 'approved' });
+  });
+
   it('disables an account: sessions end, the driver goes offline, sign-in is refused; enabling undoes it', async () => {
     const driver = await signIn({ phone: PHONE.driver }, 'rider');
     expect((await call('POST', `/v1/admin/users/${U.driver}/disable`, h.reviewer, { reason: 'test' })).json().error).toBe('admin_only');
@@ -225,6 +265,15 @@ describe.skipIf(!url)('admin people tools (PostGIS)', () => {
       expect(await status(disp.h, 'GET', '/v1/admin/reports/payouts?from=2026-12-01&to=2026-12-08')).toBe(403);
       expect((await call('GET', `/v1/admin/trips/${TRIP}/payments`, disp.h)).json().error).toBe('role_not_allowed');
       expect(await status(disp.h, 'POST', `/v1/admin/trips/${TRIP}/refunds`, { amount_cents: 100, reason: 'x' })).toBe(403);
+      // Driver page: the accountant sees money but no documents; the dispatcher neither. Both may leave notes.
+      const finView = (await call('GET', `/v1/admin/drivers/${DRIVER}`, fin.h)).json();
+      expect(finView.documents).toBeNull();
+      expect(finView.payouts).not.toBeNull();
+      const dispView = (await call('GET', `/v1/admin/drivers/${DRIVER}`, disp.h)).json();
+      expect(dispView).toMatchObject({ documents: null, payouts: null, earnings: null, transfers: null, payout_account: null });
+      expect(dispView.rating.count).toBe(1);
+      expect(await status(fin.h, 'POST', `/v1/admin/drivers/${DRIVER}/notes`, { note: 'Relevé envoyé.' })).toBe(201);
+      expect(await status(disp.h, 'POST', `/v1/admin/drivers/${DRIVER}/notes`, { note: 'Joint par téléphone.' })).toBe(201);
     } finally {
       for (const x of [fin, disp]) await call('DELETE', `/v1/admin/staff/${x.id}`, h.admin);
       await db.query(`DELETE FROM auth_sessions WHERE user_id = ANY($1)`, [[fin.id, disp.id]]);

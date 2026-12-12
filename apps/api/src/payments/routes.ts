@@ -102,7 +102,7 @@ export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; paym
     const p = await svc().confirmTrip(id);
     if (p.status === 'authorized' && before?.status === 'requires_action' && trip.status === 'requested') deps.onAuthorized(id);
     if (p.status === 'failed') {
-      await db.query(`UPDATE trips SET status = 'cancelled', cancelled_at = now() WHERE id = $1 AND status = 'requested'`, [id]);
+      await db.query(`UPDATE trips SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'system' WHERE id = $1 AND status = 'requested'`, [id]);
       return reply.status(402).send({ error: 'payment_declined', ...p });
     }
     return p;

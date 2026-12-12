@@ -14,6 +14,8 @@ const later = () => new Promise((r) => setTimeout(r, 120 + Math.random() * 180))
 let staffEmail = "demo@transpo.site";
 /** Accounts disabled in this demo session (user id -> when). */
 const disabledUsers = new Map<string, string>();
+/** Staff notes typed in the demo, per driver (newest first). */
+const demoNotes = new Map<string, { id: string; kind: "note"; detail: Record<string, never>; note: string; created_at: string; staff_user_id: string; staff_name: string }[]>();
 type DemoRole = "super_admin" | "admin" | "finance" | "dispatcher" | "reviewer";
 const DEMO_ROLES: DemoRole[] = ["super_admin", "admin", "finance", "dispatcher", "reviewer"];
 const staffList = [
@@ -333,12 +335,60 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
       ...Array.from({ length: d.documents_verified }, (_, i) => ({ id: `${d.id}-v${i}`, jurisdiction_code: market === "CA-QC" ? "CA-QC" : "CA-ON-OTTAWA", permit_type: VERIFIED_DOCS[i % VERIFIED_DOCS.length]!, status: "verified", expires_at: new Date(Date.now() + (i === 2 ? 20 : 150 + i * 60) * 86_400_000).toISOString().slice(0, 10), created_at: d.created_at, reviewed_at: d.created_at, review_note: null, has_document: true })),
     ];
     const userId = `u-${d.id}`;
+    const n = drivers.indexOf(d);
+    const day = 86_400_000;
+    const ago = (days: number, h = 0) => new Date(Date.now() - days * day - h * 3600_000).toISOString();
+    const rated = mine.filter((t) => t.status === "completed").map((t, i) => ({ t, stars: [5, 5, 4, 5, 3, 5, 4][(i + n) % 7]! }));
+    const comments = ["Très poli, auto propre.", "Conduite prudente, merci !", "A attendu patiemment.", "Un peu en retard."];
+    const by: Record<string, number> = {};
+    rated.forEach((r) => { by[String(r.stars)] = (by[String(r.stars)] ?? 0) + 1; });
+    const avg = rated.length ? Math.round((rated.reduce((a, r) => a + r.stars, 0) / rated.length) * 100) / 100 : null;
+    const offered = d.status === "approved" ? 12 + n * 3 : 0, accepted = Math.round(offered * (0.95 - (n % 4) * 0.06)), declined = Math.floor((offered - accepted) / 2);
+    const cancelledRecent = recent.filter((t) => t.status === "cancelled").length;
+    const share = (t: DemoTrip) => t.charged_cents! - t.fee_cents + t.tip_cents;
+    const monthsMap = new Map<string, { month: string; trips: number; earned_cents: number; tips_cents: number; tax_cents: number; fee_cents: number }>();
+    for (const t of mine.filter((x) => x.status === "completed" && x.charged_cents)) {
+      const month = t.requested_at.slice(0, 7);
+      const row = monthsMap.get(month) ?? { month, trips: 0, earned_cents: 0, tips_cents: 0, tax_cents: 0, fee_cents: 0 };
+      row.trips++; row.earned_cents += share(t); row.tips_cents += t.tip_cents; row.tax_cents += Math.round(t.charged_cents! * 0.13); row.fee_cents += t.fee_cents;
+      monthsMap.set(month, row);
+    }
+    const staff = (name: string | null, id = "demo-staff") => ({ staff_user_id: id, staff_name: name });
+    const notes = [...(demoNotes.get(d.id) ?? []), ...(n % 3 === 0 ? [{ id: `${d.id}-n1`, kind: "note" as const, detail: {}, note: "A appelé pour le renouvellement de son assurance : nouveau certificat promis cette semaine.", created_at: ago(6, 3), ...staff("repartition", "staff-2") }] : [])];
+    const history = [
+      ...(d.status === "suspended" ? [{ id: `${d.id}-h3`, kind: "status" as const, detail: { from: "approved", to: "suspended" }, note: "Plainte d’un client, en attente d’entrevue.", created_at: ago(4), ...staff(STAFF_NAME) }] : []),
+      ...(d.status !== "pending_review" ? [{ id: `${d.id}-h2`, kind: "status" as const, detail: { from: "pending_review", to: "approved" }, note: null, created_at: ago(Math.max(1, (Date.now() - Date.parse(d.created_at)) / day - 3)), ...staff(STAFF_NAME) }] : []),
+    ];
+    const docEvents = d.status !== "pending_review" ? [{ id: `${d.id}-h1`, kind: "document_verified" as const, detail: { permit_type: VERIFIED_DOCS[0]! }, note: null, created_at: ago(Math.max(1, (Date.now() - Date.parse(d.created_at)) / day - 2)), ...staff("repartition", "staff-2") }] : [];
+    const signedUp = { id: "signed-up", kind: "signed_up" as const, detail: { to: "pending_review" }, note: null, created_at: d.created_at, staff_user_id: null, staff_name: null };
+    const audit = [...notes, ...history, ...docEvents].sort((a, b) => b.created_at.localeCompare(a.created_at));
+    const done30 = done.length;
     return ok({
-      driver: { ...base, user_id: userId, email: null, locale: "fr-CA", disabled_at: disabledUsers.get(userId) ?? null, gst_hst_number: d.tax_remitter === "driver" ? "765432109 RT0001" : null, qst_number: d.tax_remitter === "driver" ? "1098765432 TQ0001" : null, licence_file_number: vehicles.find((v) => v.driver_id === d.id)?.licence_file_number ?? null, registered_at: d.status === "approved" ? d.created_at : null, struck_off_at: null, home_jurisdiction: market },
-      documents: docs, vehicle: car,
-      stats: { completed: mine.filter((t) => t.status === "completed").length, completed_30d: done.length, cancelled_30d: recent.filter((t) => t.status === "cancelled").length, charged_30d_cents: done.reduce((a, t) => a + t.charged_cents!, 0), fee_30d_cents: done.reduce((a, t) => a + t.fee_cents, 0), last_trip_at: mine[0]?.requested_at ?? null },
-      payouts: { paid_30d_cents: done.reduce((a, t) => a + t.charged_cents! - t.fee_cents + t.tip_cents, 0), held_cents: 0, failed: 0 },
+      driver: { ...base, user_id: userId, email: null, locale: n % 5 === 3 ? "en-CA" : "fr-CA", disabled_at: disabledUsers.get(userId) ?? null, gst_hst_number: d.tax_remitter === "driver" ? "765432109 RT0001" : null, qst_number: d.tax_remitter === "driver" ? "1098765432 TQ0001" : null, licence_file_number: vehicles.find((v) => v.driver_id === d.id)?.licence_file_number ?? null, registered_at: d.status === "approved" ? d.created_at : null, struck_off_at: null, home_jurisdiction: market, can_deliver_parcel: true, conditions_verified_at: d.status === "approved" ? d.created_at : null, last_seen_at: d.online ? ago(0, 0.1) : ago(1 + (n % 3), 5) },
+      documents: docs, vehicle: car ? { ...car, conditions_verified_at: car.registered_at, created_at: d.created_at } : null,
+      stats: { completed: mine.filter((t) => t.status === "completed").length, completed_30d: done30, cancelled_30d: cancelledRecent, charged_30d_cents: done.reduce((a, t) => a + t.charged_cents!, 0), fee_30d_cents: done.reduce((a, t) => a + t.fee_cents, 0), last_trip_at: mine[0]?.requested_at ?? null,
+        cancelled_by_rider_30d: cancelledRecent, cancelled_by_staff_30d: 0, taxi_completed: mine.filter((t) => t.status === "completed" && t.service_type === "taxi").length, parcel_completed: mine.filter((t) => t.status === "completed" && t.service_type === "parcel").length,
+        tips_30d_cents: done.reduce((a, t) => a + t.tip_cents, 0), distance_30d_m: done.reduce((a, t) => a + t.distance_m, 0), first_trip_at: mine[mine.length - 1]?.requested_at ?? null,
+        cancellation_rate: done30 + cancelledRecent ? cancelledRecent / (done30 + cancelledRecent) : null },
+      offers: { offered, accepted, declined, missed: offered - accepted - declined, acceptance_rate: offered ? accepted / offered : null },
+      rating: { average: avg, count: rated.length, average_30d: avg, count_30d: rated.filter((r) => Date.parse(r.t.requested_at) > Date.now() - 30 * day).length, by_stars: by,
+        comments: rated.slice(0, 4).map((r, i) => ({ trip_id: r.t.id, stars: r.stars, comment: comments[(i + n) % comments.length]!, created_at: r.t.completed_at ?? r.t.requested_at })).filter((_, i) => i < 2 + (n % 2)) },
+      online: d.status === "approved" ? { online_7d_s: (18 + (n % 5) * 4) * 3600 + 1500, online_30d_s: (80 + n * 3) * 3600, shifts_30d: 18 + (n % 6), last_shift_at: ago(0, 3), on_shift: d.online } : { online_7d_s: 0, online_30d_s: 0, shifts_30d: 0, last_shift_at: null, on_shift: false },
+      trips: mine.slice(0, 25).map((t) => ({ id: t.id, service_type: t.service_type, status: t.status, requested_at: t.requested_at, completed_at: t.completed_at, pickup_address: t.pickup_address, dropoff_address: t.dropoff_address, distance_m: t.distance_m, amount_cents: t.charged_cents ?? t.estimate_cents, fee_cents: t.fee_cents, tip_cents: t.tip_cents, cancelled_by: t.status === "cancelled" ? "rider" : null, stars: rated.find((r) => r.t.id === t.id)?.stars ?? null, rider_name: t.rider_name })),
+      payouts: { paid_30d_cents: done.reduce((a, t) => a + share(t), 0), held_cents: 0, failed: 0, paid_all_cents: mine.filter((t) => t.status === "completed" && t.charged_cents).reduce((a, t) => a + share(t), 0) },
+      earnings: [...monthsMap.values()].sort((a, b) => b.month.localeCompare(a.month)),
+      transfers: mine.filter((t) => t.status === "completed" && t.charged_cents).slice(0, 20).map((t) => ({ id: `tr-${t.id}`, trip_id: t.id, amount_cents: share(t), status: "sent", created_at: t.completed_at ?? t.requested_at, sent_at: t.completed_at ?? t.requested_at, kind: "fare" })),
+      payout_account: d.status === "pending_review" ? null : { details_submitted: true, payouts_enabled: n !== 7, transfers_active: n !== 7, requirements_due: n === 7 ? ["external_account"] : [], created_at: d.created_at, updated_at: d.created_at },
+      notes, status_history: [...history, signedUp], audit,
     });
+  }
+  if ((m = /^\/v1\/admin\/drivers\/([^/]+)\/notes$/.exec(p))) {
+    const d = drivers.find((x) => x.id === m![1]); if (!d) return fail(404, "driver_not_found");
+    const text = typeof body.note === "string" ? body.note.trim() : "";
+    if (!text) return fail(400, "note_required");
+    const row = { id: `note-${Date.now()}`, kind: "note" as const, detail: {}, note: text, created_at: new Date().toISOString(), staff_user_id: "demo-staff", staff_name: STAFF_NAME };
+    demoNotes.set(d.id, [row, ...(demoNotes.get(d.id) ?? [])]);
+    return ok(row, 201);
   }
   if ((m = /^\/v1\/admin\/users\/([^/]+)\/(disable|enable)$/.exec(p))) {
     if (m[1] === "demo-staff") return fail(409, "cannot_disable_self");

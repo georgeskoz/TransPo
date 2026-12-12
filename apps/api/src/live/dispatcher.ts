@@ -80,6 +80,13 @@ export class Dispatcher {
   constructor(private db: pg.Pool, private repo: Repo, private hub: LiveHub, private opts: DispatcherOptions = {}) {
     this.cfg = { ...DEFAULT_CONFIG, ...opts.config };
     hub.isDispatching = (id) => this.running.has(id);
+    // An offer withdrawn because the rider cancelled is not the driver's answer: not kept.
+    hub.onOfferResult = async (driverId, tripId, result, offeredAt) => {
+      await this.db.query(
+        `INSERT INTO driver_offers (trip_id, driver_id, result, offered_at)
+         SELECT $1, $2, $3, $4 WHERE NOT ($3 = 'declined' AND EXISTS (SELECT 1 FROM trips WHERE id = $1 AND status = 'cancelled'))`,
+        [tripId, driverId, result, offeredAt]);
+    };
   }
 
   /** A trip as its rider sees it, with the driver's live position. */
@@ -136,8 +143,16 @@ export class Dispatcher {
       active_mode: d.active_mode,
       permits: [...permits],
       capacity_units: VEHICLE_CAPACITY[d.vehicle_type] ?? 6,
-      acceptance_rate: 0.9, // TODO: track from offer history
+      acceptance_rate: await this.acceptanceRate(driverId),
     };
+  }
+
+  /** Share of offers accepted over 30 days; 0.9 until the driver has answered 5 offers. */
+  async acceptanceRate(driverId: string): Promise<number> {
+    const r = (await this.db.query(
+      `SELECT count(*)::int AS n, count(*) FILTER (WHERE result = 'accepted')::int AS yes
+         FROM driver_offers WHERE driver_id = $1 AND offered_at > now() - interval '30 days'`, [driverId])).rows[0];
+    return r.n >= 5 ? r.yes / r.n : 0.9;
   }
 
   /** Re-read a driver after a mode change or a permit decision. */
