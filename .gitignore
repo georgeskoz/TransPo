@@ -7,3 +7,7 @@ coverage
 .env.local
 .ci-ca.crt
 dump.rdb
+
+# Database CA certificate on the server (deploy/certs/db-ca.crt)
+deploy/certs/
+deploy/.env.test

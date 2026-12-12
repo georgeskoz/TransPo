@@ -111,6 +111,14 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
          LEFT JOIN parcels p ON p.trip_id = t.id
          LEFT JOIN receipts r ON r.trip_id = t.id
         WHERE t.id = $1`, [id])).rows[0];
+    const staffActions = (await db.query(
+      `SELECT a.action, a.reason, a.created_at, coalesce(su.full_name, su.email) AS staff_name,
+              fu.full_name AS from_driver_name, tu.full_name AS to_driver_name
+         FROM trip_staff_actions a
+         LEFT JOIN users su ON su.id = a.staff_user_id
+         LEFT JOIN drivers fd ON fd.id = a.from_driver_id LEFT JOIN users fu ON fu.id = fd.user_id
+         LEFT JOIN drivers td ON td.id = a.to_driver_id LEFT JOIN users tu ON tu.id = td.user_id
+        WHERE a.trip_id = $1 ORDER BY a.created_at`, [id])).rows;
     const trail = (await db.query(
       `SELECT count(*)::int AS points, min(recorded_at) AS first_at, max(recorded_at) AS last_at FROM trip_locations WHERE trip_id = $1`, [id])).rows[0];
     return {
@@ -123,6 +131,7 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
       estimate: extra.quote, final: extra.final_quote, conditions: extra.conditions,
       receipt_number: extra.receipt_number ?? null,
       trail,
+      staff_actions: staffActions,
     };
   });
 

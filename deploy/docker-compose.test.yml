@@ -1,0 +1,68 @@
+# TransPo TEST server on a Windows PC (Docker Desktop), published at https://api.transpo.site through a
+# Cloudflare Tunnel: no open ports, no router setup, HTTPS by Cloudflare. Free; works while the PC is on.
+# Development mode: sign-in codes are written to the API log instead of being texted or emailed,
+# payments are off unless a Stripe test key is set, files stay on the PC, prices use straight lines.
+# Test data only. The launch server is docker-compose.prod.yml (docs/SERVER.md).
+#
+#   copy deploy\.env.test.example deploy\.env.test        (fill in DATABASE_URL and the tunnel token)
+#   deploy\certs\db-ca.crt (database CA) and deploy\certs\extra-ca.crt (antivirus CA, or an empty file)
+#   docker compose -f deploy/docker-compose.test.yml --env-file deploy/.env.test up -d --build
+#   docker compose -f deploy/docker-compose.test.yml --env-file deploy/.env.test logs -f api   (sign-in codes)
+name: transpo-test
+
+services:
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/api.Dockerfile
+      secrets: [extra_ca]
+    image: transpo-api
+    env_file: .env.test
+    environment:
+      NODE_ENV: development
+      PORT: "3000"
+      TRUST_PROXY: "1"
+      REDIS_URL: redis://redis:6379
+      LOCAL_STORAGE_DIR: /data/uploads
+      # Antivirus that inspects HTTPS (Norton, Avast...): its root certificate, so Stripe/Google calls work.
+      NODE_EXTRA_CA_CERTS: /certs/extra-ca.crt
+    # Root inside the container so it can write driver documents to the volume (test PC only).
+    user: "0"
+    volumes: ["uploads:/data/uploads", "./certs:/certs:ro"]
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+      redis: { condition: service_started }
+    restart: unless-stopped
+
+  # Runs at every start: new migrations + reference data (safe to re-run).
+  migrate:
+    image: transpo-api
+    env_file: .env.test
+    environment: { NODE_ENV: development, NODE_EXTRA_CA_CERTS: /certs/extra-ca.crt }
+    working_dir: /app
+    command: ["node", "scripts/migrate.mjs", "--seed"]
+    volumes: ["./certs:/certs:ro"]
+    restart: "no"
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    restart: unless-stopped
+
+  # Cloudflare Tunnel: Zero Trust > Networks > Tunnels, public hostname api.transpo.site -> http://api:3000
+  tunnel:
+    image: cloudflare/cloudflared:latest
+    command: ["tunnel", "--no-autoupdate", "run"]
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?set CLOUDFLARE_TUNNEL_TOKEN in deploy/.env.test}
+    depends_on: [api]
+    restart: unless-stopped
+
+volumes:
+  uploads:
+
+# deploy/certs/extra-ca.crt: the root certificate of an antivirus that inspects HTTPS on this PC (Norton
+# "Web/Mail Shield Root", exported from Windows' certificate store). Without one, create it empty.
+secrets:
+  extra_ca:
+    file: ./certs/extra-ca.crt

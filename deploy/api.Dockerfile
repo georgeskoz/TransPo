@@ -15,7 +15,10 @@ COPY packages/dispatch/package.json packages/dispatch/
 COPY packages/onboarding/package.json packages/onboarding/
 # Only the API and the packages it uses (the mobile apps and portal are not installed).
 # devDependencies stay: the API runs its TypeScript with tsx, and the migration runner uses the root's pg.
-RUN pnpm install --frozen-lockfile --prod=false --filter "@transpo/api..." --filter transpo
+# Optional extra CA (build secret "extra_ca"): only for PCs whose antivirus inspects HTTPS (e.g. Norton),
+# see docker-compose.test.yml. Without it the file is absent and Node ignores the setting.
+RUN --mount=type=secret,id=extra_ca,target=/tmp/extra-ca.crt,required=false \
+    NODE_EXTRA_CA_CERTS=/tmp/extra-ca.crt pnpm install --frozen-lockfile --prod=false --filter "@transpo/api..." --filter transpo
 
 COPY packages/pricing packages/pricing
 COPY packages/geo packages/geo

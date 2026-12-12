@@ -205,9 +205,14 @@ bookings, general liability and cyber for the platform, and goods-in-transit for
 
 Commands run on your computer unless they say "on the server".
 
+**Shortest path for transpo.site:** [SERVER.md](SERVER.md) does steps 1 to 7 from a browser
+(Supabase or DigitalOcean database, one setup script, then the `transpo` command on the server).
+
 **1. Database.** Create a DigitalOcean Managed PostgreSQL 16 cluster in **TOR1**. Under *Trusted
-sources*, allow only the server. Create a database `transpo`, copy the connection string (keep
-`?sslmode=require`), and enable the extension once:
+sources*, allow only the server. Create a database `transpo`, copy the connection string, download
+the CA certificate into `deploy/certs/db-ca.crt` on the server and end the string with
+`?sslmode=verify-full&sslrootcert=/certs/db-ca.crt` (plain `sslmode=require` is refused: the API checks the
+certificate against public CAs). Enable the extension once:
 
 ```sql
 CREATE EXTENSION IF NOT EXISTS postgis;

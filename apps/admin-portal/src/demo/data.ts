@@ -192,7 +192,7 @@ function makeTrips(): DemoTrip[] {
         charged_cents: done ? fare : null,
         rider_id: rider.id, rider_name: rider.full_name, rider_phone: rider.phone,
         driver_id: driver?.id ?? null, driver_name: driver?.full_name ?? null, driver_phone: driver?.phone ?? null,
-        disputed, refunded_cents: refunded,
+        disputed, refunded_cents: refunded, staff_actions: [],
         payment_status: done ? "captured" : status === "cancelled" ? "cancelled" : status === "requested" ? "pending" : "authorized",
         vehicle: driver?.vehicle ?? null,
         parcel: parcel ? {

@@ -57,6 +57,52 @@ function live() {
 }
 
 /** Weekly payouts from the demo trips: one driver hasn't finished payout setup (held), one transfer failed. */
+/** Manual dispatch in the demo: same rules as the API, on the sample drivers. */
+const OPEN_STATUSES = ["requested", "matched", "arrived"];
+function dispatchRoute(method: string, tripId: string, what: string, body: Json): Response {
+  const t = trips.find((x) => x.id === tripId);
+  if (!t) return fail(404, "trip_not_found");
+  const busyIds = new Set(trips.filter((x) => ["matched", "arrived", "in_progress", "picked_up"].includes(x.status) && x.id !== t.id).map((x) => x.driver_id));
+  const blocked = (d: (typeof drivers)[number]) => {
+    const taxi = t.service_type === "taxi";
+    if (d.status !== "approved" || disabledUsers.has(d.id) || !(taxi ? ["taxi", "both"] : ["parcel", "both"]).includes(d.active_mode) || (taxi && !d.taxi_approved)) return "driver_not_available" as const;
+    if (busyIds.has(d.id)) return "driver_busy" as const;
+    if (taxi && d.market !== t.market) return "driver_no_permit" as const;
+    return null;
+  };
+  if (what === "candidates") {
+    const at = new Map(live().drivers.map((d) => [d.id, d]));
+    const list = drivers.filter((d) => at.has(d.id) && d.id !== t.driver_id).map((d) => {
+      const p = at.get(d.id)!;
+      const distance_m = Math.round(Math.hypot((p.lat - t.pickup.lat) * 111_000, (p.lng - t.pickup.lng) * 78_500));
+      return { id: d.id, full_name: d.full_name, phone: d.phone, mode: d.active_mode, vehicle_type: d.vehicle_type, distance_m, blocked: blocked(d) };
+    });
+    list.sort((a, b) => Number(!!a.blocked) - Number(!!b.blocked) || a.distance_m - b.distance_m);
+    return ok({ trip_id: t.id, drivers: list });
+  }
+  if (method !== "POST") return fail(404, "not_found");
+  if (!OPEN_STATUSES.includes(t.status)) return fail(409, "trip_not_dispatchable", { status: t.status });
+  const reason = typeof body.reason === "string" && body.reason.trim() ? body.reason.trim() : null;
+  const by = staffEmail;
+  const from = t.driver_name;
+  if (what === "assign") {
+    const d = drivers.find((x) => x.id === body.driver_id);
+    if (!d) return fail(404, "driver_not_found");
+    const why = blocked(d);
+    if (why) return fail(409, why);
+    Object.assign(t, { status: "matched", driver_id: d.id, driver_name: d.full_name, driver_phone: d.phone, vehicle: d.vehicle ?? null });
+    t.staff_actions.push({ action: "assign", reason, created_at: new Date().toISOString(), staff_name: by, from_driver_name: from, to_driver_name: d.full_name });
+  } else if (what === "redispatch") {
+    Object.assign(t, { status: "requested", driver_id: null, driver_name: null, driver_phone: null, vehicle: null });
+    t.staff_actions.push({ action: "redispatch", reason, created_at: new Date().toISOString(), staff_name: by, from_driver_name: from, to_driver_name: null });
+  } else if (what === "cancel") {
+    if (!reason) return fail(400, "reason_required");
+    Object.assign(t, { status: "cancelled", cancelled_at: new Date().toISOString(), payment_status: "cancelled" });
+    t.staff_actions.push({ action: "cancel", reason, created_at: new Date().toISOString(), staff_name: by, from_driver_name: from, to_driver_name: null });
+  } else return fail(404, "not_found");
+  return ok({ trip_id: t.id, status: t.status, driver_id: t.driver_id });
+}
+
 let payoutRetried = false;
 function payoutsReport(from: string, to: string) {
   const NOT_READY = drivers[7]!.id, FAILS = payoutRetried ? undefined : trips.find((t) => t.status === "completed" && t.charged_cents && t.driver_id === drivers[2]!.id)?.id;
@@ -365,6 +411,7 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
     return ok({ trips: page.map(row), next_before: start >= 0 && all.length > start + limit ? page.at(-1)!.requested_at : null });
   }
   if (p === "/v1/admin/disputes") return ok(trips.filter((t) => t.disputed).map(row));
+  if ((m = /^\/v1\/admin\/trips\/([^/]+)\/(candidates|assign|redispatch|cancel)$/.exec(p))) return dispatchRoute(method, m[1]!, m[2]!, body);
   if ((m = /^\/v1\/(?:admin\/)?trips\/([^/]+)(\/payments|\/refunds|\/receipt)?$/.exec(p))) {
     const t = trips.find((x) => x.id === m![1] || x.id.startsWith(m![1]!)); if (!t) return fail(404, "trip_not_found");
     if (m[2] === "/payments") return ok(payments(t));
