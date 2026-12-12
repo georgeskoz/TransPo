@@ -20,6 +20,9 @@ services:
     # Caddy spreads requests and websockets over every api container.
     depends_on: [redis]
     stop_grace_period: 20s
+    # The database's CA certificate (deploy/certs/db-ca.crt), so the TLS connection is verified:
+    # DATABASE_URL ends with ?sslmode=verify-full&sslrootcert=/certs/db-ca.crt
+    volumes: ["./certs:/certs:ro"]
 
   # Live dispatch state: driver positions, offers, which API holds which socket.
   # Nothing here is precious (it rebuilds from the apps' next GPS fix and the database), so no
@@ -36,6 +39,7 @@ services:
     environment: { NODE_ENV: production }
     working_dir: /app
     command: ["node", "scripts/migrate.mjs", "--seed"]
+    volumes: ["./certs:/certs:ro"]
     profiles: ["tools"]
 
   # Only with --profile admin (self-hosted admin portal). By default it is on Vercel: docs/VERCEL.md.
@@ -84,6 +88,7 @@ services:
     entrypoint: ["bash", "/scripts/backup-check.sh"]
     volumes:
       - ../scripts:/scripts:ro
+      - ./certs:/certs:ro
       - ${BACKUP_HOST_DIR:-/var/backups/transpo}:/backups
     depends_on: { restore-db: { condition: service_healthy } }
     profiles: ["tools"]
