@@ -426,7 +426,8 @@ export function reconcile(entries: LedgerEntry[], stripe: StripeTxn[], period: {
   }
   for (const [key, g] of got) {
     if (g.day < period.from || g.day >= period.to) continue; // outside the period: matched by the next or previous one
-    const [kind, id] = key.split(/:(.*)/s) as [ReconRow['kind'], string];
+    const cut = key.indexOf(':');
+    const kind = key.slice(0, cut) as ReconRow['kind']; const id = key.slice(cut + 1);
     rows.push({ ref: key, kind, trip_id: null, stripe_id: id, transpo_cents: null, stripe_cents: g.cents, status: 'missing_in_transpo', day: g.day });
   }
   const order: ReconStatus[] = ['amount_differs', 'missing_in_transpo', 'missing_in_stripe', 'no_stripe_id', 'ok'];
