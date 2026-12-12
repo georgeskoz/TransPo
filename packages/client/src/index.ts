@@ -440,14 +440,14 @@ export interface PayoutReport {
 }
 
 /** Someone who can open the admin portal. */
-export type StaffRole = 'super_admin' | 'admin' | 'reviewer';
+export type StaffRole = 'super_admin' | 'admin' | 'finance' | 'dispatcher' | 'reviewer';
 export interface StaffMember {
-  user_id: string; email: string | null; full_name: string | null; staff_role: StaffRole; created_at: string; disabled_at: string | null; last_seen_at: string | null;
+  user_id: string; username?: string | null; email: string | null; full_name: string | null; staff_role: StaffRole; created_at: string; disabled_at: string | null; last_seen_at: string | null;
   /** Password state (admin portal sign-in is email + password set by a super admin). */
   has_password?: boolean; must_change_password?: boolean; password_set_at?: string | null; locked?: boolean;
 }
 /** A staff account made or reset by a super admin. `temporary_password` is shown once, when it was generated. */
-export interface StaffPasswordResult { user_id: string; email?: string; staff_role?: StaffRole; created?: boolean; temporary_password?: string }
+export interface StaffPasswordResult { user_id: string; username?: string; email?: string | null; staff_role?: StaffRole; created?: boolean; temporary_password?: string }
 
 /** A person found by the staff lookup (rider, and possibly also a driver or staff member). */
 export interface AdminPerson {
@@ -595,6 +595,8 @@ export interface Account {
   full_name: string | null;
   locale: 'fr-CA' | 'en-CA';
   staff_role: StaffRole | null;
+  /** Portal sign-in name (staff only). */
+  username?: string | null;
   /** Staff signed in with a temporary password: the portal only lets them choose their own. */
   must_change_password?: boolean | null;
   driver_id: string | null;
@@ -785,13 +787,13 @@ export function createClient(opts: ClientOptions = {}) {
         return { ...s, newAccount: !!body.new_account, recovered: !!body.recovered };
       },
       /**
-       * Admin portal sign-in with the email and password a super admin gave. Errors: invalid_credentials (401),
+       * Admin portal sign-in with the username (or email) and password a super admin gave. Errors: invalid_credentials (401),
        * account_locked (423, `retry_after` in error.body), too_many_attempts (429). A temporary password signs in
        * with `user.must_change_password`: call changeStaffPassword next.
        */
-      async staffSignIn(email: string, password: string): Promise<Session> {
-        if (demo) return demoSignIn({ email });
-        const { res, body } = await raw<TokenResponse>('/v1/auth/staff/login', { method: 'POST', body: JSON.stringify({ email: email.trim(), password }) });
+      async staffSignIn(login: string, password: string): Promise<Session> {
+        if (demo) return demoSignIn({ email: login });
+        const { res, body } = await raw<TokenResponse>('/v1/auth/staff/login', { method: 'POST', body: JSON.stringify({ login: login.trim(), password }) });
         if (!res.ok) throw new ApiError(res.status, body.error ?? 'request_failed', body.detail, body as unknown as Record<string, unknown>);
         const s = toSession(body);
         await store.save(s);
@@ -1149,11 +1151,14 @@ export function createClient(opts: ClientOptions = {}) {
       /** Live map: drivers online and open trips (poll every few seconds). */
       live: () => call<AdminLive>('/v1/admin/live'),
       /**
-       * Super admins: gives portal access with a temporary password (typed in `password`, or generated and
-       * returned once as `temporary_password`), or changes the role of someone who already has access.
+       * Super admins: gives portal access with a username and a temporary password (typed in `password`, or
+       * generated and returned once as `temporary_password`). Email is optional.
        */
-      addStaff: (email: string, staff_role: StaffRole, extra: { full_name?: string; password?: string } = {}) =>
-        call<StaffPasswordResult>('/v1/admin/staff', { method: 'POST', body: JSON.stringify({ email, staff_role, ...extra }) }),
+      addStaff: (username: string, staff_role: StaffRole, extra: { full_name?: string; email?: string; password?: string } = {}) =>
+        call<StaffPasswordResult>('/v1/admin/staff', { method: 'POST', body: JSON.stringify({ username, staff_role, ...extra }) }),
+      /** Super admins: change a staff member's role, username or name (a new role signs them out). */
+      updateStaff: (userId: string, patch: { staff_role?: StaffRole; username?: string; full_name?: string }) =>
+        call<StaffMember>(`/v1/admin/staff/${userId}`, { method: 'PATCH', body: JSON.stringify(patch) }),
       /** Super admins: new temporary password for a staff member (unlocks them, signs them out everywhere). */
       resetStaffPassword: (userId: string, password?: string) =>
         call<StaffPasswordResult>(`/v1/admin/staff/${userId}/password`, { method: 'POST', body: JSON.stringify(password ? { password } : {}) }),

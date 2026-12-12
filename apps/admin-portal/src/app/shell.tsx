@@ -3,7 +3,8 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useState } from "react";
 import { adminClient } from "./api";
-import { AccountBox, isPublicPage } from "./auth-guard";
+import { AccountBox, isPublicPage, useStaffRole } from "./auth-guard";
+import { canOpen } from "./access";
 import { LangPill, useLang } from "./i18n";
 import { DEMO_MODE } from "../demo/mode";
 
@@ -53,7 +54,8 @@ function Nav({ onPick }: { onPick: () => void }) {
   const path = usePathname();
   const service = useSearchParams().get("s");
   const waiting = useWaiting(path);
-  const groups: { title: string; items: { href: string; label: string; icon: IconName; on: boolean; count?: number }[] }[] = [
+  const role = useStaffRole();
+  const all: { title: string; items: { href: string; label: string; icon: IconName; on: boolean; count?: number }[] }[] = [
     { title: g.ops, items: [
       { href: "/", label: n.home, icon: "home", on: path === "/" },
       { href: "/live", label: n.live, icon: "map", on: path === "/live" },
@@ -78,6 +80,8 @@ function Nav({ onPick }: { onPick: () => void }) {
       { href: "/password", label: n.password, icon: "shield", on: path === "/password" },
     ] },
   ];
+  // Finance and dispatch staff see only their pages.
+  const groups = all.map((grp) => ({ ...grp, items: grp.items.filter((i) => canOpen(role, i.href)) })).filter((grp) => grp.items.length);
   return (
     <nav className="side-nav">
       {groups.map((grp) => (

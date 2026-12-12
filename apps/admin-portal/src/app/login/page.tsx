@@ -7,7 +7,7 @@ import { DEMO_MODE } from "../../demo/mode";
 import { adminClient } from "../api";
 
 /**
- * Staff sign in with the email and password a super admin gave them. No codes and no "forgot password":
+ * Staff sign in with the username (or email) and password a super admin gave them. No codes and no "forgot password":
  * a super admin sets a new temporary password from the Staff page. A temporary password leads to /password.
  */
 function LoginForm() {
@@ -64,7 +64,7 @@ function LoginForm() {
           {error ? <div className="banner danger" role="alert">{error}</div> : null}
           <form onSubmit={signIn}>
             <label htmlFor="email">{t.email}</label>
-            <input id="email" type="email" autoComplete="username" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)} />
+            <input id="email" type="text" autoCapitalize="none" spellCheck={false} autoComplete="username" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)} />
             <label htmlFor="password">{t.password}</label>
             <div className="row" style={{ flexWrap: "nowrap", alignItems: "stretch", gap: 8, marginBottom: 14 }}>
               <input id="password" type={show ? "text" : "password"} autoComplete="current-password" required value={password}

@@ -6,6 +6,7 @@ import { allPermitsVerified, validateSubmission, type OnboardingSchema } from '@
 import type { Repo, JurisdictionLevel } from './repo';
 import { bundledSchema } from './schemas';
 import { requireDriver, requireRole } from './auth';
+import { staffMay } from './staff-access';
 import { DocumentError, persistDocuments } from './documents';
 import type { ObjectStore } from './storage';
 import { parcelTier } from '@transpo/pricing';
@@ -211,7 +212,10 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
   // Every /v1/admin route needs a staff sign-in (see staff_members). Runs after the auth hook.
   app.addHook('preHandler', async (req, reply) => {
     if (!req.url.startsWith('/v1/admin/')) return;
-    if (!requireRole(req, reply, 'admin')) return reply;
+    const me = requireRole(req, reply, 'admin');
+    if (!me) return reply;
+    // Finance and dispatch staff only reach their part of the portal (staff-access.ts).
+    if (!staffMay(me.staffRole, req.method, req.url.split('?')[0]!)) return reply.status(403).send({ error: 'role_not_allowed' });
   });
 
   /** The tariff in force for each territory, service and period (latest version); edits make a new version (PUT /v1/admin/tariffs/:id). */

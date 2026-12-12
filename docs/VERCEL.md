@@ -85,7 +85,7 @@ domain was bought on Vercel or points to `ns1.vercel-dns.com`).
 1. Server up and `curl https://api.transpo.site/health/ready` answers (LAUNCH.md, "Deploy").
 2. `transpo-admin` deployed with `NEXT_PUBLIC_API_URL`, domain `admin.transpo.site` added.
 3. `CORS_ORIGIN=https://admin.transpo.site` on the server, then `$C up -d` to restart the API.
-4. Make yourself super admin (`scripts/add-staff.mjs you@... super_admin`, prints a temporary password) and sign in at `https://admin.transpo.site` with email + password.
+4. Make yourself super admin (`scripts/add-staff.mjs <username> super_admin`, prints a temporary password) and sign in at `https://admin.transpo.site` with username + password.
 5. `transpo-website` deployed and the domain moved.
 6. EAS: `EXPO_PUBLIC_API_URL=https://api.transpo.site`, then new TestFlight / internal builds.
 
