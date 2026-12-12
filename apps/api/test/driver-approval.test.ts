@@ -1,6 +1,7 @@
 // Staff approve and suspend driver accounts (f-series ids and phones).
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp, createPool, type RouteProvider } from '../src/app';
+import { staffLogin } from './staff-login';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 5_000, duration_s: 600 }; } };
@@ -14,6 +15,10 @@ describe.skipIf(!url)('driver account approval (PostGIS)', () => {
   let admin: Record<string, string>, driver: Record<string, string>;
 
   async function signIn(who: { phone?: string; email?: string }, role: 'driver' | 'admin') {
+    if (role === 'admin') {
+      const res = await staffLogin(app, db, who.email!);
+      return { authorization: `Bearer ${res.json().access_token}` };
+    }
     const { challenge_id, dev_code } = (await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { ...who, role } })).json();
     const res = await app.inject({ method: 'POST', url: '/v1/auth/otp/verify', payload: { challenge_id, code: dev_code } });
     return { authorization: `Bearer ${res.json().access_token}` };

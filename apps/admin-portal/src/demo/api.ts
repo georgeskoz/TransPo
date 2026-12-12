@@ -4,7 +4,6 @@
  * driver, edit a fee, refund) last until the page is reloaded.
  */
 import type { AdminTripPayments, OpsReport, PlatformFeeReport, QuebecBillingStatus, QuebecReport, QuebecReportKind, Receipt } from "@transpo/client";
-import { DEMO_CODE } from "./mode";
 import { changes, drivers, markets, permitPicture, permits, riders, STAFF_NAME, tariffs, trips, vehicles, type DemoTrip } from "./data";
 
 type Json = Record<string, unknown>;
@@ -15,13 +14,16 @@ const later = () => new Promise((r) => setTimeout(r, 120 + Math.random() * 180))
 let staffEmail = "demo@transpo.site";
 /** Accounts disabled in this demo session (user id -> when). */
 const disabledUsers = new Map<string, string>();
+type DemoRole = "super_admin" | "admin" | "reviewer";
 const staffList = [
-  { user_id: "demo-staff", email: "", full_name: null as string | null, staff_role: "admin" as "admin" | "reviewer", created_at: "2026-11-01T14:00:00.000Z", disabled_at: null, last_seen_at: new Date().toISOString() },
-  { user_id: "staff-2", email: "repartition@protaxi.example", full_name: "Répartition Pro Taxi", staff_role: "reviewer" as "admin" | "reviewer", created_at: "2026-11-20T14:00:00.000Z", disabled_at: null, last_seen_at: new Date(Date.now() - 2 * 3600_000).toISOString() },
+  { user_id: "demo-staff", email: "", full_name: null as string | null, staff_role: "super_admin" as DemoRole, created_at: "2026-11-01T14:00:00.000Z", disabled_at: null, last_seen_at: new Date().toISOString(), has_password: true, must_change_password: false, locked: false },
+  { user_id: "staff-2", email: "repartition@protaxi.example", full_name: "Répartition Pro Taxi", staff_role: "reviewer" as DemoRole, created_at: "2026-11-20T14:00:00.000Z", disabled_at: null, last_seen_at: new Date(Date.now() - 2 * 3600_000).toISOString(), has_password: true, must_change_password: false, locked: false },
 ];
+/** A demo temporary password, same shape as the server's (16 characters in groups of 4). */
+const demoTempPassword = () => Array.from({ length: 4 }, () => Math.random().toString(36).slice(2, 6).padEnd(4, "x")).join("-");
 const session = () => ({
   access_token: "demo", refresh_token: "demo", role: "admin", expires_in: 30 * 86_400,
-  user: { id: "demo-staff", phone: null, email: staffEmail, full_name: null, locale: "fr-CA", staff_role: "admin", driver_id: null },
+  user: { id: "demo-staff", phone: null, email: staffEmail, full_name: null, locale: "fr-CA", staff_role: "super_admin", must_change_password: false, driver_id: null },
 });
 
 /** Drivers online and open trips. Free drivers wander slowly around a home spot; busy ones sit near their trip. */
@@ -288,13 +290,19 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
   const p = url.pathname, q = url.searchParams;
   let m: RegExpExecArray | null;
 
-  // Sign-in: any email, code 123456.
-  if (p === "/v1/auth/otp/start") {
+  // Sign-in: any email and any password (staff never get codes).
+  if (p === "/v1/auth/otp/start") return fail(400, "use_password");
+  if (p === "/v1/auth/staff/login") {
     if (typeof body.email !== "string" || !body.email.includes("@")) return fail(400, "invalid_email");
-    staffEmail = body.email;
-    return ok({ challenge_id: "00000000-0000-4000-8000-00000000d3e0", channel: "email", expires_in: 600, resend_after: 30, dev_code: DEMO_CODE });
+    if (typeof body.password !== "string" || !body.password) return fail(401, "invalid_credentials");
+    staffEmail = body.email.trim().toLowerCase();
+    return ok({ ...session(), must_change_password: false });
   }
-  if (p === "/v1/auth/otp/verify") return body.code === DEMO_CODE ? ok(session()) : fail(400, "wrong_code", { attempts_left: 4 });
+  if (p === "/v1/auth/staff/password") {
+    if (typeof body.new_password !== "string" || body.new_password.length < 12) return fail(400, "password_too_short");
+    if (body.new_password === body.current_password) return fail(400, "password_unchanged");
+    return ok(session());
+  }
   if (p === "/v1/auth/refresh") return ok(session());
   if (p === "/v1/auth/logout") return ok({});
   if (p === "/v1/auth/me") return ok({ role: "admin", user: session().user });
@@ -342,12 +350,20 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
   if (p === "/v1/admin/staff" && method === "POST") {
     const email = String(body.email ?? "").trim().toLowerCase();
     if (!email.includes("@")) return fail(400, "invalid_email");
-    const role = body.staff_role === "admin" ? "admin" : "reviewer";
+    const role: DemoRole = body.staff_role === "super_admin" || body.staff_role === "admin" ? body.staff_role : "reviewer";
     const found = staffList.find((x) => (x.user_id === "demo-staff" ? staffEmail : x.email) === email);
-    if (found?.user_id === "demo-staff" && role !== "admin") return fail(409, "cannot_demote_self");
-    if (found) found.staff_role = role;
-    else staffList.push({ user_id: `staff-${Date.now()}`, email, full_name: null, staff_role: role, created_at: new Date().toISOString(), disabled_at: null, last_seen_at: null as unknown as string });
-    return ok({ user_id: found?.user_id ?? staffList.at(-1)!.user_id, email, staff_role: role });
+    if (found?.user_id === "demo-staff" && role !== "super_admin") return fail(409, "cannot_demote_self");
+    if (found) { found.staff_role = role; return ok({ user_id: found.user_id, email, staff_role: role, created: false }); }
+    const typed = typeof body.password === "string" && body.password ? body.password : undefined;
+    if (typed && typed.length < 12) return fail(400, "password_too_short");
+    staffList.push({ user_id: `staff-${Date.now()}`, email, full_name: typeof body.full_name === "string" ? body.full_name : null, staff_role: role, created_at: new Date().toISOString(), disabled_at: null, last_seen_at: null as unknown as string, has_password: true, must_change_password: true, locked: false });
+    return ok({ user_id: staffList.at(-1)!.user_id, email, staff_role: role, created: true, ...(typed ? {} : { temporary_password: demoTempPassword() }) });
+  }
+  if ((m = /^\/v1\/admin\/staff\/([^/]+)\/password$/.exec(p))) {
+    if (m[1] === "demo-staff") return fail(409, "use_change_password");
+    const found = staffList.find((x) => x.user_id === m![1]); if (!found) return fail(404, "not_staff");
+    found.must_change_password = true; found.locked = false;
+    return ok({ user_id: found.user_id, temporary_password: demoTempPassword() });
   }
   if ((m = /^\/v1\/admin\/staff\/([^/]+)$/.exec(p))) {
     if (m[1] === "demo-staff") return fail(409, "cannot_remove_self");

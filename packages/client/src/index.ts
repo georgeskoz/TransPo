@@ -440,13 +440,20 @@ export interface PayoutReport {
 }
 
 /** Someone who can open the admin portal. */
-export interface StaffMember { user_id: string; email: string | null; full_name: string | null; staff_role: 'admin' | 'reviewer'; created_at: string; disabled_at: string | null; last_seen_at: string | null }
+export type StaffRole = 'super_admin' | 'admin' | 'reviewer';
+export interface StaffMember {
+  user_id: string; email: string | null; full_name: string | null; staff_role: StaffRole; created_at: string; disabled_at: string | null; last_seen_at: string | null;
+  /** Password state (admin portal sign-in is email + password set by a super admin). */
+  has_password?: boolean; must_change_password?: boolean; password_set_at?: string | null; locked?: boolean;
+}
+/** A staff account made or reset by a super admin. `temporary_password` is shown once, when it was generated. */
+export interface StaffPasswordResult { user_id: string; email?: string; staff_role?: StaffRole; created?: boolean; temporary_password?: string }
 
 /** A person found by the staff lookup (rider, and possibly also a driver or staff member). */
 export interface AdminPerson {
   id: string; full_name: string | null; phone: string | null; email: string | null; locale: string;
   created_at: string; disabled_at: string | null; deleted_at: string | null;
-  driver_id: string | null; staff_role: 'admin' | 'reviewer' | null;
+  driver_id: string | null; staff_role: StaffRole | null;
   /** As a rider. */
   trips: number; last_trip_at: string | null; charged_cents: number; cancelled: number;
 }
@@ -587,7 +594,9 @@ export interface Account {
   email: string | null;
   full_name: string | null;
   locale: 'fr-CA' | 'en-CA';
-  staff_role: 'admin' | 'reviewer' | null;
+  staff_role: StaffRole | null;
+  /** Staff signed in with a temporary password: the portal only lets them choose their own. */
+  must_change_password?: boolean | null;
   driver_id: string | null;
   /** Confirmed with a code. A confirmed email is what lets the person recover the account without their phone. */
   phone_verified?: boolean;
@@ -732,7 +741,7 @@ export function createClient(opts: ClientOptions = {}) {
   async function demoSignIn(dest: { phone?: string; email?: string }): Promise<Session> {
     const s: Session = {
       access_token: 'demo', refresh_token: 'demo', expires_at: Date.now() + 365 * 86_400_000, role,
-      user: { id: `demo-${role}`, phone: dest.phone ?? null, email: dest.email ?? null, full_name: null, locale: 'fr-CA', staff_role: role === 'admin' ? 'admin' : null, driver_id: role === 'driver' ? demoDriver.id : null },
+      user: { id: `demo-${role}`, phone: dest.phone ?? null, email: dest.email ?? null, full_name: null, locale: 'fr-CA', staff_role: role === 'admin' ? 'super_admin' : null, driver_id: role === 'driver' ? demoDriver.id : null },
     };
     await store.save(s);
     return s;
@@ -774,6 +783,27 @@ export function createClient(opts: ClientOptions = {}) {
         const s = toSession(body);
         await store.save(s);
         return { ...s, newAccount: !!body.new_account, recovered: !!body.recovered };
+      },
+      /**
+       * Admin portal sign-in with the email and password a super admin gave. Errors: invalid_credentials (401),
+       * account_locked (423, `retry_after` in error.body), too_many_attempts (429). A temporary password signs in
+       * with `user.must_change_password`: call changeStaffPassword next.
+       */
+      async staffSignIn(email: string, password: string): Promise<Session> {
+        if (demo) return demoSignIn({ email });
+        const { res, body } = await raw<TokenResponse>('/v1/auth/staff/login', { method: 'POST', body: JSON.stringify({ email: email.trim(), password }) });
+        if (!res.ok) throw new ApiError(res.status, body.error ?? 'request_failed', body.detail, body as unknown as Record<string, unknown>);
+        const s = toSession(body);
+        await store.save(s);
+        return s;
+      },
+      /** Staff choose a new password (needs the current one). Other portal sessions end; this one is renewed. */
+      async changeStaffPassword(current: string, next: string): Promise<Session> {
+        if (demo) return (await store.load())!;
+        const body = await call<TokenResponse>('/v1/auth/staff/password', { method: 'POST', body: JSON.stringify({ current_password: current, new_password: next }) });
+        const s = toSession(body);
+        await store.save(s);
+        return s;
       },
       /** Legal documents this person accepted (pass to pendingLegalDocs to see what is left to accept). */
       async consents(): Promise<Consent[]> {
@@ -1118,8 +1148,15 @@ export function createClient(opts: ClientOptions = {}) {
       staff: () => call<StaffMember[]>('/v1/admin/staff'),
       /** Live map: drivers online and open trips (poll every few seconds). */
       live: () => call<AdminLive>('/v1/admin/live'),
-      /** Gives portal access (or changes the role). They then sign in with a code sent to this email. */
-      addStaff: (email: string, staff_role: 'admin' | 'reviewer') => call<{ user_id: string; email: string; staff_role: string }>('/v1/admin/staff', { method: 'POST', body: JSON.stringify({ email, staff_role }) }),
+      /**
+       * Super admins: gives portal access with a temporary password (typed in `password`, or generated and
+       * returned once as `temporary_password`), or changes the role of someone who already has access.
+       */
+      addStaff: (email: string, staff_role: StaffRole, extra: { full_name?: string; password?: string } = {}) =>
+        call<StaffPasswordResult>('/v1/admin/staff', { method: 'POST', body: JSON.stringify({ email, staff_role, ...extra }) }),
+      /** Super admins: new temporary password for a staff member (unlocks them, signs them out everywhere). */
+      resetStaffPassword: (userId: string, password?: string) =>
+        call<StaffPasswordResult>(`/v1/admin/staff/${userId}/password`, { method: 'POST', body: JSON.stringify(password ? { password } : {}) }),
       removeStaff: (userId: string) => call<{ ok: true }>(`/v1/admin/staff/${userId}`, { method: 'DELETE', body: '{}' }),
       /** Approve (needs every document reviewed and at least one verified) or suspend (takes them offline). */
       setDriverStatus: (id: string, status: 'approved' | 'suspended') =>

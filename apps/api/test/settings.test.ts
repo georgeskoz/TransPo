@@ -9,6 +9,7 @@ import { FakeGateway } from '../src/payments/fake-gateway';
 import { PaymentsService } from '../src/payments/service';
 import { QuebecReports } from '../src/quebec/reports';
 import { Repo } from '../src/repo';
+import { staffLogin } from './staff-login';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 6_000, duration_s: 720 }; } };
@@ -55,9 +56,7 @@ describe.skipIf(!url)('admin settings (PostGIS)', () => {
   }
 
   async function signIn(email: string) {
-    await db.query(`DELETE FROM otp_challenges WHERE destination = $1`, [email]);
-    const start = (await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { email, role: 'admin' } })).json();
-    const tok = (await app.inject({ method: 'POST', url: '/v1/auth/otp/verify', payload: { challenge_id: start.challenge_id, code: start.dev_code } })).json();
+    const tok = (await staffLogin(app, db, email)).json();
     return { authorization: `Bearer ${tok.access_token}` };
   }
 

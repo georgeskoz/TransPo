@@ -51,8 +51,8 @@ pnpm --filter @transpo/rider-app start          # demo mode: sign in with any nu
 EXPO_PUBLIC_API_URL=http://<your-ip>:3000 pnpm --filter @transpo/rider-app start
 EXPO_PUBLIC_API_URL=http://<your-ip>:3000 pnpm --filter @transpo/driver-app start
 
-# Admin portal: give someone staff access first, then they sign in with a code sent by email
-node scripts/add-staff.mjs you@example.com            # or: --remove you@example.com, or add "reviewer"
+# Admin portal: create the first super admin (prints a temporary password), then sign in with email + password
+node scripts/add-staff.mjs you@example.com super_admin   # or: --reset-password / --remove you@example.com
 NEXT_PUBLIC_API_URL=http://localhost:3000 pnpm --filter @transpo/admin-portal dev
 ```
 
@@ -60,11 +60,14 @@ Screenshots: `docs/screenshots/`.
 
 ### Sign-in
 
-Passwordless. Riders and drivers get a 6-digit code by SMS, staff by email. The API returns a
+Riders and drivers are passwordless: they get a 6-digit code by SMS (email for recovery). Staff sign
+in to the admin portal with an email and a password that a super admin set (no codes, no "forgot
+password"; see `apps/api/src/staff-password.ts`). The API returns a
 15-minute access token (JWT, sent as `Authorization: Bearer …`) and a 60-day refresh token that is
 replaced on every refresh; reusing an old one ends the session. Each session is for one app
 (rider, driver or admin), so a rider token never opens driver or admin endpoints. Admin access
 comes only from `staff_members` (see `scripts/add-staff.mjs`); nobody can sign up as staff.
+Roles: `super_admin` (manages staff and passwords), `admin`, `reviewer`.
 
 In development the API prints codes in its log, and `AUTH_EXPOSE_CODES=1` also returns them to
 the apps. In production (`NODE_ENV=production`) the API refuses to start without `AUTH_SECRET`,

@@ -1,13 +1,18 @@
 # Admin portal (admin.transpo.site)
 
-Next.js app in `apps/admin-portal`. Staff sign in with their work email and a 6-digit code.
+Next.js app in `apps/admin-portal`. Staff sign in with their work email and a password that a
+super admin gave them. No codes and no "forgot password": only a super admin sets or resets a staff
+password (Staff page), and the person must choose their own at the next sign-in (`/password`).
+Five wrong passwords lock the account for 15 minutes (or until a super admin resets it); 20 failed
+tries from one address in 15 minutes block that address. Passwords are hashed with scrypt.
+The first super admin is made on the server: `node scripts/add-staff.mjs you@... super_admin`.
 French by default, English with the FR | EN switch (kept per browser).
 
 ## Demo mode
 
 The portal can run with **no API server**, on sample data kept in the browser: Pro Taxi in
 Gatineau, TransPo in Ottawa, 14 drivers, 18 riders, about three weeks of rides and parcels
-ending today. Sign in with **any email** and the code **123456**. A yellow DÉMO / DEMO badge
+ending today. Sign in with **any email** and **any password**. A yellow DÉMO / DEMO badge
 is on every page. Changes (approve a driver, edit a fee, refund) last until the page is reloaded.
 
 | When | Demo mode |
@@ -48,7 +53,8 @@ Run it locally: `NEXT_PUBLIC_DEMO_MODE=1 pnpm --filter @transpo/admin-portal dev
 | Compliance | Quebec `/quebec` | Mandatory billing (Revenu Québec), cars to register, CTQ / SAAQ / Revenu Québec reports (view, CSV) |
 | Setup | Tariffs `/tariffs` | Meter and parcel tariffs with a price simulator |
 | | Settings `/settings` | GST/QST mode, fees, express surcharge, brand, operator, tariffs, new markets, change history |
-| | Staff `/staff` | Who can open the portal: add by work email, Admin or Reviewer role, remove (admins only) |
+| | Staff `/staff` | Who can open the portal: add (name, work email, role, temporary password shown once), change role, new temporary password, remove. Super admins only; others can look |
+| | My password `/password` | Change your own password (forced after a temporary one) |
 | Public | `/legal`, `/delete-account` | Legal documents and account deletion without the app |
 
 ## Gaps (December 2026 audit)

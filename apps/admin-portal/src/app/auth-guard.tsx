@@ -26,6 +26,8 @@ export function AuthGuard({ children }: { children: React.ReactNode }) {
   const onLogin = path === "/login" || isPublicPage(path);
   useEffect(() => {
     if (account === null && !onLogin) router.replace(`/login?next=${encodeURIComponent(path)}`);
+    // A temporary password from a super admin: nothing else opens until they choose their own.
+    else if (account?.must_change_password && !onLogin && path !== "/password") router.replace(`/password?next=${encodeURIComponent(path)}`);
   }, [account, onLogin, path, router]);
 
   if (onLogin) return <>{children}</>;

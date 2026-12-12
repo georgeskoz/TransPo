@@ -1,81 +1,139 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { errorText, type StaffMember } from "@transpo/client";
+import { errorText, type StaffMember, type StaffRole } from "@transpo/client";
 import { adminClient } from "../api";
 import { tag, useLang } from "../i18n";
 
-/** Who can open the portal: add someone by work email, change their role, remove them. */
+const ROLES: StaffRole[] = ["reviewer", "admin", "super_admin"];
+
+/**
+ * Who can open the portal. Super admins add someone (name, work email, role, temporary password), change
+ * a role, give a new temporary password, or remove access. Everyone else can only look.
+ */
 export default function StaffPage() {
   const { lang, t } = useLang();
   const x = t.staff;
   const [rows, setRows] = useState<StaffMember[]>();
-  const [me, setMe] = useState<string>();
+  const [me, setMe] = useState<{ id: string; role: StaffRole | null }>();
   const [email, setEmail] = useState("");
-  const [role, setRole] = useState<"admin" | "reviewer">("reviewer");
+  const [name, setName] = useState("");
+  const [password, setPassword] = useState("");
+  const [role, setRole] = useState<StaffRole>("reviewer");
   const [notice, setNotice] = useState<string>();
+  const [temp, setTemp] = useState<{ email: string; password: string }>();
+  const [copied, setCopied] = useState(false);
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const date = (s: string | null) => (s ? new Date(s).toLocaleDateString(tag(lang)) : x.never);
+  const canManage = me?.role === "super_admin";
 
   const load = useCallback(() => {
     adminClient().admin.staff().then(setRows).catch((e) => setError(errorText(e, lang)));
   }, [lang]);
   useEffect(() => {
     load();
-    adminClient().auth.restore().then((s) => setMe(s?.user.id)).catch(() => undefined);
+    adminClient().auth.restore().then((s) => s && setMe({ id: s.user.id, role: s.user.staff_role })).catch(() => undefined);
   }, [load]);
 
   async function act(f: () => Promise<string>) {
-    setBusy(true);
+    setBusy(true); setTemp(undefined); setCopied(false);
     try { setNotice(await f()); load(); } catch (e) { setNotice(t.common.error(errorText(e, lang))); } finally { setBusy(false); }
   }
   const add = (e: React.FormEvent) => {
     e.preventDefault();
-    void act(async () => { const r = await adminClient().admin.addStaff(email.trim(), role); setEmail(""); return x.added(r.email); });
+    void act(async () => {
+      const who = email.trim();
+      const r = await adminClient().admin.addStaff(who, role, { ...(name.trim() ? { full_name: name.trim() } : {}), ...(password ? { password } : {}) });
+      setEmail(""); setName(""); setPassword("");
+      if (r.temporary_password) setTemp({ email: who, password: r.temporary_password });
+      return r.created === false ? x.roleChanged(who) : x.added(who);
+    });
   };
-  const change = (s: StaffMember, r: "admin" | "reviewer") => act(async () => { await adminClient().admin.addStaff(s.email ?? "", r); return x.added(s.email ?? ""); });
+  const change = (s: StaffMember, r: StaffRole) => act(async () => { await adminClient().admin.addStaff(s.email ?? "", r); return x.roleChanged(s.email ?? ""); });
+  const reset = (s: StaffMember) => {
+    if (!window.confirm(x.confirmReset(s.email ?? ""))) return;
+    void act(async () => {
+      const r = await adminClient().admin.resetStaffPassword(s.user_id);
+      if (r.temporary_password) setTemp({ email: s.email ?? "", password: r.temporary_password });
+      return x.resetDone(s.email ?? "");
+    });
+  };
   const remove = (s: StaffMember) => {
     if (!window.confirm(x.confirmRemove(s.email ?? ""))) return;
     void act(async () => { await adminClient().admin.removeStaff(s.user_id); return x.removed(s.email ?? ""); });
   };
+  const pwState = (s: StaffMember) => (s.locked ? x.pw.locked : s.has_password === false ? x.pw.none : s.must_change_password ? x.pw.temp : x.pw.set);
 
   return (
     <>
       <h1>{x.title}</h1>
       <p className="sub">{x.intro}</p>
+      <p className="sub" style={{ fontSize: 14 }}>{x.rolesHelp}</p>
       {error ? <div className="banner danger">{t.common.api} : {error}</div> : null}
       {notice ? <div className="banner">{notice}</div> : null}
-      <form className="card row" onSubmit={add}>
-        <div style={{ flex: 1 }}>
-          <label htmlFor="email">{x.email}</label>
-          <input id="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} style={{ width: "100%" }} />
+      {temp ? (
+        <div className="card" role="status" style={{ borderLeft: "4px solid #2563eb" }}>
+          <strong>{x.tempTitle(temp.email)}</strong>
+          <p style={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace", fontSize: 22, letterSpacing: 1, margin: "10px 0" }}>{temp.password}</p>
+          <p className="sub" style={{ fontSize: 14 }}>{x.tempHint}</p>
+          <div className="row">
+            <button type="button" onClick={() => navigator.clipboard?.writeText(temp.password).then(() => setCopied(true))}>{copied ? x.copied : x.copy}</button>
+            <button type="button" className="secondary" onClick={() => { setTemp(undefined); setCopied(false); }}>{x.hide}</button>
+          </div>
         </div>
-        <div>
-          <label htmlFor="role">{x.role}</label>
-          <select id="role" value={role} onChange={(e) => setRole(e.target.value as "admin" | "reviewer")}>
-            <option value="reviewer">{x.roles.reviewer}</option><option value="admin">{x.roles.admin}</option>
-          </select>
-        </div>
-        <button type="submit" disabled={busy || !email.trim()}>{x.add}</button>
-      </form>
+      ) : null}
+      {canManage ? (
+        <form className="card row" onSubmit={add} style={{ alignItems: "flex-end" }}>
+          <div style={{ flex: 1, minWidth: 160 }}>
+            <label htmlFor="name">{x.name}</label>
+            <input id="name" value={name} onChange={(e) => setName(e.target.value)} style={{ width: "100%" }} />
+          </div>
+          <div style={{ flex: 1, minWidth: 200 }}>
+            <label htmlFor="email">{x.email}</label>
+            <input id="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} style={{ width: "100%" }} />
+          </div>
+          <div>
+            <label htmlFor="role">{x.role}</label>
+            <select id="role" value={role} onChange={(e) => setRole(e.target.value as StaffRole)}>
+              {ROLES.map((r) => <option key={r} value={r}>{x.roles[r]}</option>)}
+            </select>
+          </div>
+          <div style={{ flex: 1, minWidth: 200 }}>
+            <label htmlFor="password">{x.password}</label>
+            <input id="password" type="text" autoComplete="off" value={password} onChange={(e) => setPassword(e.target.value)} style={{ width: "100%" }} aria-describedby="pw-hint" />
+          </div>
+          <button type="submit" disabled={busy || !email.trim() || (password.length > 0 && password.length < 12)}>{x.add}</button>
+          <p id="pw-hint" className="sub" style={{ flexBasis: "100%", fontSize: 14, margin: 0 }}>{x.passwordHint}</p>
+        </form>
+      ) : me ? <div className="soft-note">{x.superOnly}</div> : null}
       <div className="card">
         <table>
-          <thead><tr><th>{x.cols.who}</th><th>{x.cols.role}</th><th>{x.cols.since}</th><th>{x.cols.seen}</th><th></th></tr></thead>
+          <thead><tr><th>{x.cols.who}</th><th>{x.cols.role}</th><th>{x.cols.password}</th><th>{x.cols.since}</th><th>{x.cols.seen}</th><th></th></tr></thead>
           <tbody>
             {(rows ?? []).map((s) => (
               <tr key={s.user_id}>
-                <td>{s.full_name ?? s.email}{s.user_id === me ? <span className="sub"> ({x.you})</span> : null}<br /><span className="sub">{s.email}</span></td>
+                <td>{s.full_name ?? s.email}{s.user_id === me?.id ? <span className="sub"> ({x.you})</span> : null}<br /><span className="sub">{s.email}</span></td>
                 <td>
-                  <select aria-label={x.role} value={s.staff_role} disabled={busy || s.user_id === me} onChange={(e) => change(s, e.target.value as "admin" | "reviewer")}>
-                    <option value="reviewer">{x.roles.reviewer}</option><option value="admin">{x.roles.admin}</option>
-                  </select>
+                  {canManage && s.user_id !== me?.id ? (
+                    <select aria-label={x.role} value={s.staff_role} disabled={busy} onChange={(e) => change(s, e.target.value as StaffRole)}>
+                      {ROLES.map((r) => <option key={r} value={r}>{x.roles[r]}</option>)}
+                    </select>
+                  ) : x.roles[s.staff_role]}
                 </td>
+                <td>{s.locked ? <span className="pill">{pwState(s)}</span> : pwState(s)}</td>
                 <td>{date(s.created_at)}</td>
                 <td>{date(s.last_seen_at)}</td>
-                <td style={{ textAlign: "right" }}>{s.user_id !== me ? <button className="danger" disabled={busy} onClick={() => remove(s)}>{x.remove}</button> : null}</td>
+                <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
+                  {canManage && s.user_id !== me?.id ? (
+                    <>
+                      <button className="secondary" disabled={busy} onClick={() => reset(s)}>{x.reset}</button>{" "}
+                      <button className="danger" disabled={busy} onClick={() => remove(s)}>{x.remove}</button>
+                    </>
+                  ) : null}
+                </td>
               </tr>
             ))}
-            {!rows && !error ? <tr><td colSpan={5}>{t.common.loading}</td></tr> : null}
+            {!rows && !error ? <tr><td colSpan={6}>{t.common.loading}</td></tr> : null}
           </tbody>
         </table>
       </div>

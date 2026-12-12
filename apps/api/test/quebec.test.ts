@@ -9,6 +9,7 @@ import { bundledSchema } from '../src/schemas';
 import { FakeGateway } from '../src/payments/fake-gateway';
 import { CommunicationError, qcBillingConfigFromEnv, type QcBillingConfig, type SalesRecorder, type SevTransaction } from '../src/quebec/billing';
 import { parsePeriod, toCsv } from '../src/quebec/reports';
+import { staffLogin } from './staff-login';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 6_000, duration_s: 720 }; } };
@@ -110,6 +111,10 @@ describe.skipIf(!url)('Quebec compliance (PostGIS + fake Stripe + fake MEV-WEB)'
   const quarter = (() => { const d = new Date(); return `${d.getFullYear()}-Q${Math.floor(d.getMonth() / 3) + 1}`; })();
 
   async function signIn(dest: { phone?: string; email?: string }, role: 'rider' | 'driver' | 'admin') {
+    if (role === 'admin') {
+      const res = await staffLogin(app, db, dest.email!);
+      return { authorization: `Bearer ${res.json().access_token}` };
+    }
     const start = await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { ...dest, role } });
     const { challenge_id, dev_code } = start.json();
     const res = await app.inject({ method: 'POST', url: '/v1/auth/otp/verify', payload: { challenge_id, code: dev_code } });

@@ -1,6 +1,7 @@
 // Staff payouts report: per driver earnings by status, failed transfers, CSV. Needs DATABASE_URL.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp, createPool, type RouteProvider } from '../src/app';
+import { staffLogin } from './staff-login';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 5_000, duration_s: 600 }; } };
@@ -55,8 +56,7 @@ describe.skipIf(!url)('admin payouts report (PostGIS)', () => {
     await transfer(await pay(TRIP[0]!, 'tip', 300), TRIP[0]!, D.a, 300, 'sent', { net_cents: 0, tax_cents: 0, tip_cents: 300 });
     await transfer(await pay(TRIP[1]!, 'fare', 2000), TRIP[1]!, D.a, 1500, 'failed', { net_cents: 1300, tax_cents: 200, tip_cents: 0, platform_fee_cents: 500 });
     await transfer(await pay(TRIP[2]!, 'fare', 2000), TRIP[2]!, D.b, 1500, 'held', { net_cents: 1300, tax_cents: 200, tip_cents: 0, platform_fee_cents: 500 });
-    const { challenge_id, dev_code } = (await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { email: STAFF_EMAIL, role: 'admin' } })).json();
-    staff = `Bearer ${(await app.inject({ method: 'POST', url: '/v1/auth/otp/verify', payload: { challenge_id, code: dev_code } })).json().access_token}`;
+    staff = `Bearer ${(await staffLogin(app, db, STAFF_EMAIL)).json().access_token}`;
   });
 
   afterAll(async () => { await cleanup(); await app.close(); await db.end(); });

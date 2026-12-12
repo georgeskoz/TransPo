@@ -2,6 +2,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp, createPool, type RouteProvider } from '../src/app';
 import { phoneQuery } from '../src/support';
+import { staffLogin } from './staff-login';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 5_000, duration_s: 600 }; } };
@@ -33,6 +34,10 @@ describe.skipIf(!url)('support tools (PostGIS)', () => {
   const h: Record<'staff' | 'rider', Record<string, string>> = { staff: {}, rider: {} };
 
   async function signIn(who: { phone?: string; email?: string }, role: 'rider' | 'admin') {
+    if (role === 'admin') {
+      const res = await staffLogin(app, db, who.email!);
+      return { authorization: `Bearer ${res.json().access_token}` };
+    }
     const { challenge_id, dev_code } = (await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { ...who, role } })).json();
     const res = await app.inject({ method: 'POST', url: '/v1/auth/otp/verify', payload: { challenge_id, code: dev_code } });
     return { authorization: `Bearer ${res.json().access_token}` };

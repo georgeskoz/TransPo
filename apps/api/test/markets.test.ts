@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp, createPool, type RouteProvider } from '../src/app';
 import { otpText } from '../src/auth';
 import { recipientText } from '../src/parcels';
+import { staffLogin } from './staff-login';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 6_000, duration_s: 720 }; } };
@@ -33,9 +34,7 @@ describe.skipIf(!url)('markets: brand and platform fee (PostGIS)', () => {
   beforeAll(async () => {
     await db.query(`INSERT INTO users (id, email, full_name) VALUES ($1, $2, 'Markets Staff') ON CONFLICT (id) DO NOTHING`, [STAFF, STAFF_EMAIL]);
     await db.query(`INSERT INTO staff_members (user_id, staff_role) VALUES ($1, 'admin') ON CONFLICT DO NOTHING`, [STAFF]);
-    await db.query(`DELETE FROM otp_challenges WHERE destination = $1`, [STAFF_EMAIL]);
-    const start = (await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { email: STAFF_EMAIL, role: 'admin' } })).json();
-    const tok = (await app.inject({ method: 'POST', url: '/v1/auth/otp/verify', payload: { challenge_id: start.challenge_id, code: start.dev_code } })).json();
+    const tok = (await staffLogin(app, db, STAFF_EMAIL)).json();
     staff = { authorization: `Bearer ${tok.access_token}` };
   });
   afterAll(async () => {
