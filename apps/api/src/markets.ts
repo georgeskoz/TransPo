@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { defaultMarket, isQuebec, tariffEditErrors, type TaxRemitter } from '@transpo/pricing';
 import type pg from 'pg';
 import { z } from 'zod';
-import { requireRole } from './auth';
+import { isAdminStaff, requireRole } from './auth';
 import { parsePeriod, toCsv, type Report } from './quebec/reports';
 
 const TZ = 'America/Toronto';
@@ -95,11 +95,11 @@ export function registerMarkets(app: FastifyInstance, deps: {
       .catch(() => undefined);
   }
 
-  /** Staff who may change settings (the 'admin' staff role); reviewers get 403. */
+  /** Staff who may change settings (admin or super admin); everyone else gets 403. */
   function settingsAdmin(req: FastifyRequest, reply: FastifyReply) {
     const me = requireRole(req, reply, 'admin');
     if (!me) return null;
-    if (me.staffRole === 'reviewer') {
+    if (!isAdminStaff(me)) {
       reply.status(403).send({ error: 'settings_admin_only', detail: 'Only admin staff can change settings.' });
       return null;
     }

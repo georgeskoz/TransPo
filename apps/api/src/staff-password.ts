@@ -37,12 +37,14 @@ export async function verifyPassword(password: string, stored: string | null | u
 }
 
 /** Why a password is refused, or null when it is fine. */
+/** `email`: the person's email or username; a password containing it is refused. */
 export function passwordProblem(password: string, email?: string | null): 'password_too_short' | 'password_too_long' | 'password_too_simple' | null {
   if (password.length < PASSWORD_MIN) return 'password_too_short';
   if (password.length > PASSWORD_MAX) return 'password_too_long';
   const lower = password.toLowerCase();
   if (new Set(lower).size < 5) return 'password_too_simple';
-  if (email && lower.includes(email.toLowerCase().split('@')[0]!) && email.split('@')[0]!.length >= 4) return 'password_too_simple';
+  const name = email?.toLowerCase().split('@')[0];
+  if (name && name.length >= 4 && lower.includes(name)) return 'password_too_simple';
   if (/^(?:password|motdepasse|transpo|protaxi|azerty|qwerty|123456)/i.test(lower)) return 'password_too_simple';
   return null;
 }

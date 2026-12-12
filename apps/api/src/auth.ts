@@ -21,8 +21,15 @@ import { z } from 'zod';
 import { hashPassword, passwordProblem, verifyPassword, PASSWORD_MAX } from './staff-password';
 
 export type AppRole = 'rider' | 'driver' | 'admin';
-/** super_admin: everything, and the only one who manages staff and their passwords. admin: everything else. reviewer: looks, reviews documents. */
-export type StaffRole = 'super_admin' | 'admin' | 'reviewer';
+/** Staff roles; what each may open is in staff-access.ts. Only super_admin manages staff and their passwords. */
+export type StaffRole = 'super_admin' | 'admin' | 'finance' | 'dispatcher' | 'reviewer';
+export const STAFF_ROLES: readonly StaffRole[] = ['super_admin', 'admin', 'finance', 'dispatcher', 'reviewer'];
+
+/** Portal usernames: 3 to 40 of a-z 0-9 . _ - (stored lower case). */
+export function normalizeUsername(input: string): string | null {
+  const u = input.trim().toLowerCase();
+  return /^[a-z0-9][a-z0-9._-]{2,39}$/.test(u) ? u : null;
+}
 
 export interface AuthContext {
   userId: string;
@@ -243,7 +250,9 @@ const VerifyBody = z.object({
    */
   intent: z.enum(['sign_in', 'sign_up']).optional(),
 });
-const StaffLoginBody = z.object({ email: z.string().max(254), password: z.string().min(1).max(PASSWORD_MAX) });
+/** `login`: username or email. `email` is accepted too (older portal). */
+const StaffLoginBody = z.object({ login: z.string().max(254).optional(), email: z.string().max(254).optional(), password: z.string().min(1).max(PASSWORD_MAX) })
+  .refine((b) => !!(b.login ?? b.email), { message: 'Give login' });
 const StaffPasswordBody = z.object({ current_password: z.string().min(1).max(PASSWORD_MAX), new_password: z.string().max(PASSWORD_MAX + 1) });
 const RefreshBody = z.object({ refresh_token: z.string().min(10).max(200) });
 const ProfileBody = z.object({ full_name: z.string().trim().min(1).max(120).optional(), locale: z.enum(['fr-CA', 'en-CA']).optional() });
@@ -301,7 +310,7 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
 
   async function profile(userId: string) {
     const { rows } = await db.query(
-      `SELECT u.id, u.phone_e164 AS phone, u.email, u.full_name, u.locale, s.staff_role, s.must_change_password, d.id AS driver_id,
+      `SELECT u.id, u.phone_e164 AS phone, u.email, u.full_name, u.locale, s.staff_role, s.username, s.must_change_password, d.id AS driver_id,
               (u.phone_verified_at IS NOT NULL) AS phone_verified, (u.email_verified_at IS NOT NULL) AS email_verified
          FROM users u LEFT JOIN staff_members s ON s.user_id = u.id LEFT JOIN drivers d ON d.user_id = u.id
         WHERE u.id = $1`, [userId]);
@@ -483,15 +492,17 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
 
   // ------------------------------------------------------------------ staff: email + password
   /**
-   * Admin portal sign-in. One answer (401 invalid_credentials) for an unknown email, a wrong password and
+   * Admin portal sign-in with a username or email. One answer (401 invalid_credentials) for an unknown login, a wrong password and
    * an account with no password yet, so the form can't be used to find staff emails. After
    * STAFF_MAX_FAILURES wrong passwords in a row the account locks for STAFF_LOCK_MIN minutes (423
    * account_locked, retry_after); a super admin's reset unlocks it. Too many failures from one address: 429.
    */
   app.post('/v1/auth/staff/login', async (req, reply) => {
     const body = StaffLoginBody.parse(req.body);
-    const email = normalizeEmail(body.email);
-    if (!email) return reply.status(400).send({ error: 'invalid_email' });
+    const typed = (body.login ?? body.email)!;
+    const byEmail = typed.includes('@');
+    const login = byEmail ? normalizeEmail(typed) : normalizeUsername(typed);
+    if (!login) return reply.status(401).send({ error: 'invalid_credentials' });
     const t = now();
     const windowStart = new Date(t.getTime() - STAFF_LOCK_MIN * 60_000);
     const ipFails = (await db.query(
@@ -500,8 +511,8 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
 
     const s = (await db.query(
       `SELECT u.id, u.disabled_at, s.password_hash, s.failed_logins, s.locked_until
-         FROM users u JOIN staff_members s ON s.user_id = u.id WHERE lower(u.email) = $1`, [email])).rows[0];
-    const log = (ok: boolean) => db.query(`INSERT INTO staff_login_attempts (email, ip, ok, created_at) VALUES ($1, $2, $3, $4)`, [email, req.ip, ok, t]);
+         FROM users u JOIN staff_members s ON s.user_id = u.id WHERE ${byEmail ? 'lower(u.email)' : 'lower(s.username)'} = $1`, [login])).rows[0];
+    const log = (ok: boolean) => db.query(`INSERT INTO staff_login_attempts (email, ip, ok, created_at) VALUES ($1, $2, $3, $4)`, [login, req.ip, ok, t]);
     if (s?.locked_until && s.locked_until > t) {
       await verifyPassword(body.password, null); // same time as a real check
       await log(false);
@@ -540,7 +551,7 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
     if (!a) return reply;
     const body = StaffPasswordBody.parse(req.body);
     const s = (await db.query(
-      `SELECT u.email, s.password_hash FROM users u JOIN staff_members s ON s.user_id = u.id WHERE u.id = $1`, [a.userId])).rows[0];
+      `SELECT coalesce(s.username, u.email) AS email, s.password_hash FROM users u JOIN staff_members s ON s.user_id = u.id WHERE u.id = $1`, [a.userId])).rows[0];
     if (!s) return reply.status(403).send({ error: 'not_staff' });
     if (!(await verifyPassword(body.current_password, s.password_hash))) return reply.status(400).send({ error: 'wrong_password' });
     const problem = passwordProblem(body.new_password, s.email);

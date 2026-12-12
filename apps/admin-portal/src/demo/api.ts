@@ -14,16 +14,17 @@ const later = () => new Promise((r) => setTimeout(r, 120 + Math.random() * 180))
 let staffEmail = "demo@transpo.site";
 /** Accounts disabled in this demo session (user id -> when). */
 const disabledUsers = new Map<string, string>();
-type DemoRole = "super_admin" | "admin" | "reviewer";
+type DemoRole = "super_admin" | "admin" | "finance" | "dispatcher" | "reviewer";
+const DEMO_ROLES: DemoRole[] = ["super_admin", "admin", "finance", "dispatcher", "reviewer"];
 const staffList = [
-  { user_id: "demo-staff", email: "", full_name: null as string | null, staff_role: "super_admin" as DemoRole, created_at: "2026-11-01T14:00:00.000Z", disabled_at: null, last_seen_at: new Date().toISOString(), has_password: true, must_change_password: false, locked: false },
-  { user_id: "staff-2", email: "repartition@protaxi.example", full_name: "Répartition Pro Taxi", staff_role: "reviewer" as DemoRole, created_at: "2026-11-20T14:00:00.000Z", disabled_at: null, last_seen_at: new Date(Date.now() - 2 * 3600_000).toISOString(), has_password: true, must_change_password: false, locked: false },
+  { user_id: "demo-staff", username: "demo" as string | null, email: "" as string | null, full_name: null as string | null, staff_role: "super_admin" as DemoRole, created_at: "2026-11-01T14:00:00.000Z", disabled_at: null, last_seen_at: new Date().toISOString(), has_password: true, must_change_password: false, locked: false },
+  { user_id: "staff-2", username: "repartition" as string | null, email: "repartition@protaxi.example" as string | null, full_name: "Répartition Pro Taxi", staff_role: "reviewer" as DemoRole, created_at: "2026-11-20T14:00:00.000Z", disabled_at: null, last_seen_at: new Date(Date.now() - 2 * 3600_000).toISOString(), has_password: true, must_change_password: false, locked: false },
 ];
 /** A demo temporary password, same shape as the server's (16 characters in groups of 4). */
 const demoTempPassword = () => Array.from({ length: 4 }, () => Math.random().toString(36).slice(2, 6).padEnd(4, "x")).join("-");
 const session = () => ({
   access_token: "demo", refresh_token: "demo", role: "admin", expires_in: 30 * 86_400,
-  user: { id: "demo-staff", phone: null, email: staffEmail, full_name: null, locale: "fr-CA", staff_role: "super_admin", must_change_password: false, driver_id: null },
+  user: { id: "demo-staff", phone: null, email: staffEmail.includes("@") ? staffEmail : null, full_name: null, locale: "fr-CA", staff_role: "super_admin", username: staffEmail.includes("@") ? null : staffEmail, must_change_password: false, driver_id: null },
 });
 
 /** Drivers online and open trips. Free drivers wander slowly around a home spot; busy ones sit near their trip. */
@@ -293,9 +294,10 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
   // Sign-in: any email and any password (staff never get codes).
   if (p === "/v1/auth/otp/start") return fail(400, "use_password");
   if (p === "/v1/auth/staff/login") {
-    if (typeof body.email !== "string" || !body.email.includes("@")) return fail(400, "invalid_email");
+    const login = typeof body.login === "string" ? body.login : body.email;
+    if (typeof login !== "string" || !login.trim()) return fail(401, "invalid_credentials");
     if (typeof body.password !== "string" || !body.password) return fail(401, "invalid_credentials");
-    staffEmail = body.email.trim().toLowerCase();
+    staffEmail = login.trim().toLowerCase();
     return ok({ ...session(), must_change_password: false });
   }
   if (p === "/v1/auth/staff/password") {
@@ -346,18 +348,23 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
     const r = riders.find((x) => x.id === m![1]); if (r) r.disabled_at = disabledUsers.get(m[1]!) ?? null;
     return ok({ id: m[1], disabled_at: disabledUsers.get(m[1]!) ?? null });
   }
-  if (p === "/v1/admin/staff" && method === "GET") return ok(staffList.map((x) => (x.user_id === "demo-staff" ? { ...x, email: staffEmail } : x)));
+  if (p === "/v1/admin/staff" && method === "GET") return ok(staffList.map((x) => (x.user_id === "demo-staff" ? { ...x, username: staffEmail.includes("@") ? x.username : staffEmail, email: staffEmail.includes("@") ? staffEmail : null } : x)));
   if (p === "/v1/admin/staff" && method === "POST") {
-    const email = String(body.email ?? "").trim().toLowerCase();
-    if (!email.includes("@")) return fail(400, "invalid_email");
-    const role: DemoRole = body.staff_role === "super_admin" || body.staff_role === "admin" ? body.staff_role : "reviewer";
-    const found = staffList.find((x) => (x.user_id === "demo-staff" ? staffEmail : x.email) === email);
-    if (found?.user_id === "demo-staff" && role !== "super_admin") return fail(409, "cannot_demote_self");
-    if (found) { found.staff_role = role; return ok({ user_id: found.user_id, email, staff_role: role, created: false }); }
+    const username = String(body.username ?? "").trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9._-]{2,39}$/.test(username)) return fail(400, "invalid_username");
+    if (staffList.some((x) => x.username === username)) return fail(409, "username_taken");
+    const role: DemoRole = DEMO_ROLES.includes(body.staff_role as DemoRole) ? (body.staff_role as DemoRole) : "reviewer";
     const typed = typeof body.password === "string" && body.password ? body.password : undefined;
     if (typed && typed.length < 12) return fail(400, "password_too_short");
-    staffList.push({ user_id: `staff-${Date.now()}`, email, full_name: typeof body.full_name === "string" ? body.full_name : null, staff_role: role, created_at: new Date().toISOString(), disabled_at: null, last_seen_at: null as unknown as string, has_password: true, must_change_password: true, locked: false });
-    return ok({ user_id: staffList.at(-1)!.user_id, email, staff_role: role, created: true, ...(typed ? {} : { temporary_password: demoTempPassword() }) });
+    const email = typeof body.email === "string" && body.email ? body.email.trim().toLowerCase() : null;
+    staffList.push({ user_id: `staff-${Date.now()}`, username, email, full_name: typeof body.full_name === "string" ? body.full_name : null, staff_role: role, created_at: new Date().toISOString(), disabled_at: null, last_seen_at: null as unknown as string, has_password: true, must_change_password: true, locked: false });
+    return ok({ user_id: staffList.at(-1)!.user_id, username, email, staff_role: role, created: true, ...(typed ? {} : { temporary_password: demoTempPassword() }) });
+  }
+  if ((m = /^\/v1\/admin\/staff\/([^/]+)$/.exec(p)) && method === "PATCH") {
+    const found = staffList.find((x) => x.user_id === m![1]); if (!found) return fail(404, "not_staff");
+    if (found.user_id === "demo-staff" && body.staff_role && body.staff_role !== "super_admin") return fail(409, "cannot_demote_self");
+    if (DEMO_ROLES.includes(body.staff_role as DemoRole)) found.staff_role = body.staff_role as DemoRole;
+    return ok(found);
   }
   if ((m = /^\/v1\/admin\/staff\/([^/]+)\/password$/.exec(p))) {
     if (m[1] === "demo-staff") return fail(409, "use_change_password");

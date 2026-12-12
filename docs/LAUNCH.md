@@ -268,14 +268,14 @@ If the API stops right away, `$C logs api` names the missing setting (it refuses
 production without sign-in senders, S3, Stripe, Google Routes or `CORS_ORIGIN`).
 
 **7. Staff accounts.** Make yourself the first super admin. The script prints a temporary password
-once; sign in at `https://admin.<domain>` with your email and that password, then choose your own.
+once; sign in at `https://admin.<domain>` with your username and that password, then choose your own.
 After that, add everyone else from the portal's Staff page (super admins only). Staff never get
 codes and there is no "forgot password": a super admin gives them a new temporary password.
 
 ```bash
-$C run --rm --entrypoint node api /app/scripts/add-staff.mjs you@<domain> super_admin
+$C run --rm --entrypoint node api /app/scripts/add-staff.mjs <username> super_admin [you@<domain>]
 # a super admin who forgot their own password (from the server only):
-$C run --rm --entrypoint node api /app/scripts/add-staff.mjs --reset-password you@<domain>
+$C run --rm --entrypoint node api /app/scripts/add-staff.mjs --reset-password <username>
 ```
 
 **8. Stripe webhook.** Add the endpoint `https://api.<domain>/v1/payments/webhook` with the events

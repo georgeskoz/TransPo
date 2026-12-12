@@ -1,6 +1,7 @@
 // Manual dispatch by staff: candidates, assign, re-dispatch, cancel, action log. Needs DATABASE_URL.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp, createPool, type RouteProvider } from '../src/app';
+import { staffLogin } from './staff-login';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 5_000, duration_s: 600 }; } };
@@ -52,8 +53,7 @@ describe.skipIf(!url)('admin manual dispatch (PostGIS)', () => {
       driver_id: D.a, lat: 45.428, lng: -75.713, can_drive_taxi: false, can_deliver_parcel: true, active_mode: 'parcel',
       permits: [], active_trip_type: 'none', load_units: 0, capacity_units: 6, waypoints: [], acceptance_rate: 1,
     });
-    const { challenge_id, dev_code } = (await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { email: STAFF_EMAIL, role: 'admin' } })).json();
-    staff = `Bearer ${(await app.inject({ method: 'POST', url: '/v1/auth/otp/verify', payload: { challenge_id, code: dev_code } })).json().access_token}`;
+    staff = `Bearer ${(await staffLogin(app, db, STAFF_EMAIL)).json().access_token}`;
   });
 
   afterAll(async () => {
