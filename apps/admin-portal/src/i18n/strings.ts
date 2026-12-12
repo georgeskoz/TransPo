@@ -132,7 +132,7 @@ const fr = {
       document_verified: 'Document approuvé', document_rejected: 'Document refusé', vehicle_verified: 'Automobile vérifiée', vehicle_struck_off: 'Automobile radiée',
       tax_remitter: 'Réglage TPS/TVQ changé', note: 'Note', trip_assign: 'Course donnée (répartition)', trip_redispatch: 'Course retirée (répartition)', trip_cancel: 'Course annulée par le personnel',
     } as Record<string, string>,
-    fromTo: (a: string, b: string) => `${a} → ${b}`,
+    fromTo: (a: string, b: string) => `${a} → ${b}`, labelled: (label: string, value: string) => `${label} : ${value}`,
     suspendReason: 'Raison de la suspension (gardée dans l’historique) :',
   },
   live: {
@@ -550,7 +550,7 @@ const en: PortalStrings = {
       document_verified: 'Document approved', document_rejected: 'Document refused', vehicle_verified: 'Car checked', vehicle_struck_off: 'Car struck off',
       tax_remitter: 'GST/QST setting changed', note: 'Note', trip_assign: 'Trip given (dispatch)', trip_redispatch: 'Trip taken back (dispatch)', trip_cancel: 'Trip cancelled by staff',
     },
-    fromTo: (a, b) => `${a} → ${b}`,
+    fromTo: (a, b) => `${a} → ${b}`, labelled: (label, value) => `${label}: ${value}`,
     suspendReason: 'Reason for the suspension (kept in the history):',
   },
   live: {

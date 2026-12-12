@@ -188,3 +188,7 @@ input[type=text], input:not([type]), input[type=date], input[type=email], input[
 input:focus, select:focus, textarea:focus { outline: 2px solid #93C5FD; outline-offset: 0; border-color: var(--brand); }
 .card > h2:first-child, .card > h3:first-child { margin-top: 0; }
 @media (max-width: 900px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } .kpi { padding: 14px; } .kpi .value { font-size: 24px; } }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); margin: 0 0 18px; overflow-x: auto; }
+.tabs button { background: none; color: var(--muted); border: 0; border-bottom: 3px solid transparent; border-radius: 0; padding: 10px 14px; font-weight: 700; box-shadow: none; }
+.tabs button.active { color: var(--brand); border-bottom-color: var(--brand); }
+.tabs button:hover { color: var(--brand); background: none; }
