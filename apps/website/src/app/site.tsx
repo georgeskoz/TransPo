@@ -5,8 +5,6 @@ import { LINKS, type Content } from "./content";
 export function Site({ t }: { t: Content }) {
   const q = t.lang === "en" ? "?lang=en" : "";
   const legal = (id: string) => `${LINKS.admin}/legal/${id}${q}`;
-  // The one admin: the TransPo staff portal (username + password set by the super admin).
-  const adminLogin = `${LINKS.admin}/login`;
   const mail = LINKS.contactEmail ? `mailto:${LINKS.contactEmail}` : null;
   return (
     <div lang={t.htmlLang}>
@@ -24,7 +22,6 @@ export function Site({ t }: { t: Content }) {
           </nav>
           <div className="nav-actions">
             <Link href={t.nav.switchHref} className="lang" hrefLang={t.lang === "fr" ? "en-CA" : "fr-CA"}>{t.nav.switchTo}</Link>
-            <a href={adminLogin} className="btn admin small">{t.nav.staff}</a>
           </div>
         </div>
       </header>
@@ -120,7 +117,6 @@ export function Site({ t }: { t: Content }) {
             <a href={legal("terms-rider")}>{t.footer.terms}</a>
             <a href={legal("privacy-qc")}>{t.footer.privacy}</a>
             <a href={`${LINKS.admin}/delete-account`}>{t.footer.deleteAccount}</a>
-            <a href={adminLogin}>{t.footer.staff}</a>
             {mail && <a href={mail}>{LINKS.contactEmail}</a>}
             <Link href={t.nav.switchHref}>{t.nav.switchTo}</Link>
           </nav>
