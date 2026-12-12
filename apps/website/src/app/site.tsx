@@ -111,6 +111,7 @@ export function Site({ t }: { t: Content }) {
         <div className="wrap footer-row">
           <div>
             <div className="footer-brand"><img src="/transpo-mark.png" alt="" width={28} height={28} /><strong>TransPo</strong></div>
+            <p>{t.footer.builtBy}</p>
             <p>© {new Date().getFullYear()} {t.footer.rights}</p>
           </div>
           <nav>

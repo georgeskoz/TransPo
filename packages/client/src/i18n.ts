@@ -3,7 +3,7 @@ import type { Locale } from './format';
 /** UI strings for both apps. French first: Quebec law requires French service. */
 const strings = {
   fr: {
-    lang: 'fr' as 'fr' | 'en', appName: 'TransPo',
+    lang: 'fr' as 'fr' | 'en', appName: 'TransPo', builtBy: 'Propulsé et conçu par EzeTech Inc.',
     ride: 'Course', package: 'Colis', trips: 'Mes trajets', account: 'Compte',
     bookRide: 'Réserver une course', sendPackage: 'Envoyer un colis',
     from: 'Départ', to: 'Destination', when: 'Quand', now: 'Maintenant', later: 'Planifier',
@@ -168,7 +168,7 @@ const strings = {
     errors: { required: 'Ce champ est obligatoire', pattern: 'Format invalide', option: 'Choix invalide', too_old: 'Document trop ancien', must_accept: 'Vous devez cocher cette case', condition_rejected: 'Permis non admissible', upload_missing: 'Photo introuvable, veuillez la reprendre', file_too_large: 'Fichier trop volumineux (15 Mo max.)', invalid_storage_key: 'Photo invalide, veuillez la reprendre' },
   },
   en: {
-    lang: 'en' as 'fr' | 'en', appName: 'TransPo',
+    lang: 'en' as 'fr' | 'en', appName: 'TransPo', builtBy: 'Powered and built by EzeTech Inc.',
     ride: 'Ride', package: 'Package', trips: 'My trips', account: 'Account',
     bookRide: 'Book a ride', sendPackage: 'Send a package',
     from: 'Pickup', to: 'Drop-off', when: 'When', now: 'Now', later: 'Schedule',

@@ -54,7 +54,7 @@ function LoginForm() {
           <h2>{t.bandTitle}</h2>
           <p>{t.bandSub}</p>
         </div>
-        <div className="foot">{t.bandFoot}</div>
+        <div className="foot">{t.bandFoot}<br />{all.shell.builtBy}</div>
       </section>
       <section className="auth-sheet">
         <div className="card login">

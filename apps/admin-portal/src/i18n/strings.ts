@@ -19,7 +19,7 @@ const fr = {
     signOut: 'Déconnexion', switchTo: 'English', switchLabel: 'Langue / Language', deliveries: 'Livraisons', staff: 'Personnel', live: 'Carte en direct', payouts: 'Versements', password: 'Mon mot de passe', accounting: 'Comptabilité',
   },
   groups: { ops: 'Opérations', drivers: 'Chauffeurs', money: 'Argent', compliance: 'Conformité', setup: 'Configuration' },
-  shell: { menu: 'Menu', portal: 'Portail des opérations', demoBadge: 'DÉMO', demoShort: 'Données fictives · rien n’est enregistré sur un serveur', demoBanner: 'Mode démo : données fictives, aucun serveur. Vos changements disparaissent quand la page est rechargée.' },
+  shell: { menu: 'Menu', portal: 'Portail des opérations', builtBy: 'Propulsé et conçu par EzeTech Inc.', demoBadge: 'DÉMO', demoShort: 'Données fictives · rien n’est enregistré sur un serveur', demoBanner: 'Mode démo : données fictives, aucun serveur. Vos changements disparaissent quand la page est rechargée.' },
   dash: {
     hello: (name: string) => `Bonjour ${name}`,
     today: 'Aujourd’hui',
@@ -486,7 +486,7 @@ const en: PortalStrings = {
     signOut: 'Sign out', switchTo: 'Français', switchLabel: 'Langue / Language', deliveries: 'Deliveries', staff: 'Staff', live: 'Live map', payouts: 'Payouts', password: 'My password', accounting: 'Accounting',
   },
   groups: { ops: 'Operations', drivers: 'Drivers', money: 'Money', compliance: 'Compliance', setup: 'Setup' },
-  shell: { menu: 'Menu', portal: 'Operations portal', demoBadge: 'DEMO', demoShort: 'Sample data · nothing is saved on a server', demoBanner: 'Demo mode: sample data, no server. Your changes disappear when the page is reloaded.' },
+  shell: { menu: 'Menu', portal: 'Operations portal', builtBy: 'Powered and built by EzeTech Inc.', demoBadge: 'DEMO', demoShort: 'Sample data · nothing is saved on a server', demoBanner: 'Demo mode: sample data, no server. Your changes disappear when the page is reloaded.' },
   dash: {
     hello: (name) => `Hello ${name}`,
     today: 'Today',

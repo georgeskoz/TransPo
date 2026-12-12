@@ -5,7 +5,7 @@
  */
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { legalDoc, legalText, requiredLegalDocs, type LegalDocId, type LegalRole } from '@transpo/client';
+import { UI_STRINGS, legalDoc, legalText, requiredLegalDocs, type LegalDocId, type LegalRole } from '@transpo/client';
 import { Banner, Button, Card, Label, Screen, colors, space } from './index';
 import { LanguagePill, TopBar } from './auth-shell';
 
@@ -93,6 +93,7 @@ export function LegalLinks({ role, market, locale, onOpen }: {
           <Text style={st.muted}>{locale === 'fr' ? `Version du ${d.version}` : `Version ${d.version}`}</Text>
         </Pressable>
       ))}
+      <Text style={[st.muted, { marginTop: space(3) }]}>{UI_STRINGS[locale].builtBy}</Text>
     </Card>
   );
 }
