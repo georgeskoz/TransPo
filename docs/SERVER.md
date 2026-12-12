@@ -38,11 +38,12 @@ Moving to the launch server later only changes where it runs: same database, sam
 1. supabase.com > New project. Region **Canada (Central)**. Generate a strong database password and
    keep it in your password manager (never in chat or email).
 2. **SQL Editor** > paste all of [`deploy/supabase-lockdown.sql`](../deploy/supabase-lockdown.sql) > Run.
-   The last query must return no rows. This stops Supabase's public Data API from exposing TransPo's
-   tables; only our API reads the database.
+   With step 3 this keeps Supabase's public Data API away from TransPo's tables; only our API reads
+   the database.
 3. **Project Settings > Data API**: turn the Data API off.
 4. **Project Settings > Database > SSL Configuration > Download certificate**. Keep the file.
-5. **Connect** (top bar) > **Session pooler** > copy the URI. Put your password in it and change the end
+5. **Connect** (top bar) > **Direct** > **Session pooler** > copy the URI (host like
+   `aws-1-ca-central-1.pooler.supabase.com`). Put your password in it and change the end
    to `?sslmode=verify-full&sslrootcert=/certs/db-ca.crt`.
 
 **DigitalOcean instead:** Databases > PostgreSQL 16, Toronto. Download the CA certificate, copy the

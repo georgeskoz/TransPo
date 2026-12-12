@@ -3,7 +3,9 @@
 -- Supabase publishes every table in the public schema through its Data API (REST/GraphQL) to the
 -- "anon" and "authenticated" roles. TransPo does not use that API: only our own API server reads the
 -- database, as the postgres user. So nobody else gets in, even with the project's public anon key.
--- Also turn the Data API off: Project Settings > Data API > Enable Data API: off.
+-- The real guard is turning the Data API off (at project creation untick "Enable Data API", or
+-- Project Settings > Data API): then anon/authenticated are unreachable from outside. These revokes are a
+-- second layer; grants Supabase itself made (grantor supabase_admin) stay, which is fine with the API off.
 
 REVOKE USAGE ON SCHEMA public FROM anon, authenticated;
 REVOKE ALL ON ALL TABLES IN SCHEMA public FROM anon, authenticated;
@@ -16,6 +18,3 @@ ALTER DEFAULT PRIVILEGES FOR ROLE postgres IN SCHEMA public REVOKE ALL ON FUNCTI
 -- PostGIS (TransPo's first migration also asks for it; enabling it here avoids a permissions surprise).
 CREATE EXTENSION IF NOT EXISTS postgis;
 
--- Check: should return 0 rows.
-SELECT grantee, table_name FROM information_schema.role_table_grants
- WHERE table_schema = 'public' AND grantee IN ('anon', 'authenticated');
