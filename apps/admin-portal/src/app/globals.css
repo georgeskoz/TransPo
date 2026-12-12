@@ -192,3 +192,12 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #93C5FD; outline-
 .tabs button { background: none; color: var(--muted); border: 0; border-bottom: 3px solid transparent; border-radius: 0; padding: 10px 14px; font-weight: 700; box-shadow: none; }
 .tabs button.active { color: var(--brand); border-bottom-color: var(--brand); }
 .tabs button:hover { color: var(--brand); background: none; }
+
+/* Printing a driver's statement (Comptabilité): only the statement, no menus. */
+@media print {
+  .side, .topbar, .demo-strip, .no-print { display: none !important; }
+  .shell { display: block; }
+  .card.statement { border: 0; box-shadow: none; }
+  .kpi.dark { background: #fff; color: #000; border-color: #000; }
+  .kpi.dark .label, .kpi.dark .hint { color: #333; }
+}

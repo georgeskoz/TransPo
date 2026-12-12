@@ -11,7 +11,7 @@ The first super admin is made on the server: `node scripts/add-staff.mjs <userna
 | --- | --- |
 | Super admin | Everything, and the only role that manages staff and passwords |
 | Admin | Everything except staff |
-| Finance (Comptabilité) | Dashboard, trips, riders, drivers, payments, payouts, fees, Quebec reports; refunds and payout retries. No driver documents, dispatch or settings |
+| Finance (Comptabilité) | Dashboard, accounting, trips, riders, drivers, payments, payouts, fees, Quebec reports; refunds and payout retries. No driver documents, dispatch or settings |
 | Dispatcher (Répartition) | Dashboard, live map, trips, riders, drivers; assign, re-dispatch, cancel trips. No money reports, driver documents or settings |
 | Reviewer (Vérification) | Reads everything, reviews driver documents and cars |
 
@@ -57,7 +57,8 @@ Run it locally: `NEXT_PUBLIC_DEMO_MODE=1 pnpm --filter @transpo/admin-portal dev
 | Drivers | Drivers `/drivers` | Approve or suspend, GST/QST mode per driver; waiting count in the side bar |
 | | Driver page `/driver?id=` | Documents with expiry warnings, car, trips and money over 30 days, payouts waiting; approve, suspend, disable, delete |
 | | Documents `/permits` | Review each document photo, expiry date, approve or refuse with a reason |
-| Money | Payments `/payments` | Latest payments and open disputes, payment / payout / receipt of a trip, refunds, retry payouts |
+| Money | Accounting `/accounting` | Comptabilité, for finance staff, admins and super admins. Filters: dates, market, service. **Summary** per day or month (sales, refunds, fares, redevance, GST/QST/HST, tips, TransPo fee and the tax on it, refunds TransPo absorbed, driver earnings, paid / still owed, TransPo net revenue); **GST/QST** what TransPo remits (tax on the redevance, on its own fee, on fares in agent mode) and what drivers remit; **Drivers** earnings per driver and a printable statement each (tax numbers, fare tax, tax paid on TransPo fees for their input tax credits, Quick Method amounts); **Ledger** every charge, refund, payout and reversal, plus a double-entry journal CSV for the accounting software; **Stripe reconciliation** every TransPo record against Stripe's balance transactions (differences, missing items, Stripe fees, bank payouts, disputes). CSV export on every tab. API: `GET /v1/admin/accounting/{summary,tax,drivers,drivers/:id/statement,ledger,journal,stripe}?from=&to=&market=&driver=&service=&format=csv` (`apps/api/src/accounting.ts`; reports in `packages/pricing/src/accounting.ts`) |
+| | Payments `/payments` | Latest payments and open disputes, payment / payout / receipt of a trip, refunds, retry payouts |
 | | Payouts `/payouts` | Per week: what each driver earned from in-app payments (tips, tax, TransPo fee) and where it is: sent, held (payout setup not finished) or failed; failed transfers with retry; CSV export (also `GET /v1/admin/reports/payouts?from=&to=&format=csv`) |
 | | Platform fees `/fees` | TransPo fee per market, what it brought in per period |
 | Compliance | Quebec `/quebec` | Mandatory billing (Revenu Québec), cars to register, CTQ / SAAQ / Revenu Québec reports (view, CSV) |
