@@ -6,9 +6,9 @@
  *   admin        everything except staff
  *   reviewer     reads everything; reviews driver documents and cars (the routes' own checks apply)
  *   finance      accountant: reads trips, riders, drivers, payments and reports; refunds, payout and
- *                Revenu Québec retries, driver tax settings. Never driver documents, dispatch or settings.
+ *                Revenu Québec retries, driver tax settings, notes on drivers. Never driver documents, dispatch or settings.
  *   dispatcher   répartition: reads trips, riders, drivers, the live map; assigns, re-dispatches and
- *                cancels trips. Never money reports, driver documents or settings.
+ *                cancels trips; notes on drivers. Never money reports, driver earnings, documents or settings.
  */
 import type { StaffRole } from './auth';
 
@@ -26,6 +26,7 @@ const LIMITED: Partial<Record<StaffRole, { deniedReads: Rule[]; writes: Rule[] }
       r('POST', '/v1/admin/payouts/retry'),
       r('POST', '/v1/admin/quebec/billing/retry'),
       r('PUT', '/v1/admin/drivers/:id/tax-remitter'),
+      r('POST', '/v1/admin/drivers/:id/notes'),
     ],
   },
   dispatcher: {
@@ -35,7 +36,10 @@ const LIMITED: Partial<Record<StaffRole, { deniedReads: Rule[]; writes: Rule[] }
       r('GET', '/v1/admin/quebec/billing'), r('GET', '/v1/admin/quebec/reports/:kind'),
       r('GET', '/v1/admin/trips/:id/payments'), r('GET', '/v1/admin/settings/changes'),
     ],
-    writes: [r('POST', '/v1/admin/trips/:id/assign'), r('POST', '/v1/admin/trips/:id/redispatch'), r('POST', '/v1/admin/trips/:id/cancel')],
+    writes: [
+      r('POST', '/v1/admin/trips/:id/assign'), r('POST', '/v1/admin/trips/:id/redispatch'), r('POST', '/v1/admin/trips/:id/cancel'),
+      r('POST', '/v1/admin/drivers/:id/notes'),
+    ],
   },
 };
 

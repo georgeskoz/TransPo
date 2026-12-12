@@ -116,6 +116,11 @@ const fr = {
   // Payments
   payments_disabled: 'Les paiements par carte ne sont pas encore offerts.',
   payment_declined: 'Paiement refusé. Essayez une autre carte.',
+  // Ratings and staff notes
+  invalid_rating: 'Choisissez de 1 à 5 étoiles.',
+  already_rated: 'Vous avez déjà évalué cette course.',
+  rating_too_late: 'Le délai pour évaluer cette course est passé.',
+  note_required: 'Écrivez la note.',
   card_declined: 'Carte refusée. Essayez une autre carte.',
   card_not_found: 'Carte introuvable.',
   no_payment_method: 'Ajoutez une carte dans Compte avant de réserver.',
@@ -256,6 +261,10 @@ const en: typeof fr = {
   photo_not_accepted: 'This parcel must be handed over with the PIN.',
   payments_disabled: 'Card payments are not offered yet.',
   payment_declined: 'Payment declined. Try another card.',
+  invalid_rating: 'Choose 1 to 5 stars.',
+  already_rated: 'You already rated this trip.',
+  rating_too_late: 'It is too late to rate this trip.',
+  note_required: 'Write the note.',
   card_declined: 'Card declined. Try another card.',
   card_not_found: 'Card not found.',
   no_payment_method: 'Add a card in Account before booking.',

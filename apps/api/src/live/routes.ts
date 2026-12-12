@@ -396,7 +396,7 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
       return reply.status(409).send({ error: 'invalid_transition', from: row.status, to: 'cancelled' });
     }
     const upd = await db.query(
-      `UPDATE trips SET status = 'cancelled', cancelled_at = now() WHERE id = $1 AND status = $2 RETURNING id`, [id, row.status]);
+      `UPDATE trips SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'rider' WHERE id = $1 AND status = $2 RETURNING id`, [id, row.status]);
     if (!upd.rowCount) return reply.status(409).send({ error: 'trip_changed' });
     await hub.cancelTrip(id);
     if (row.driver_id) await hub.detachTrip(row.driver_id, id);

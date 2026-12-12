@@ -404,17 +404,44 @@ export interface AdminTripSearch {
 }
 
 /** One driver in full, for the portal's driver page. */
+/** One entry of a driver's audit trail: a staff action, a note, a manual dispatch, or the sign-up itself. */
+export interface DriverEvent {
+  id: string;
+  kind: 'status' | 'account_disabled' | 'account_enabled' | 'document_verified' | 'document_rejected' | 'vehicle_verified' | 'vehicle_struck_off'
+    | 'tax_remitter' | 'note' | 'signed_up' | 'trip_assign' | 'trip_redispatch' | 'trip_cancel';
+  detail: Record<string, unknown>; note: string | null; created_at: string; staff_user_id: string | null; staff_name: string | null;
+}
+
 export interface AdminDriverProfile {
   driver: AdminDriver & {
     user_id: string; email: string | null; locale: string; disabled_at: string | null;
     gst_hst_number: string | null; qst_number: string | null; licence_file_number: string | null;
     registered_at: string | null; struck_off_at: string | null; home_jurisdiction: string | null;
+    can_deliver_parcel?: boolean; conditions_verified_at?: string | null; last_seen_at?: string | null;
   };
-  documents: { id: string; jurisdiction_code: string; permit_type: string; status: 'pending' | 'verified' | 'rejected' | 'expired' | 'suspended'; expires_at: string | null; created_at: string; reviewed_at: string | null; review_note: string | null; has_document: boolean }[];
-  vehicle: DriverVehicle | null;
+  /** null: identity documents are hidden from accounting and dispatch staff. */
+  documents: { id: string; jurisdiction_code: string; permit_type: string; status: 'pending' | 'verified' | 'rejected' | 'expired' | 'superseded' | 'suspended'; issued_at?: string | null; expires_at: string | null; created_at: string; reviewed_at: string | null; review_note: string | null; has_document: boolean; reviewed_by?: string | null }[] | null;
+  vehicle: (DriverVehicle & { conditions_verified_at?: string | null; created_at?: string }) | null;
   /** Last 30 days unless named otherwise. */
-  stats: { completed: number; completed_30d: number; cancelled_30d: number; charged_30d_cents: number; fee_30d_cents: number; last_trip_at: string | null };
-  payouts: { paid_30d_cents: number; held_cents: number; failed: number };
+  stats: {
+    completed: number; completed_30d: number; cancelled_30d: number; charged_30d_cents: number; fee_30d_cents: number; last_trip_at: string | null;
+    cancelled_by_rider_30d?: number; cancelled_by_staff_30d?: number; taxi_completed?: number; parcel_completed?: number;
+    tips_30d_cents?: number; distance_30d_m?: number; first_trip_at?: string | null; cancellation_rate?: number | null;
+  };
+  /** Trips offered over 30 days and the driver's answers. */
+  offers?: { offered: number; accepted: number; declined: number; missed: number; acceptance_rate: number | null };
+  rating?: { average: number | null; count: number; average_30d: number | null; count_30d: number; by_stars: Record<string, number>; comments: { trip_id: string; stars: number; comment: string; created_at: string }[] };
+  online?: { online_7d_s: number; online_30d_s: number; shifts_30d: number; last_shift_at: string | null; on_shift: boolean | null };
+  trips?: { id: string; service_type: 'taxi' | 'parcel'; status: TripStatusName; requested_at: string; completed_at: string | null; pickup_address: string | null; dropoff_address: string | null; distance_m: number; amount_cents: number | null; fee_cents: number; tip_cents: number; cancelled_by: 'rider' | 'staff' | 'system' | null; stars: number | null; rider_name: string | null }[];
+  /** null for dispatch staff (no money). */
+  payouts: { paid_30d_cents: number; held_cents: number; failed: number; paid_all_cents?: number } | null;
+  /** Driver's share by month (12 months, newest first), from in-app payments. */
+  earnings?: { month: string; trips: number; earned_cents: number; tips_cents: number; tax_cents: number; fee_cents: number }[] | null;
+  transfers?: { id: string; trip_id: string; amount_cents: number; status: 'held' | 'sent' | 'failed'; created_at: string; sent_at: string | null; kind: 'fare' | 'fare_extra' | 'tip' }[] | null;
+  payout_account?: { details_submitted: boolean; payouts_enabled: boolean; transfers_active: boolean; requirements_due: string[]; created_at: string; updated_at: string } | null;
+  notes?: DriverEvent[];
+  status_history?: DriverEvent[];
+  audit?: DriverEvent[];
 }
 
 /** The staff live map: drivers in a working mode with their last GPS fix, and every open trip. */
@@ -944,6 +971,11 @@ export function createClient(opts: ClientOptions = {}) {
     getTrip(id: string): Promise<LiveTrip> {
       return call(`/v1/trips/${id}`);
     },
+    /** Rider: rate the driver of a finished trip (1-5 stars, optional comment), once. 409 already_rated. */
+    rateTrip(id: string, stars: number, comment?: string): Promise<{ trip_id: string; stars: number; comment: string | null; created_at: string }> {
+      return demo ? Promise.resolve({ trip_id: id, stars, comment: comment ?? null, created_at: new Date().toISOString() })
+        : call(`/v1/trips/${id}/rating`, { method: 'POST', body: JSON.stringify(comment ? { stars, comment } : { stars }) });
+    },
     /** Rider: cancel before pickup. */
     cancelTrip(id: string): Promise<LiveTrip> {
       return demo ? Promise.resolve(demoLive!.cancel(id)) : call(`/v1/trips/${id}/cancel`, { method: 'POST', body: '{}' });
@@ -1164,8 +1196,10 @@ export function createClient(opts: ClientOptions = {}) {
         call<StaffPasswordResult>(`/v1/admin/staff/${userId}/password`, { method: 'POST', body: JSON.stringify(password ? { password } : {}) }),
       removeStaff: (userId: string) => call<{ ok: true }>(`/v1/admin/staff/${userId}`, { method: 'DELETE', body: '{}' }),
       /** Approve (needs every document reviewed and at least one verified) or suspend (takes them offline). */
-      setDriverStatus: (id: string, status: 'approved' | 'suspended') =>
-        call<{ id: string; status: DriverAccountStatus; active_mode: string; taxi_approved: boolean }>(`/v1/admin/drivers/${id}/status`, { method: 'POST', body: JSON.stringify({ status }) }),
+      setDriverStatus: (id: string, status: 'approved' | 'suspended', reason?: string) =>
+        call<{ id: string; status: DriverAccountStatus; active_mode: string; taxi_approved: boolean }>(`/v1/admin/drivers/${id}/status`, { method: 'POST', body: JSON.stringify(reason ? { status, reason } : { status }) }),
+      /** A staff note on a driver (kept in their audit trail, never shown to the driver). */
+      addDriverNote: (id: string, note: string) => call<DriverEvent>(`/v1/admin/drivers/${id}/notes`, { method: 'POST', body: JSON.stringify({ note }) }),
       pendingPermits: (): Promise<PendingPermit[]> => call('/v1/admin/permits?status=pending'),
       verifyPermit: (id: string, decision: 'verified' | 'rejected', extra: { expires_at?: string; note?: string } = {}) =>
         call<{ id: string; verified_status: string; taxi_unlocked: boolean }>(`/v1/admin/permits/${id}/verify`, { method: 'POST', body: JSON.stringify({ decision, ...extra }) }),

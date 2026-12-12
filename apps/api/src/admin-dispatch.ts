@@ -116,7 +116,7 @@ export function registerAdminDispatch(app: FastifyInstance, deps: { db: pg.Pool;
     const row = await load(id, reply);
     if (!row) return reply;
     if (!canTransition(row.service_type, row.status as TripStatus, 'cancelled', 'rider')) return reply.status(409).send({ error: 'invalid_transition', from: row.status, to: 'cancelled' });
-    const upd = await db.query(`UPDATE trips SET status = 'cancelled', cancelled_at = now() WHERE id = $1 AND status = $2 RETURNING id`, [id, row.status]);
+    const upd = await db.query(`UPDATE trips SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'staff' WHERE id = $1 AND status = $2 RETURNING id`, [id, row.status]);
     if (!upd.rowCount) return reply.status(409).send({ error: 'trip_changed' });
     await hub.cancelTrip(id);
     if (row.driver_id) await hub.detachTrip(row.driver_id, id);

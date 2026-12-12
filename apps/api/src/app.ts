@@ -1,3 +1,5 @@
+import { logDriverEvent } from './driver-events';
+import { registerRatings } from './ratings';
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import pg from 'pg';
@@ -409,6 +411,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   registerDocuments(app, { db: opts.db, store });
   registerSupport(app, { db: opts.db });
   registerAdminPeople(app, { db: opts.db });
+  registerRatings(app, { db: opts.db });
   registerAdminLive(app, { db: opts.db, hub: live.hub });
   registerPayoutsReport(app, { db: opts.db });
   registerAdminDispatch(app, { db: opts.db, hub: live.hub, dispatcher: live.dispatcher, payments });
@@ -490,7 +493,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   app.post('/v1/admin/drivers/:id/status', async (req, reply) => {
     if (!requireRole(req, reply, 'admin')) return reply;
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const { status } = z.object({ status: z.enum(['approved', 'suspended']) }).parse(req.body);
+    const { status, reason } = z.object({ status: z.enum(['approved', 'suspended']), reason: z.string().trim().max(500).optional() }).parse(req.body);
     const docs = (await opts.db.query(
       `SELECT count(*) FILTER (WHERE verified_status = 'verified')::int AS verified,
               count(*) FILTER (WHERE verified_status = 'pending')::int AS pending
@@ -500,15 +503,18 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
       return reply.status(409).send({ error: 'documents_not_reviewed', verified: docs.verified, pending: docs.pending });
     }
     const row = (await opts.db.query(
-      `UPDATE drivers SET status = $2, active_mode = CASE WHEN $2 = 'suspended' THEN 'offline' ELSE active_mode END,
+      `WITH before AS (SELECT status FROM drivers WHERE id = $1)
+       UPDATE drivers SET status = $2, active_mode = CASE WHEN $2 = 'suspended' THEN 'offline' ELSE active_mode END,
               -- Approval after document review is the moment the driver joins the CTQ register (s. 27).
               registered_at = CASE WHEN $2 = 'approved' THEN COALESCE(registered_at, now()) ELSE registered_at END,
               conditions_verified_at = CASE WHEN $2 = 'approved' THEN now() ELSE conditions_verified_at END
-        WHERE id = $1 RETURNING id, status, active_mode, taxi_approved`, [id, status])).rows[0];
+        WHERE id = $1 RETURNING id, status, active_mode, taxi_approved, (SELECT status FROM before) AS was`, [id, status])).rows[0];
     if (!row) return reply.status(404).send({ error: 'driver_not_found' });
+    const { was, ...changed } = row;
+    if (was !== status) await logDriverEvent(opts.db, id, req.auth?.userId, 'status', { from: was, to: status }, reason);
     await live.dispatcher.refreshDriver(id);
     req.log.info({ driver: id, status, by: req.auth?.userId }, 'driver account status changed');
-    return row;
+    return changed;
   });
 
   // ---------------------------------------------------------------- onboarding schema
