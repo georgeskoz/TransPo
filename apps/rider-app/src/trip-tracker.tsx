@@ -5,6 +5,7 @@ import { errorText, km, money } from '@transpo/client';
 import { useApp } from './app-context';
 import { MapPreview } from './map';
 import { TipPrompt } from './tip';
+import { RatePrompt } from './rate';
 
 const CANCELLABLE = ['requested', 'matched', 'arrived'];
 const ON_THE_ROAD = ['matched', 'arrived', 'in_progress', 'picked_up'];
@@ -55,6 +56,7 @@ export function TripTracker({ id }: { id: string }) {
           {trip.tip_allowed ? (
             <TipPrompt tripId={id} fareCents={trip.final_cents ?? trip.meter?.fare_cents ?? trip.total_cents} />
           ) : trip.final_cents == null && !api.demo ? <Text style={{ color: colors.muted, textAlign: 'center' }}>{s.tipCashNote}</Text> : null}
+          <RatePrompt tripId={id} />
         </View>
       ) : null}
       {trip && onTheRoad ? (

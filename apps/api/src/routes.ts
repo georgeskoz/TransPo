@@ -1,3 +1,4 @@
+import { logDriverEvent } from './driver-events';
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
@@ -131,12 +132,12 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
       try {
         pay = await deps.payments.authorizeTrip(trip.id, card);
       } catch (e) {
-        await db.query(`UPDATE trips SET status = 'cancelled', cancelled_at = now() WHERE id = $1`, [trip.id]);
+        await db.query(`UPDATE trips SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'system' WHERE id = $1`, [trip.id]);
         throw e;
       }
       trip.payment = pay;
       if (pay.status === 'failed') {
-        await db.query(`UPDATE trips SET status = 'cancelled', cancelled_at = now() WHERE id = $1`, [trip.id]);
+        await db.query(`UPDATE trips SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'system' WHERE id = $1`, [trip.id]);
         return reply.status(402).send({ error: 'payment_declined', trip_id: trip.id, ...pay });
       }
       // 3-D Secure: the app completes it with client_secret, then calls /payment/confirm.
@@ -272,7 +273,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
       if (permit) {
         permit = (await client.query(
           `UPDATE driver_permits SET verified_status = $2, reviewed_at = now(), review_note = $3, expires_at = COALESCE($4::date, expires_at)
-            WHERE id = $1 RETURNING id, driver_id, jurisdiction_id, verified_status`,
+            WHERE id = $1 RETURNING id, driver_id, jurisdiction_id, permit_type, verified_status`,
           [id, decision, body.note ?? null, body.expires_at ?? null])).rows[0];
       }
       await client.query('COMMIT');
@@ -283,6 +284,8 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
       client.release();
     }
     if (!permit) return reply.status(404).send({ error: 'pending_permit_not_found' });
+    await logDriverEvent(db, permit.driver_id, req.auth?.userId, decision === 'verified' ? 'document_verified' : 'document_rejected',
+      { permit_type: permit.permit_type, ...(body.expires_at ? { expires_at: body.expires_at } : {}) }, body.note);
 
     // Unlock taxi once every required document for the driver's taxi form is verified.
     let taxiUnlocked = false;

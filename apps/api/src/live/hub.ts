@@ -60,6 +60,8 @@ export class LiveHub {
   private riders = new Map<string, Set<WebSocket>>();
   /** Push notifications, when configured. Offers go by push to drivers whose app is in the background. */
   notifier?: Notifier;
+  /** Keeps each offer's answer (set by the Dispatcher: the driver's acceptance rate). */
+  onOfferResult?: (driverId: string, tripId: string, result: 'accepted' | 'declined' | 'timeout', offeredAt: Date) => Promise<void>;
   /** Whether this instance runs dispatch for a trip (set by the Dispatcher). */
   isDispatching: (tripId: string) => boolean = () => false;
   private heartbeat?: ReturnType<typeof setInterval>;
@@ -82,8 +84,10 @@ export class LiveHub {
     });
     this.channel = {
       offer: async (driverId, payload, timeoutSec) => {
+        const offeredAt = new Date();
         const r = await this.broker.offer(driverId, payload, timeoutSec);
         await this.clearOffer(driverId, payload.trip_id);
+        await this.onOfferResult?.(driverId, payload.trip_id, r, offeredAt).catch((e) => this.log('offer record failed', e));
         return r;
       },
     };

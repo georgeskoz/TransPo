@@ -1,3 +1,4 @@
+import { logDriverEvent } from './driver-events';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { defaultMarket, isQuebec, tariffEditErrors, type TaxRemitter } from '@transpo/pricing';
 import type pg from 'pg';
@@ -291,6 +292,7 @@ export function registerMarkets(app: FastifyInstance, deps: {
     const row = (await db.query(`UPDATE drivers SET tax_remitter = $2 WHERE id = $1 RETURNING id, tax_remitter`, [id, body.tax_remitter])).rows[0];
     if (cur.tax_remitter !== body.tax_remitter) {
       await logChange(db, me.userId, 'driver_tax', id, { tax_remitter: cur.tax_remitter }, { tax_remitter: body.tax_remitter }, body.reason);
+      await logDriverEvent(db, id, me.userId, 'tax_remitter', { from: cur.tax_remitter, to: body.tax_remitter }, body.reason);
     }
     return row;
   });

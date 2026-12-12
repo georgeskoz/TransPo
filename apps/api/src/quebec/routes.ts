@@ -1,3 +1,4 @@
+import { logDriverEvent } from '../driver-events';
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
@@ -111,7 +112,9 @@ export function registerQuebec(app: FastifyInstance, deps: { db: pg.Pool; billin
     const row = (await db.query(
       `UPDATE vehicles SET conditions_verified_at = now(), verified_by = $2, registered_at = COALESCE(registered_at, now())
         WHERE id = $1 AND struck_off_at IS NULL RETURNING *`, [id, a.userId])).rows[0];
-    return row ? vehicleView(row) : reply.status(404).send({ error: 'vehicle_not_found' });
+    if (!row) return reply.status(404).send({ error: 'vehicle_not_found' });
+    await logDriverEvent(db, { vehicleId: id }, a.userId, 'vehicle_verified', { plate: row.plate });
+    return vehicleView(row);
   });
 
   app.post('/v1/admin/vehicles/:id/strike-off', async (req, reply) => {
@@ -119,6 +122,7 @@ export function registerQuebec(app: FastifyInstance, deps: { db: pg.Pool; billin
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
     const row = (await db.query(`UPDATE vehicles SET struck_off_at = now() WHERE id = $1 AND struck_off_at IS NULL RETURNING *`, [id])).rows[0];
     if (!row) return reply.status(404).send({ error: 'vehicle_not_found' });
+    await logDriverEvent(db, { vehicleId: id }, req.auth?.userId, 'vehicle_struck_off', { plate: row.plate });
     // The driver can't take Quebec rides in it any more.
     await db.query(`UPDATE drivers SET current_vehicle_id = NULL WHERE current_vehicle_id = $1`, [id]);
     return vehicleView(row);
