@@ -83,6 +83,7 @@ const fr = {
     privacy: "Politique de confidentialité",
     deleteAccount: "Supprimer mon compte",
     rights: "TransPo. Tous droits réservés.",
+    builtBy: "TransPo est propulsé et conçu par EzeTech Inc.",
     langNote: "Ce site est aussi offert en anglais.",
   },
 };
@@ -165,6 +166,7 @@ const en: Content = {
     privacy: "Privacy policy",
     deleteAccount: "Delete my account",
     rights: "TransPo. All rights reserved.",
+    builtBy: "TransPo is powered and built by EzeTech Inc.",
     langNote: "This site is also available in French.",
   },
 };

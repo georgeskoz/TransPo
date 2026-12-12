@@ -4,6 +4,7 @@
  */
 import React from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { UI_STRINGS } from '@transpo/client';
 import { colors, radius, space } from './theme';
 
 /** Navy of the TransPo logo. */
@@ -35,7 +36,11 @@ export function AuthShell({ hero, insetTop = 0, language, children }: AuthShellP
           <View style={st.heroBody}>{hero}</View>
         </View>
         <View style={st.sheet}>
-          <View style={st.sheetInner}>{children}</View>
+          <View style={st.sheetInner}>
+            {children}
+            {/* Credit at the foot of every sign-in and sign-up screen. */}
+            <Text style={st.credit}>{UI_STRINGS[language?.value ?? 'fr'].builtBy}</Text>
+          </View>
         </View>
       </ScrollView>
     </KeyboardAvoidingView>
@@ -93,6 +98,7 @@ export function Section({ title, children }: { title?: string; children: React.R
 }
 
 const st = StyleSheet.create({
+  credit: { marginTop: space(6), textAlign: 'center', fontSize: 12, color: colors.muted },
   hero: { backgroundColor: NAVY, paddingHorizontal: space(5), paddingBottom: space(12), overflow: 'hidden' },
   decorA: { position: 'absolute', width: 260, height: 260, borderRadius: 130, backgroundColor: '#1D4ED8', opacity: 0.18, top: -90, right: -70 },
   decorB: { position: 'absolute', width: 180, height: 180, borderRadius: 90, backgroundColor: '#38BDF8', opacity: 0.08, bottom: -40, left: -60 },

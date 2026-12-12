@@ -134,7 +134,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
         {path === "/login" ? children : (
           <>
             <header className="public-top"><Brand /><LangPill /></header>
-            <main className="public-main">{children}</main>
+            <main className="public-main">{children}<p className="credit">{t.shell.builtBy}</p></main>
           </>
         )}
       </>
@@ -145,6 +145,7 @@ export function Shell({ children }: { children: React.ReactNode }) {
       <aside className="side">
         <div className="side-head"><Brand /><DemoBadge /></div>
         <Suspense><Nav onPick={() => setOpen(false)} /></Suspense>
+        <div className="side-credit">{t.shell.builtBy}</div>
       </aside>
       <div className="content">
         <header className="topbar">

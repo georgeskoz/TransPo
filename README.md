@@ -3,6 +3,8 @@
 Taxi + parcel delivery platform for Gatineau/Quebec and Ottawa/Ontario, built so new cities and
 provinces are added through configuration (geofences, tariffs, tax profiles, onboarding forms).
 
+Powered and built by **EzeTech Inc.**
+
 ## Layout
 
 ```
