@@ -139,7 +139,7 @@ export default function Home() {
       <div className="two">
         <div>
           <div className="card">
-            <div className="card-head"><h2>{d.activeTitle}</h2><Link href="/trips?f=active">{d.seeAll}</Link></div>
+            <div className="card-head"><h2>{d.activeTitle}</h2><span style={{ display: "flex", gap: 14 }}><Link href="/live">{d.onMap}</Link><Link href="/trips?f=active">{d.seeAll}</Link></span></div>
             <table><tbody>
               {n ? tripRows(n.active) : null}
               {n && n.active.length === 0 ? <tr><td>{d.noActive}</td></tr> : null}

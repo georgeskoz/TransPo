@@ -151,13 +151,13 @@ export class Dispatcher {
    * Start dispatch in the background. Safe to call twice for one trip, on any instance: a shared
    * key makes sure only one instance runs it.
    */
-  start(tripId: string) {
+  start(tripId: string, exclude: string[] = []) {
     if (this.running.has(tripId)) return;
     this.running.add(tripId);
     const key = `${this.hub.prefix}dispatching:${tripId}`;
     const run = (async () => {
       if (!(await this.hub.kv.set(key, this.hub.instanceId, { nx: true, px: DISPATCH_LEASE_MS }))) return null;
-      try { return await this.run(tripId); } finally {
+      try { return await this.run(tripId, exclude); } finally {
         this.running.delete(tripId);
         this.hub.broker.forget(tripId);
         await this.hub.offerDone(tripId).catch(() => undefined);
@@ -172,7 +172,35 @@ export class Dispatcher {
   /** Tests: wait until every started dispatch has finished. */
   async settle() { while (this.idle.length) await this.idle.shift(); }
 
-  private async run(tripId: string): Promise<DispatchOutcome | null> {
+  /** Whether a dispatch for this trip is running on any instance. */
+  async isRunning(tripId: string) {
+    return this.running.has(tripId) || !!(await this.hub.kv.get(`${this.hub.prefix}dispatching:${tripId}`));
+  }
+
+  /**
+   * Why a driver can't take this trip when staff assign it by hand (null = they can): same rules as
+   * automatic dispatch (approved, working mode, not disabled, free, and for taxis the pickup-side licence).
+   */
+  async qualifies(row: TripRow, driverId: string): Promise<'driver_not_available' | 'driver_busy' | 'driver_no_permit' | null> {
+    const p = await this.loadProfile(driverId);
+    if (!p) return 'driver_not_available';
+    const disabled = (await this.db.query(`SELECT u.disabled_at FROM drivers d JOIN users u ON u.id = d.user_id WHERE d.id = $1`, [driverId])).rows[0]?.disabled_at;
+    if (disabled) return 'driver_not_available';
+    const taxi = row.service_type === 'taxi';
+    const mode = taxi ? ['taxi', 'both'] : ['parcel', 'both'];
+    if (!(taxi ? p.can_drive_taxi : p.can_deliver_parcel) || !mode.includes(p.active_mode)) return 'driver_not_available';
+    const others = (await this.activeTripsFor('driver', driverId)).filter((t) => t.id !== row.id);
+    if (taxi ? others.length > 0 : others.some((t) => t.service_type === 'taxi')) return 'driver_busy';
+    if (taxi) {
+      const [pc, dc] = await Promise.all([this.repo.jurisdictionChain(row.pickup_lat, row.pickup_lng), this.repo.jurisdictionChain(row.dropoff_lat, row.dropoff_lng)]);
+      const rules = taxiPermitRules(pc.map((c) => c.code), dc.map((c) => c.code));
+      const has = (set: string[]) => set.every((x) => p.permits.includes(x));
+      if (!rules || !(has(rules.required) || rules.alternatives.some(has))) return 'driver_no_permit';
+    }
+    return null;
+  }
+
+  private async run(tripId: string, exclude: string[] = []): Promise<DispatchOutcome | null> {
     const row = await this.trip(tripId);
     if (!row || row.status !== 'requested') return null;
     const pickup = { lat: row.pickup_lat, lng: row.pickup_lng };
@@ -191,7 +219,7 @@ export class Dispatcher {
     // Parcels: couriers cross the border freely, so no permit filter beyond can_deliver_parcel.
 
     await this.hub.setOfferTrip(toLiveTrip(row, 'driver'));
-    const tried = new Set<string>();
+    const tried = new Set<string>(exclude);
     const store = scopedStore(this.hub.store, tried);
     const deps = { store, eta: this.hub.eta, channel: this.hub.channel };
     const rounds = this.opts.rounds ?? 3;

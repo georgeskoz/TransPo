@@ -156,6 +156,33 @@ a.kpi:hover { border-color: #BFDBFE; }
   .auth-sheet { padding: 28px 24px; margin-top: -28px; background: #fff; border-radius: 28px 28px 0 0; position: relative; }
 }
 
+.table-wrap { overflow-x: auto; }
+.table-wrap table { min-width: 860px; }
+
+.dispatch h3 { font-size: 15px; margin: 16px 0 6px; }
+.dispatch-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.dispatch .pick-list { max-height: 300px; overflow: auto; }
+.pick-list li.blocked { cursor: default; opacity: .6; }
+
+/* ---------- Live map ---------- */
+.live { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 18px; align-items: start; }
+.live-map { position: relative; padding: 0; overflow: hidden; }
+.live-map .map { height: calc(100vh - 290px); min-height: 400px; width: 100%; background: #E2E8F0; z-index: 0; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; padding: 10px 14px; font-size: 13px; color: var(--muted, #64748B); border-top: 1px solid var(--line); }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 4px; vertical-align: -1px; border: 1.5px solid #fff; box-shadow: 0 0 0 1px #CBD5E1; }
+.map-card a { color: var(--brand); font-weight: 700; }
+.map-card { position: absolute; top: 12px; right: 12px; z-index: 500; background: #fff; border-radius: 14px; padding: 12px 14px; box-shadow: 0 10px 30px rgba(12,22,47,.18); max-width: 300px; font-size: 14px; line-height: 1.5; }
+.live-side { display: grid; gap: 14px; max-height: calc(100vh - 160px); overflow: auto; }
+.pick-list { list-style: none; margin: 0; padding: 0; }
+.pick-list li { display: flex; align-items: flex-start; gap: 10px; padding: 10px 6px; border-bottom: 1px solid var(--line); cursor: pointer; border-radius: 8px; font-size: 14px; }
+.pick-list li:last-child { border-bottom: 0; }
+.pick-list li:hover { background: #F8FAFC; }
+.pick-list li.on { background: var(--brand-soft); }
+.pick-list li.empty { cursor: default; color: var(--muted, #64748B); }
+.pick-list .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; }
+.pick-list .grow { flex: 1; min-width: 0; }
+@media (max-width: 1000px) { .live { grid-template-columns: 1fr; } .live-map .map { height: 60vh; } .live-side { max-height: none; } }
+
 /* Plain inputs anywhere (period fields, search boxes) */
 input[type=text], input:not([type]), input[type=date], input[type=email], input[inputmode], select, textarea { padding: 8px 10px; border: 1.5px solid var(--line); border-radius: 10px; font: inherit; background: #fff; color: var(--ink); }
 input:focus, select:focus, textarea:focus { outline: 2px solid #93C5FD; outline-offset: 0; border-color: var(--brand); }

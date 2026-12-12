@@ -9,14 +9,16 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@transpo/client": "workspace:*",
+    "@transpo/onboarding": "workspace:*",
+    "@transpo/pricing": "workspace:*",
+    "leaflet": "^1.9.4",
     "next": "16.5.1",
     "react": "19.3.1",
-    "react-dom": "19.3.1",
-    "@transpo/client": "workspace:*",
-    "@transpo/pricing": "workspace:*",
-    "@transpo/onboarding": "workspace:*"
+    "react-dom": "19.3.1"
   },
   "devDependencies": {
+    "@types/leaflet": "^1.9.23",
     "@types/node": "^20",
     "@types/react": "^19",
     "@types/react-dom": "^19",

@@ -381,6 +381,14 @@ export interface AdminTripDetail extends AdminTripRow {
   distance_m: number; wait_seconds: number;
   receipt_number: number | null;
   trail: { points: number; first_at: string | null; last_at: string | null };
+  /** Manual dispatch by staff (assign, re-dispatch, cancel), oldest first. */
+  staff_actions: { action: 'assign' | 'redispatch' | 'cancel'; reason: string | null; created_at: string; staff_name: string | null; from_driver_name: string | null; to_driver_name: string | null }[];
+}
+
+/** A driver online that staff could give a trip to; blocked = why not (an error code), null = can take it. */
+export interface DispatchCandidate {
+  id: string; full_name: string | null; phone: string | null; mode: 'taxi' | 'parcel' | 'both'; vehicle_type: string;
+  distance_m: number | null; blocked: 'driver_not_available' | 'driver_busy' | 'driver_no_permit' | null;
 }
 
 export interface AdminTripSearch {
@@ -407,6 +415,28 @@ export interface AdminDriverProfile {
   /** Last 30 days unless named otherwise. */
   stats: { completed: number; completed_30d: number; cancelled_30d: number; charged_30d_cents: number; fee_30d_cents: number; last_trip_at: string | null };
   payouts: { paid_30d_cents: number; held_cents: number; failed: number };
+}
+
+/** The staff live map: drivers in a working mode with their last GPS fix, and every open trip. */
+export interface AdminLive {
+  at: string;
+  drivers: { id: string; full_name: string | null; phone: string | null; mode: 'taxi' | 'parcel' | 'both'; vehicle_type: string; lat: number | null; lng: number | null; seen_at: string | null; stale: boolean; busy: boolean }[];
+  trips: { id: string; service_type: 'taxi' | 'parcel'; status: TripStatusName; requested_at: string; scheduled_for: string | null; driver_id: string | null; driver_name: string | null; rider_name: string | null; pickup_address: string | null; dropoff_address: string | null; pickup: LatLng; dropoff: LatLng }[];
+}
+
+/** What each driver earned in a period from in-app payments, and where the money is. */
+export interface PayoutReport {
+  from: string; to: string;
+  drivers: {
+    driver_id: string; full_name: string | null; phone: string | null;
+    trips: number; earned_cents: number; tips_cents: number; tax_cents: number; fee_cents: number; reversed_cents: number;
+    /** Sent to the driver's bank account, waiting for their payout setup, or refused by Stripe. */
+    sent_cents: number; held_cents: number; failed_cents: number;
+    payouts_ready: boolean; requirements_due: string[];
+  }[];
+  totals: { trips: number; earned_cents: number; tips_cents: number; tax_cents: number; fee_cents: number; reversed_cents: number; sent_cents: number; held_cents: number; failed_cents: number };
+  /** Failed transfers, any date (latest 200). */
+  failed: { id: string; trip_id: string; driver_id: string; full_name: string | null; amount_cents: number; created_at: string; kind: 'fare' | 'tip' }[];
 }
 
 /** Someone who can open the admin portal. */
@@ -1086,6 +1116,8 @@ export function createClient(opts: ClientOptions = {}) {
       /** Deletes the account for a request made outside the app (admins only). 409 cannot_delete_yet lists blockers. */
       deleteUser: (userId: string, opts: { ignore_unpaid_payouts?: boolean } = {}) => call<Record<string, unknown>>(`/v1/admin/users/${userId}/delete`, { method: 'POST', body: JSON.stringify(opts) }),
       staff: () => call<StaffMember[]>('/v1/admin/staff'),
+      /** Live map: drivers online and open trips (poll every few seconds). */
+      live: () => call<AdminLive>('/v1/admin/live'),
       /** Gives portal access (or changes the role). They then sign in with a code sent to this email. */
       addStaff: (email: string, staff_role: 'admin' | 'reviewer') => call<{ user_id: string; email: string; staff_role: string }>('/v1/admin/staff', { method: 'POST', body: JSON.stringify({ email, staff_role }) }),
       removeStaff: (userId: string) => call<{ ok: true }>(`/v1/admin/staff/${userId}`, { method: 'DELETE', body: '{}' }),
@@ -1106,6 +1138,17 @@ export function createClient(opts: ClientOptions = {}) {
       },
       /** Support: one trip with rider, driver, car, meter check and trail summary. */
       trip: (id: string) => call<AdminTripDetail>(`/v1/admin/trips/${id}`),
+      /** Manual dispatch: drivers online who could take the trip, nearest first. */
+      dispatchCandidates: (tripId: string) => call<{ trip_id: string; drivers: DispatchCandidate[] }>(`/v1/admin/trips/${tripId}/candidates`),
+      /** Give the trip to this driver (call them first: it appears in their app at once). */
+      assignTrip: (tripId: string, driver_id: string, reason?: string) =>
+        call<{ trip_id: string; status: TripStatusName; driver_id: string | null }>(`/v1/admin/trips/${tripId}/assign`, { method: 'POST', body: JSON.stringify({ driver_id, reason }) }),
+      /** Drop the current driver (if any) and search again without them. */
+      redispatchTrip: (tripId: string, reason?: string) =>
+        call<{ trip_id: string; status: TripStatusName; driver_id: string | null }>(`/v1/admin/trips/${tripId}/redispatch`, { method: 'POST', body: JSON.stringify({ reason }) }),
+      /** Cancel for the rider before pickup; the card hold is released. */
+      cancelTrip: (tripId: string, reason: string) =>
+        call<{ trip_id: string; status: TripStatusName; driver_id: string | null }>(`/v1/admin/trips/${tripId}/cancel`, { method: 'POST', body: JSON.stringify({ reason }) }),
       /** Support: people by phone (as typed), email, name or id. */
       people: (q: string) => call<AdminPerson[]>(`/v1/admin/riders?q=${encodeURIComponent(q)}`),
       /** Trips with an open card dispute (chargeback). */
@@ -1151,6 +1194,8 @@ export function createClient(opts: ClientOptions = {}) {
       setMarketFees: (market: string, fees: { taxi: FeeRule; parcel: FeeRule }) =>
         call<{ id: string; version: number }>(`/v1/admin/markets/${encodeURIComponent(market)}/fees`, { method: 'PUT', body: JSON.stringify(fees) }),
       /** TransPo's fee on paid trips in a period ('2026-12' or '2026-Q4'). */
+      /** Local dates, end exclusive (e.g. a Monday to the next Monday). */
+      payouts: (from: string, to: string) => call<PayoutReport>(`/v1/admin/reports/payouts?from=${from}&to=${to}`),
       platformFees: (period: string) => call<PlatformFeeReport>(`/v1/admin/reports/platform-fees?period=${encodeURIComponent(period)}`),
       /** Resolves a document URL from permitDocument for use in <img>/<a>. */
       absoluteUrl: (url: string) => (url.startsWith('/') ? `${base}${url}` : url),
