@@ -84,6 +84,14 @@ export interface DriverShare {
   /** Sales tax on the fare that the platform collected and remits on the driver's behalf ('agent'). */
   tax_remitted_for_driver_cents: number;
   tip_cents: number;
+  /**
+   * GST/QST (or HST) TransPo charges the driver on its platform fee, taken from the share and remitted
+   * by TransPo (Georges, 2026-12-12: tax on top of the fee). Registered drivers claim it back as input
+   * tax credits. 0 when the market turns it off.
+   */
+  platform_fee_tax_cents: number;
+  /** The same, per tax component (GST, QST, HST). */
+  platform_fee_taxes: Record<string, number>;
   amount_cents: number;
 }
 
@@ -91,14 +99,24 @@ export interface DriverShare {
  * What the driver receives from a fare payment. Regulatory fees (and their tax) are remitted
  * by the platform, and the platform commission is taken from the pre-tax fare only.
  */
-export function driverShare(q: Quote, rules: TaxRules, remitter: TaxRemitter): DriverShare {
+export function driverShare(q: Quote, rules: TaxRules, remitter: TaxRemitter, opts: { feeTax?: boolean } = {}): DriverShare {
   const net = q.driver_payout.net_to_driver_cents - q.tip_cents;
   const fareTax = Math.max(0, q.tax_total_cents - feeTaxCents(q, rules));
   const tax = remitter === 'driver' ? fareTax : 0;
+  const platform_fee_taxes = opts.feeTax ? platformFeeTaxes(q.driver_payout.platform_fee_cents, rules) : {};
+  // Never more than what the driver would otherwise receive.
+  const feeTax = Math.min(Object.values(platform_fee_taxes).reduce((s, v) => s + v, 0), net + tax + q.tip_cents);
   return {
-    net_cents: net, tax_cents: tax, tip_cents: q.tip_cents, amount_cents: net + tax + q.tip_cents,
+    net_cents: net, tax_cents: tax, tip_cents: q.tip_cents, amount_cents: net + tax + q.tip_cents - feeTax,
     tax_remitted_for_driver_cents: remitter === 'agent' ? fareTax : 0,
+    platform_fee_tax_cents: feeTax, platform_fee_taxes,
   };
+}
+
+/** Sales tax on TransPo's platform fee, per component, at the place's rates (GST 5 % + QST 9.975 % in Quebec). */
+export function platformFeeTaxes(feeCents: number, rules: Pick<TaxRules, 'components'>): Record<string, number> {
+  if (feeCents <= 0) return {};
+  return Object.fromEntries(taxOnTop(feeCents, rules.components));
 }
 
 /**

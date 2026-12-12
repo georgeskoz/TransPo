@@ -8,10 +8,11 @@ import { canOpen } from "./access";
 import { LangPill, useLang } from "./i18n";
 import { DEMO_MODE } from "../demo/mode";
 
-type IconName = "bank" | "map" | "key" | "home" | "trips" | "box" | "people" | "driver" | "doc" | "card" | "percent" | "shield" | "meter" | "gear";
+type IconName = "ledger" | "bank" | "map" | "key" | "home" | "trips" | "box" | "people" | "driver" | "doc" | "card" | "percent" | "shield" | "meter" | "gear";
 
 /** Line icons (24px grid, stroke = currentColor). */
 const PATHS: Record<IconName, string> = {
+  ledger: "M5 3h12a2 2 0 0 1 2 2v16H7a2 2 0 0 1-2-2zM5 19a2 2 0 0 1 2-2h12M9 7h6M9 11h6",
   bank: "M3 10l9-6 9 6M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 21h18",
   map: "M9 4L3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14",
   key: "M15 7a4 4 0 1 1-3.9 4.9L4 19v2h3v-2h2v-2h2l1.1-1.1A4 4 0 0 1 15 7zm1 2h.01",
@@ -68,6 +69,7 @@ function Nav({ onPick }: { onPick: () => void }) {
       { href: "/permits", label: n.permits, icon: "doc", on: path === "/permits", count: waiting?.docs },
     ] },
     { title: g.money, items: [
+      { href: "/accounting", label: n.accounting, icon: "ledger", on: path === "/accounting" },
       { href: "/payments", label: n.payments, icon: "card", on: path === "/payments" },
       { href: "/payouts", label: n.payouts, icon: "bank", on: path === "/payouts" },
       { href: "/fees", label: n.fees, icon: "percent", on: path === "/fees" },

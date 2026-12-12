@@ -1,5 +1,5 @@
 import Stripe from 'stripe';
-import { GatewayError, type CardSummary, type GatewayEvent, type IntentResult, type IntentStatus, type PaymentGateway, type PayoutAccountStatus } from './gateway';
+import { GatewayError, type BalanceTxn, type CardSummary, type GatewayEvent, type IntentResult, type IntentStatus, type PaymentGateway, type PayoutAccountStatus } from './gateway';
 
 /**
  * Stripe implementation. Keys come from the environment (STRIPE_SECRET_KEY, STRIPE_PUBLISHABLE_KEY,
@@ -159,6 +159,19 @@ export class StripeGateway implements PaymentGateway {
 
   async reverseTransfer(input: { transfer_id: string; amount_cents: number; idempotency_key: string }) {
     await this.stripe.transfers.createReversal(input.transfer_id, { amount: input.amount_cents }, { idempotencyKey: input.idempotency_key });
+  }
+
+  async listBalanceTransactions(from: Date, to: Date): Promise<BalanceTxn[]> {
+    const list = await this.stripe.balanceTransactions
+      .list({ created: { gte: Math.floor(from.getTime() / 1000), lt: Math.floor(to.getTime() / 1000) }, limit: 100, expand: ['data.source'] })
+      .autoPagingToArray({ limit: 20_000 });
+    return list.map((t) => {
+      const src = t.source as unknown as string | { id: string; object?: string; transfer?: string | { id: string } } | null;
+      let source_id: string | null = typeof src === 'string' ? src : src?.id ?? null;
+      // A transfer reversal points at the transfer it reverses.
+      if (src && typeof src === 'object' && src.object === 'transfer_reversal' && src.transfer) source_id = typeof src.transfer === 'string' ? src.transfer : src.transfer.id;
+      return { id: t.id, type: t.type, source_id, amount_cents: t.amount, fee_cents: t.fee, net_cents: t.net, created: new Date(t.created * 1000).toISOString() };
+    });
   }
 
   parseWebhook(rawBody: Buffer, signature: string | undefined): GatewayEvent {

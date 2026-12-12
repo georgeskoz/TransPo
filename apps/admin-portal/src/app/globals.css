@@ -188,3 +188,12 @@ input[type=text], input:not([type]), input[type=date], input[type=email], input[
 input:focus, select:focus, textarea:focus { outline: 2px solid #93C5FD; outline-offset: 0; border-color: var(--brand); }
 .card > h2:first-child, .card > h3:first-child { margin-top: 0; }
 @media (max-width: 900px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; } .kpi { padding: 14px; } .kpi .value { font-size: 24px; } }
+
+/* Printing a driver's statement (Comptabilité): only the statement, no menus. */
+@media print {
+  .side, .topbar, .demo-strip, .no-print { display: none !important; }
+  .shell { display: block; }
+  .card.statement { border: 0; box-shadow: none; }
+  .kpi.dark { background: #fff; color: #000; border-color: #000; }
+  .kpi.dark .label, .kpi.dark .hint { color: #333; }
+}

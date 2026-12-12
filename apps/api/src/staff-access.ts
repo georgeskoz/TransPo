@@ -34,6 +34,7 @@ const LIMITED: Partial<Record<StaffRole, { deniedReads: Rule[]; writes: Rule[] }
       r('GET', '/v1/admin/reports/payouts'), r('GET', '/v1/admin/reports/platform-fees'),
       r('GET', '/v1/admin/quebec/billing'), r('GET', '/v1/admin/quebec/reports/:kind'),
       r('GET', '/v1/admin/trips/:id/payments'), r('GET', '/v1/admin/settings/changes'),
+      r('GET', '/v1/admin/accounting/.*'),
     ],
     writes: [r('POST', '/v1/admin/trips/:id/assign'), r('POST', '/v1/admin/trips/:id/redispatch'), r('POST', '/v1/admin/trips/:id/cancel')],
   },

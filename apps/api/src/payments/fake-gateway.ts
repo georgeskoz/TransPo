@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { GatewayError, type CardSummary, type GatewayEvent, type IntentResult, type PaymentGateway, type PayoutAccountStatus } from './gateway';
+import { GatewayError, type BalanceTxn, type CardSummary, type GatewayEvent, type IntentResult, type PaymentGateway, type PayoutAccountStatus } from './gateway';
 
 /**
  * In-memory stand-in for Stripe, for tests and for running the apps locally without a Stripe
@@ -19,6 +19,18 @@ export class FakeGateway implements PaymentGateway {
   readonly transfers = new Map<string, { account_id: string; amount_cents: number; reversed_cents: number; source_charge_id: string | null }>();
   readonly refunds = new Map<string, { payment_intent_id: string; amount_cents: number }>();
   private keys = new Map<string, unknown>();
+  /** What Stripe's balance would show: charges (2.9 % + 30 c fee), refunds, transfers, reversals. */
+  readonly balance: BalanceTxn[] = [];
+  private book(type: string, source_id: string, amount: number, fee = 0) {
+    this.balance.push({ id: `txn_fake_${randomUUID().slice(0, 12)}`, type, source_id, amount_cents: amount, fee_cents: fee, net_cents: amount - fee, created: new Date().toISOString() });
+  }
+  private bookCharge(i: IntentResult) {
+    if (i.charge_id && i.captured_cents > 0) this.book('charge', i.charge_id, i.captured_cents, Math.round(i.captured_cents * 0.029) + 30);
+  }
+
+  async listBalanceTransactions(from: Date, to: Date) {
+    return this.balance.filter((t) => t.created >= from.toISOString() && t.created < to.toISOString());
+  }
 
   private once<T>(key: string, make: () => T): T {
     if (!this.keys.has(key)) this.keys.set(key, make());
@@ -70,6 +82,7 @@ export class FakeGateway implements PaymentGateway {
         capture_method: capture,
       } satisfies IntentResult & { capture_method: 'manual' | 'automatic' };
       this.intents.set(id, intent);
+      if (status === 'captured') this.bookCharge(intent);
       return strip(intent);
     });
   }
@@ -80,7 +93,7 @@ export class FakeGateway implements PaymentGateway {
     if (i.status !== 'requires_action') return strip(i);
     i.status = i.capture_method === 'automatic' ? 'captured' : 'authorized';
     i.charge_id = `ch_fake_${id.slice(8)}`;
-    if (i.status === 'captured') i.captured_cents = i.amount_cents;
+    if (i.status === 'captured') { i.captured_cents = i.amount_cents; this.bookCharge(i); }
     return strip(i);
   }
 
@@ -93,6 +106,7 @@ export class FakeGateway implements PaymentGateway {
       if (amount_cents > i.amount_cents) throw new GatewayError('Amount exceeds authorization', 'amount_too_large', 400);
       i.status = 'captured';
       i.captured_cents = amount_cents;
+      this.bookCharge(i);
       return strip(i);
     });
   }
@@ -113,6 +127,7 @@ export class FakeGateway implements PaymentGateway {
       if (i.status !== 'captured' || done + input.amount_cents > i.captured_cents) throw new GatewayError('Refund exceeds charge', 'amount_too_large', 400);
       const id = `re_fake_${randomUUID().slice(0, 12)}`;
       this.refunds.set(id, { payment_intent_id: i.id, amount_cents: input.amount_cents });
+      this.book('refund', id, -input.amount_cents);
       return { id, status: 'succeeded' as const };
     });
   }
@@ -150,6 +165,7 @@ export class FakeGateway implements PaymentGateway {
       if (!a?.transfers_active) throw new GatewayError('Destination cannot receive transfers', 'account_inactive', 409);
       const id = `tr_fake_${randomUUID().slice(0, 12)}`;
       this.transfers.set(id, { account_id: input.account_id, amount_cents: input.amount_cents, reversed_cents: 0, source_charge_id: input.source_charge_id });
+      this.book('transfer', id, -input.amount_cents);
       return { id };
     });
   }
@@ -159,6 +175,7 @@ export class FakeGateway implements PaymentGateway {
       const t = this.transfers.get(input.transfer_id)!;
       if (t.reversed_cents + input.amount_cents > t.amount_cents) throw new GatewayError('Reversal exceeds transfer', 'amount_too_large', 400);
       t.reversed_cents += input.amount_cents;
+      this.book('transfer_refund', input.transfer_id, input.amount_cents);
       return true;
     });
   }
