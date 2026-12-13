@@ -1,10 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { applyTripMessage, createClient, demoBrand, deviceLocale, mergeTrail, t, type Account, type Brand, type LiveTrip, type Locale, type Strings, type Trip, type TransPoClient } from '@transpo/client';
+import { applyTripMessage, createClient, demoBrand, mergeTrail, t, type Account, type Brand, type LiveTrip, type Locale, type Strings, type Trip, type TransPoClient } from '@transpo/client';
 import { router } from 'expo-router';
-import { deviceStore } from './session-store';
+import { deviceStore, localeStore } from './session-store';
 import { usePush, type PushState } from './push';
 import { createGeoProvider, type GeoProvider } from '@transpo/geo';
-import { useAccountSetup, type AccountSetup } from '@transpo/ui';
+import { useAccountSetup, useLocaleChoice, type AccountSetup } from '@transpo/ui';
 
 type SavedTrip = Trip & { summary: string };
 
@@ -51,7 +51,6 @@ const AppContext = createContext<Ctx | null>(null);
 export const MARKET = process.env.EXPO_PUBLIC_MARKET || 'CA-QC';
 
 export function AppProvider({ children }: { children: React.ReactNode }) {
-  const [locale, setLocale] = useState<Locale>(deviceLocale); // the phone's language until the account has one
   const [trips, setTrips] = useState<SavedTrip[]>([]);
   const [account, setAccount] = useState<Account | null>();
   const [live, setLive] = useState<Ctx['live']>({});
@@ -64,6 +63,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     store: deviceStore('transpo.rider.session'),
     onSignedOut: () => { setAccount(null); setTrips([]); setLive({}); },
   }), []);
+  const langStore = useMemo(() => localeStore('transpo.rider.lang'), []);
+  const { locale, choose: setLocale, syncAccount } = useLocaleChoice(api, langStore, setAccount);
 
   const geo = useMemo(() => createGeoProvider({
     provider: process.env.EXPO_PUBLIC_MAP_PROVIDER,
@@ -83,8 +84,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const reloadAccount = useCallback(async () => {
     const session = await api.auth.restore();
     setAccount(session?.user ?? null);
-    if (session?.user.locale) setLocale(session.user.locale === 'en-CA' ? 'en' : 'fr');
-  }, [api]);
+    const user = await syncAccount(session?.user ?? null); // the language picked on this phone wins
+    if (user) setAccount(user);
+  }, [api, syncAccount]);
   useEffect(() => { reloadAccount().catch(() => setAccount(null)); }, [reloadAccount]);
   const setup = useAccountSetup(api, account, 'rider', MARKET);
 

@@ -3,7 +3,7 @@ import { LINKS, type Content } from "./content";
 
 /** The whole one-page site, rendered once in French (/) and once in English (/en). */
 export function Site({ t }: { t: Content }) {
-  const q = t.lang === "en" ? "?lang=en" : "";
+  const q = `?lang=${t.lang}`;
   const legal = (id: string) => `${LINKS.admin}/legal/${id}${q}`;
   const mail = LINKS.contactEmail ? `mailto:${LINKS.contactEmail}` : null;
   return (

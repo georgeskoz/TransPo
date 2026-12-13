@@ -1,5 +1,7 @@
 /** Public index of the legal documents: /legal (French) or /legal?lang=en. */
 import Link from "next/link";
+import { pageLang } from "../lang-cookie";
+import { ShowLang } from "../i18n";
 import { LEGAL_DOCS } from "@transpo/client";
 
 const groups = {
@@ -8,13 +10,14 @@ const groups = {
 };
 
 export default async function LegalIndexPage({ searchParams }: { searchParams: Promise<{ lang?: string }> }) {
-  const lang = (await searchParams).lang === "en" ? "en" : "fr";
+  const lang = await pageLang((await searchParams).lang);
   const g = groups[lang];
-  const q = lang === "en" ? "?lang=en" : "";
+  const q = `?lang=${lang}`;
   return (
     <div className="legal-page" lang={lang}>
+      <ShowLang lang={lang} />
       <h1>{g.title}</h1>
-      <p className="sub">{g.lead} · <Link href={lang === "en" ? "/legal" : "/legal?lang=en"}>{g.other}</Link></p>
+      <p className="sub">{g.lead} · <Link href={lang === "en" ? "/legal?lang=fr" : "/legal?lang=en"}>{g.other}</Link></p>
       <table>
         <tbody>
           {LEGAL_DOCS.map((d) => (

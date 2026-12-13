@@ -35,7 +35,7 @@ export default function AccountScreen() {
         <Label>Langue / Language</Label>
         <Segmented
           value={locale}
-          onChange={(l) => { setLocale(l); save({ locale: l === 'en' ? 'en-CA' : 'fr-CA' }).catch(() => undefined); }}
+          onChange={setLocale}
           options={[{ value: 'fr', label: 'Français' }, { value: 'en', label: 'English' }]}
         />
       </Card>
