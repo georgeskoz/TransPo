@@ -61,7 +61,7 @@ export class DemoLive {
         id, service_type: parcel ? 'parcel' : 'taxi', status: 'requested', driver_id: null,
         pickup: { lat: 45.4255, lng: -75.6925 }, dropoff: parcel ? { lat: 45.4019, lng: -75.6835 } : { lat: 45.3225, lng: -75.6692 },
         pickup_address: 'Rideau Centre', dropoff_address: parcel ? 'Lansdowne Park' : 'Ottawa Airport (YOW)',
-        total_cents: parcel ? 1475 : 2854, payout_cents: parcel ? 1180 : 2283,
+        total_cents: parcel ? 1475 : 2854, payout_cents: parcel ? 1180 : 2283, rider_rating: { average: 4.8, count: 12 },
         parcel: parcel ? {
           size: 'small', is_express: false, proof_required: 'pin_or_photo', recipient_name: 'Marie',
           pickup_instructions: 'Comptoir du service à la clientèle, niveau 1', dropoff_instructions: 'Porte de côté, sonner deux fois',
@@ -132,7 +132,7 @@ export class DemoLive {
       parcel: parcel ? { size: parcel.size, is_express: false, proof_required: parcel.proof } : undefined,
     });
     this.emit({ type: 'trip', trip: this.public(this.trips.get(trip.id)!) });
-    this.later(3000, () => this.set(trip.id, 'matched', { driver_id: 'demo-driver', driver_location: start }));
+    this.later(3000, () => this.set(trip.id, 'matched', { driver_id: 'demo-driver', driver_location: start, driver_rating: { average: 4.9, count: 214 } }));
     for (let i = 1; i <= 4; i++) {
       this.later(3000 + i * 2000, () => {
         const f = i / 5;

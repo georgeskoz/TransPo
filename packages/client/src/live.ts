@@ -35,6 +35,10 @@ export interface LiveTrip {
     /** @deprecated same as dropoff_instructions. */
     instructions?: string | null;
   };
+  /** Rider messages, once a driver is assigned: the driver's average (one decimal; null until 3 ratings). */
+  driver_rating?: { average: number | null; count: number };
+  /** Driver messages: the customer's average (one decimal; null until 3 ratings). Never sent to riders. */
+  rider_rating?: { average: number | null; count: number };
   driver_location?: LatLng | null;
   /** Degrees clockwise from north, when the driver's phone reports it. */
   driver_heading?: number | null;

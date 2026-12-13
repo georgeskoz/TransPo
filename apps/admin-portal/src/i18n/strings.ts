@@ -16,7 +16,7 @@ const fr = {
   nav: {
     admin: 'TransPo · Admin', home: 'Tableau de bord', tariffs: 'Tarifs', trips: 'Courses', people: 'Clients', drivers: 'Chauffeurs',
     permits: 'Permis à vérifier', payments: 'Paiements', quebec: 'Québec', fees: 'Frais plateforme', settings: 'Paramètres',
-    signOut: 'Déconnexion', switchTo: 'English', switchLabel: 'Langue / Language', deliveries: 'Livraisons', staff: 'Personnel', live: 'Carte en direct', payouts: 'Versements', password: 'Mon mot de passe', accounting: 'Comptabilité', inspections: 'Inspections véhicules',
+    signOut: 'Déconnexion', switchTo: 'English', switchLabel: 'Langue / Language', deliveries: 'Livraisons', staff: 'Personnel', live: 'Carte en direct', payouts: 'Versements', password: 'Mon mot de passe', accounting: 'Comptabilité', ratings: 'Évaluations', inspections: 'Inspections véhicules',
   },
   groups: { ops: 'Opérations', drivers: 'Chauffeurs', money: 'Argent', compliance: 'Conformité', setup: 'Configuration' },
   shell: { menu: 'Menu', portal: 'Portail des opérations', builtBy: 'Propulsé et conçu par EzeTech Inc.', demoBadge: 'DÉMO', demoShort: 'Données fictives · rien n’est enregistré sur un serveur', demoBanner: 'Mode démo : données fictives, aucun serveur. Vos changements disparaissent quand la page est rechargée.' },
@@ -55,6 +55,15 @@ const fr = {
     permits: 'Permis',
     permitsHint: 'Documents des chauffeurs à approuver. Le taxi se déverrouille quand tout est vérifié.',
     systemStatus: 'État du système',
+  },
+  ratings: {
+    intro: 'Les chauffeurs et les clients dont la moyenne des 50 dernières évaluations est sous 4,0 (à partir de 5 évaluations), et les notes de 1 ou 2 étoiles des 30 derniers jours. Rien n’est bloqué automatiquement : appelez, ajoutez une note ou suspendez au besoin.',
+    drivers: 'Chauffeurs à surveiller', riders: 'Clients à surveiller', recent: 'Notes basses récentes (30 j)',
+    none: 'Personne sous le seuil.', noRecent: 'Aucune note de 1 ou 2 étoiles en 30 jours.',
+    cols: { name: 'Nom', average: 'Moyenne', count: 'Évaluations', low: 'Notes 1-2 ★', account: 'Compte', date: 'Date', rated: 'Évalué', by: 'Par', stars: 'Note', comment: 'Commentaire', trip: 'Course' },
+    ratedDriver: 'Chauffeur', ratedRider: 'Client', open: 'Fiche', trips: 'Courses', disabled: 'Désactivé', active: 'Actif',
+    low: 'Note basse', newRating: 'Nouveau', rating: 'Note', lowHint: 'Moyenne des 50 dernières évaluations sous 4,0',
+    ofDriver: 'Note du client au chauffeur :', ofRider: 'Note du chauffeur au client :', notRated: 'pas encore évaluée',
   },
   people: {
     intro: 'Retrouvez un client par téléphone (tel que dicté), courriel ou nom, puis ouvrez ses courses.',
@@ -534,7 +543,7 @@ const en: PortalStrings = {
   nav: {
     admin: 'TransPo · Admin', home: 'Dashboard', tariffs: 'Tariffs', trips: 'Trips', people: 'Riders', drivers: 'Drivers',
     permits: 'Permits to review', payments: 'Payments', quebec: 'Quebec', fees: 'Platform fees', settings: 'Settings',
-    signOut: 'Sign out', switchTo: 'Français', switchLabel: 'Langue / Language', deliveries: 'Deliveries', staff: 'Staff', live: 'Live map', payouts: 'Payouts', password: 'My password', accounting: 'Accounting', inspections: 'Vehicle inspections',
+    signOut: 'Sign out', switchTo: 'Français', switchLabel: 'Langue / Language', deliveries: 'Deliveries', staff: 'Staff', live: 'Live map', payouts: 'Payouts', password: 'My password', accounting: 'Accounting', ratings: 'Ratings', inspections: 'Vehicle inspections',
   },
   groups: { ops: 'Operations', drivers: 'Drivers', money: 'Money', compliance: 'Compliance', setup: 'Setup' },
   shell: { menu: 'Menu', portal: 'Operations portal', builtBy: 'Powered and built by EzeTech Inc.', demoBadge: 'DEMO', demoShort: 'Sample data · nothing is saved on a server', demoBanner: 'Demo mode: sample data, no server. Your changes disappear when the page is reloaded.' },
@@ -573,6 +582,15 @@ const en: PortalStrings = {
     permits: 'Permits',
     permitsHint: 'Driver documents to approve. Taxi unlocks when everything is verified.',
     systemStatus: 'System status',
+  },
+  ratings: {
+    intro: 'Drivers and riders whose average over their last 50 ratings is under 4.0 (from 5 ratings), and the 1 or 2 star ratings of the last 30 days. Nothing is blocked automatically: call, add a note or suspend if needed.',
+    drivers: 'Drivers to watch', riders: 'Riders to watch', recent: 'Recent low ratings (30 d)',
+    none: 'Nobody under the threshold.', noRecent: 'No 1 or 2 star ratings in 30 days.',
+    cols: { name: 'Name', average: 'Average', count: 'Ratings', low: '1-2 ★ ratings', account: 'Account', date: 'Date', rated: 'Rated', by: 'By', stars: 'Rating', comment: 'Comment', trip: 'Trip' },
+    ratedDriver: 'Driver', ratedRider: 'Rider', open: 'Profile', trips: 'Trips', disabled: 'Disabled', active: 'Active',
+    low: 'Low rating', newRating: 'New', rating: 'Rating', lowHint: 'Average of the last 50 ratings under 4.0',
+    ofDriver: 'Rider’s rating of the driver:', ofRider: 'Driver’s rating of the rider:', notRated: 'not rated yet',
   },
   people: {
     intro: 'Find a rider by phone (as dictated), email or name, then open their trips.',

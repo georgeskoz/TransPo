@@ -1,5 +1,5 @@
 import { logDriverEvent } from './driver-events';
-import { registerRatings } from './ratings';
+import { driverRatingSql, registerRatings, summary as ratingSummary } from './ratings';
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import pg from 'pg';
@@ -512,12 +512,13 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
               d.active_mode, d.created_at, d.tax_remitter,
               count(p.*) FILTER (WHERE p.verified_status = 'verified')::int AS documents_verified,
               count(p.*) FILTER (WHERE p.verified_status = 'pending')::int  AS documents_pending,
-              count(p.*) FILTER (WHERE p.verified_status = 'rejected')::int AS documents_rejected
+              count(p.*) FILTER (WHERE p.verified_status = 'rejected')::int AS documents_rejected,
+              ${driverRatingSql('d.id')} AS rating
          FROM drivers d JOIN users u ON u.id = d.user_id
          LEFT JOIN driver_permits p ON p.driver_id = d.id
         WHERE ($1::text IS NULL OR d.status = $1)
         GROUP BY d.id, u.id ORDER BY d.created_at DESC LIMIT 500`, [status ?? null]);
-    return rows;
+    return rows.map((r) => ({ ...r, rating: ratingSummary(r.rating) }));
   });
 
   app.post('/v1/admin/drivers/:id/status', async (req, reply) => {

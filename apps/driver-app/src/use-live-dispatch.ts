@@ -17,6 +17,8 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
   const [trips, setTrips] = useState<LiveTrip[]>([]);
   const [connected, setConnected] = useState(false);
   const [notice, setNotice] = useState<'offerExpired' | 'offerCancelled' | 'driverCancelledEnded' | 'driverCancelledRedispatched'>();
+  // Trips just finished, waiting for the driver to rate the customer (or skip).
+  const [toRate, setToRate] = useState<LiveTrip[]>([]);
   const conn = useRef<LiveConnection | null>(null);
   const current = useRef<LiveOffer | undefined>(undefined);
   const show = (o: LiveOffer | undefined) => { current.current = o; setOffer(o); };
@@ -99,7 +101,7 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
     const meter = taxi && status === 'completed' ? await tripMeterReading(trip.id) : null;
     const next = await api.updateTripStatus(trip.id, status, proof, meter ?? undefined);
     if (taxi && status === 'in_progress') await startTripMeter(trip.id);
-    if (status === 'completed') await clearTripMeter(trip.id);
+    if (status === 'completed') { await clearTripMeter(trip.id); setToRate((l) => [{ ...trip, ...next }, ...l.filter((x) => x.id !== trip.id)].slice(0, 3)); }
     setTrips((list) => list.map((t) => (t.id === next.id ? { ...t, ...next } : t)).filter(isActive));
   }, [api]);
 
@@ -111,5 +113,7 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
     setTrips((list) => list.filter((t) => t.id !== trip.id));
   }, [api]);
 
-  return { offer, trips, connected, notice, respond, advance, cancel, gps };
+  const rated = useCallback((tripId: string) => setToRate((l) => l.filter((x) => x.id !== tripId)), []);
+
+  return { offer, trips, connected, notice, respond, advance, cancel, gps, toRate, rated };
 }

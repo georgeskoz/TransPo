@@ -115,7 +115,8 @@ function DriverProfile() {
         <div className="kpi"><div className="label">{x.kpi.trips}</div><div className="value">{p.stats.completed_30d}</div><div className="hint">{x.tripsHint(p.stats.completed, p.stats.cancelled_30d)}</div></div>
         <div className="kpi"><div className="label">{x.kpi2.rating}</div>
           <div className="value">{rating?.average != null ? `${num(rating.average, 2)} ★` : x.noRating}</div>
-          <div className="hint">{x.ratingHint(rating?.count ?? 0, rating?.count_30d ?? 0)}</div></div>
+          <div className="hint">{x.ratingHint(rating?.count ?? 0, rating?.count_30d ?? 0)}</div>
+          {rating?.low ? <div className="hint"><span className="pill" style={{ background: "#fde2e1" }} title={t.ratings.lowHint}>{t.ratings.low}</span></div> : null}</div>
         <div className="kpi"><div className="label">{x.kpi2.acceptance}</div>
           <div className="value">{offers?.offered ? pct(offers.acceptance_rate) : x.noOffers}</div>
           {offers?.offered ? <div className="hint">{x.offersHint(offers.accepted, offers.declined, offers.missed)}</div> : null}</div>
