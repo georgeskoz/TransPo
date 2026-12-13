@@ -137,6 +137,22 @@ function km(a: [string, number, number], b: [string, number, number]) {
 
 const ACTIVE: TripStatusName[] = ["requested", "matched", "arrived", "in_progress"];
 
+/** Demo: why a cancelled trip was cancelled. Some by the rider, some by the driver (no-show, rider asked). */
+const DEMO_RIDER_REASONS = ["driver_late", "already_left", "changed_plans", "driver_low_rating", "waited_too_long", "other"] as const;
+function demoCancel(n: number, status: string, req: number, driver: { id: string; name: string | null } | null): Pick<DemoTrip, "cancel_reason" | "cancel_reason_by" | "cancellations"> {
+  if (status !== "cancelled") return { cancel_reason: null, cancel_reason_by: null, cancellations: [] };
+  const byDriver = !!driver && n % 4 === 1;
+  const reason = byDriver ? (n % 8 === 1 ? "rider_no_show" : "rider_asked") : DEMO_RIDER_REASONS[n % DEMO_RIDER_REASONS.length]!;
+  const note = reason === "other" ? "Rendez-vous annulé" : null;
+  return {
+    cancel_reason: reason, cancel_reason_by: byDriver ? "driver" : "rider",
+    cancellations: [{
+      cancelled_by: byDriver ? "driver" : "rider", reason, note, trip_status: reason === "rider_no_show" ? "arrived" : driver ? "matched" : "requested",
+      outcome: "cancelled", created_at: new Date(req + 5 * 60_000).toISOString(), driver_id: driver?.id ?? null, driver_name: driver?.name ?? null,
+    }],
+  };
+}
+
 function makeTrips(): DemoTrip[] {
   const out: DemoTrip[] = [];
   const approved = drivers.filter((d) => d.status === "approved");
@@ -193,6 +209,7 @@ function makeTrips(): DemoTrip[] {
         rider_id: rider.id, rider_name: rider.full_name, rider_phone: rider.phone,
         driver_id: driver?.id ?? null, driver_name: driver?.full_name ?? null, driver_phone: driver?.phone ?? null,
         disputed, refunded_cents: refunded, staff_actions: [],
+        ...demoCancel(n, status, req, driver ? { id: driver.id, name: driver.full_name } : null),
         payment_status: done ? "captured" : status === "cancelled" ? "cancelled" : status === "requested" ? "pending" : "authorized",
         vehicle: driver?.vehicle ?? null,
         parcel: parcel ? {

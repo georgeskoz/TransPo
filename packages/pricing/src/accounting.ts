@@ -41,6 +41,11 @@ export interface LedgerEntry {
   tax_remitter: TaxRemitter;
   /** captured / succeeded / pending / failed (charges, refunds); sent / held / failed (payouts). */
   status: string;
+  /**
+   * The Stripe account the money moved in: 'taxi' (the main account) or 'parcel' (the separate
+   * deliveries account). Missing on old rows = 'taxi'. Each account is reconciled on its own.
+   */
+  stripe_account?: 'taxi' | 'parcel';
   /** Stripe id the entry matches: charge (ch_), refund (re_), transfer (tr_; for a reversal, the transfer reversed). */
   stripe_id: string | null;
   /** What the rider's card was charged (+) or refunded (-). 0 for payouts. */
@@ -126,7 +131,7 @@ export function scaleParts(p: ChargeParts, ratio: number, targetGross: number): 
 
 export const grossOf = (p: ChargeParts) => p.fare_cents + p.reg_fees_cents + taxSum(p.fare_tax) + taxSum(p.fee_tax) + p.tip_cents;
 
-type Base = Pick<LedgerEntry, 'trip_id' | 'service_type' | 'market' | 'operator_code' | 'driver_id' | 'driver_name' | 'tax_remitter'>;
+type Base = Pick<LedgerEntry, 'trip_id' | 'service_type' | 'market' | 'operator_code' | 'driver_id' | 'driver_name' | 'tax_remitter' | 'stripe_account'>;
 const zero = { gross_cents: 0, fare_cents: 0, reg_fees_cents: 0, fare_tax: noTax(), fee_tax: noTax(), tip_cents: 0, platform_fee_cents: 0, platform_fee_tax: noTax(), driver_cents: 0, absorbed_cents: 0, paid_out_cents: 0 };
 
 /** A captured payment as a ledger entry. */
@@ -458,11 +463,11 @@ export function ledgerCsv(entries: LedgerEntry[]): string {
   return csv([
     ['date', 'id', 'type', 'paiement', 'statut', 'course', 'service', 'marche', 'exploitant', 'chauffeur', 'qui_remet_taxes', 'stripe',
       'montant_carte', 'course_avant_taxes', 'redevance', 'tps', 'tvq', 'tvh', 'tps_redevance', 'tvq_redevance', 'pourboire',
-      'frais_transpo', 'tps_frais_transpo', 'tvq_frais_transpo', 'tvh_frais_transpo', 'part_chauffeur', 'assume_par_transpo', 'verse_au_chauffeur'],
+      'frais_transpo', 'tps_frais_transpo', 'tvq_frais_transpo', 'tvh_frais_transpo', 'part_chauffeur', 'assume_par_transpo', 'verse_au_chauffeur', 'compte_stripe'],
     ...entries.map((e) => [e.day, e.id, e.kind, e.payment_kind, e.status, e.trip_id, e.service_type, e.market, e.operator_code, e.driver_name, e.tax_remitter, e.stripe_id,
       dollars(e.gross_cents), dollars(e.fare_cents), dollars(e.reg_fees_cents), dollars(e.fare_tax.GST), dollars(e.fare_tax.QST), dollars(e.fare_tax.HST),
       dollars(e.fee_tax.GST), dollars(e.fee_tax.QST), dollars(e.tip_cents), dollars(e.platform_fee_cents),
-      dollars(e.platform_fee_tax.GST), dollars(e.platform_fee_tax.QST), dollars(e.platform_fee_tax.HST), dollars(e.driver_cents), dollars(e.absorbed_cents), dollars(e.paid_out_cents)]),
+      dollars(e.platform_fee_tax.GST), dollars(e.platform_fee_tax.QST), dollars(e.platform_fee_tax.HST), dollars(e.driver_cents), dollars(e.absorbed_cents), dollars(e.paid_out_cents), e.stripe_account ?? 'taxi']),
   ]);
 }
 

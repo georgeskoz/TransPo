@@ -31,6 +31,7 @@ import { purgeExpiredAccounts, registerAccountDeletion, retryPendingExternal } f
 import { storeFromEnv, type ObjectStore } from './storage';
 import { PaymentsService, type MeterReading, type PaymentsConfig, type TripRow as PaymentTripRow } from './payments/service';
 import { paymentsConfigFromEnv, platformFeeRate } from './payments/config';
+import type { StripeAccountKey } from './payments/gateway';
 import { paymentErrorResponse, registerPayments } from './payments/routes';
 import { Notifier, pushSenderFromEnv, type PushSender } from './push';
 import { RoutingUnavailableError, routingFromEnv, type RouteProvider } from './routing';
@@ -414,16 +415,16 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   registerAdminPeople(app, { db: opts.db });
   registerRatings(app, { db: opts.db });
   registerAdminLive(app, { db: opts.db, hub: live.hub });
-  registerPayoutsReport(app, { db: opts.db });
+  registerPayoutsReport(app, { db: opts.db, accounts: () => payments?.accountInfo() ?? [] });
   registerAccounting(app, {
-    db: opts.db, gateway: () => payments?.gateway ?? null,
+    db: opts.db, payments: () => payments,
     defaultRemitter: (market) => payments?.remitterForCode(market) ?? 'driver',
   });
   registerAdminDispatch(app, { db: opts.db, hub: live.hub, dispatcher: live.dispatcher, payments });
   registerConsents(app, { db: opts.db });
   registerContactChange(app, { db: opts.db, auth });
   const deletionDeps = {
-    db: opts.db, auth, store, hub: live.hub, gateway: () => payments?.gateway ?? null,
+    db: opts.db, auth, store, hub: live.hub, gateway: (account?: StripeAccountKey) => payments?.gatewayFor(account) ?? null,
     log: (m: string, e?: unknown) => app.log.warn(e ?? {}, m),
   };
   registerAccountDeletion(app, deletionDeps);

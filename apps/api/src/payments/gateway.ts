@@ -4,6 +4,14 @@
  * this interface, never to the Stripe SDK directly.
  */
 
+/**
+ * Which Stripe account a payment, a rider's saved cards or a driver's payout account belong to.
+ * 'taxi' is the main account (STRIPE_SECRET_KEY...). 'parcel' is the separate deliveries account
+ * (STRIPE_PARCEL_SECRET_KEY...); without it, deliveries use the main account too.
+ */
+export type StripeAccountKey = 'taxi' | 'parcel';
+export const STRIPE_ACCOUNT_KEYS: readonly StripeAccountKey[] = ['taxi', 'parcel'];
+
 export type IntentStatus = 'requires_action' | 'authorized' | 'captured' | 'cancelled' | 'failed';
 
 export interface IntentResult {
@@ -102,6 +110,9 @@ export interface PaymentGateway {
    * in [from, to), for reconciliation in the accounting pages. Optional: null when the provider can't list them.
    */
   listBalanceTransactions?(from: Date, to: Date): Promise<BalanceTxn[]>;
+
+  /** Which Stripe account the key opens (shown in admin Paramètres so staff can see which is which). */
+  describeAccount?(): Promise<{ id: string; name: string | null; email: string | null; livemode: boolean }>;
 
   /** Verifies a webhook's signature and decodes it. Throws GatewayError('bad_signature') if forged. */
   parseWebhook(rawBody: Buffer, signature: string | undefined): GatewayEvent;

@@ -42,7 +42,7 @@ const TRIP_ROW = `
          t.customer_id AS rider_id, ru.full_name AS rider_name, ru.phone_e164 AS rider_phone,
          t.driver_id, du.full_name AS driver_name, du.phone_e164 AS driver_phone,
          COALESCE(pay.disputed, false) AS disputed, COALESCE(pay.refunded_cents, 0)::int AS refunded_cents,
-         pay.status AS payment_status
+         pay.status AS payment_status, cx.reason AS cancel_reason, cx.cancelled_by AS cancel_reason_by
     FROM trips t
     JOIN users ru ON ru.id = t.customer_id
     LEFT JOIN drivers d ON d.id = t.driver_id
@@ -51,7 +51,10 @@ const TRIP_ROW = `
       SELECT bool_or(p.disputed) AS disputed, sum(p.refunded_cents) AS refunded_cents,
              (array_agg(p.status ORDER BY p.kind = 'fare' DESC))[1] AS status
         FROM payments p WHERE p.trip_id = t.id
-    ) pay ON true`;
+    ) pay ON true
+    LEFT JOIN LATERAL (
+      SELECT c.reason, c.cancelled_by FROM trip_cancellations c WHERE c.trip_id = t.id AND c.outcome = 'cancelled' ORDER BY c.created_at DESC LIMIT 1
+    ) cx ON t.status = 'cancelled'`;
 
 export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
   const { db } = deps;
@@ -122,6 +125,11 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
          LEFT JOIN drivers fd ON fd.id = a.from_driver_id LEFT JOIN users fu ON fu.id = fd.user_id
          LEFT JOIN drivers td ON td.id = a.to_driver_id LEFT JOIN users tu ON tu.id = td.user_id
         WHERE a.trip_id = $1 ORDER BY a.created_at`, [id])).rows;
+    // Rider and driver cancels with their reasons; a driver's cancel may have sent the trip back to dispatch.
+    const cancellations = (await db.query(
+      `SELECT c.cancelled_by, c.reason, c.note, c.trip_status, c.outcome, c.created_at, c.driver_id, u.full_name AS driver_name
+         FROM trip_cancellations c LEFT JOIN drivers d ON d.id = c.driver_id LEFT JOIN users u ON u.id = d.user_id
+        WHERE c.trip_id = $1 ORDER BY c.created_at`, [id])).rows;
     const trail = (await db.query(
       `SELECT count(*)::int AS points, min(recorded_at) AS first_at, max(recorded_at) AS last_at FROM trip_locations WHERE trip_id = $1`, [id])).rows[0];
     return {
@@ -137,6 +145,7 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
       ratings: { of_driver: extra.rider_rated_driver ?? null, of_rider: extra.driver_rated_rider ?? null },
       trail,
       staff_actions: staffActions,
+      cancellations,
     };
   });
 

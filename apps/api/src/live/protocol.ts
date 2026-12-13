@@ -17,6 +17,8 @@ export interface LiveTrip {
   total_cents: number;
   /** Driver messages only. */
   payout_cents?: number;
+  /** Who cancelled, once the trip is cancelled. */
+  cancelled_by?: 'rider' | 'driver' | 'staff' | 'system';
   parcel?: {
     /** Tier the parcel was priced and dispatched at (weight can raise the size the sender picked). */
     size: 'small' | 'medium' | 'large';

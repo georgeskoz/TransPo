@@ -34,6 +34,7 @@ export interface TripRow {
   /** {average, count}: the driver's (shown to the rider) and the customer's (shown to the driver). */
   driver_rating?: { average: number | string | null; count: number | string } | null;
   rider_rating?: { average: number | string | null; count: number | string } | null;
+  cancelled_by?: 'rider' | 'driver' | 'staff' | 'system' | null;
 }
 
 const TRIP_SQL = `
@@ -44,7 +45,7 @@ const TRIP_SQL = `
          (t.quote->'driver_payout'->>'net_to_driver_cents')::int AS payout_cents,
          COALESCE(p.tier, p.size) AS parcel_size, p.is_express, p.recipient_name, p.instructions,
          p.pickup_instructions, p.proof_required, p.is_heavy, p.pod_method, p.delivered_at,
-         t.charged_cents,
+         t.charged_cents, t.cancelled_by,
          (SELECT status FROM payments WHERE trip_id = t.id AND kind = 'fare') AS fare_status,
          EXISTS (SELECT 1 FROM payments WHERE trip_id = t.id AND kind = 'tip') AS has_tip,
          CASE WHEN t.driver_id IS NOT NULL THEN ${driverRatingSql('t.driver_id')} END AS driver_rating,
@@ -71,6 +72,7 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
   // Each side sees the other's average (one decimal, null = new); never the comments.
   if (audience === 'driver' && r.rider_rating != null) t.rider_rating = publicRating(r.rider_rating);
   if (audience === 'rider' && r.driver_id && r.driver_rating != null) t.driver_rating = publicRating(r.driver_rating);
+  if (r.status === 'cancelled' && r.cancelled_by) t.cancelled_by = r.cancelled_by;
   if (audience === 'rider' && r.driver_id && driverLocation !== undefined) t.driver_location = driverLocation;
   if (audience === 'rider' && r.status === 'completed') {
     // Tips come after the ride, on the card that paid the fare; rides paid outside the app get none.

@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Linking, Pressable, Text, View } from 'react-native';
-import { Banner, Button, Card, RatingBadge, colors } from '@transpo/ui';
-import { errorText, km, money } from '@transpo/client';
+import { Banner, Button, CancelReasonPicker, Card, RatingBadge, colors } from '@transpo/ui';
+import { errorText, km, money, riderReasonsFor, type RiderCancelReason } from '@transpo/client';
 import { useApp } from './app-context';
 import { MapPreview } from './map';
 import { TipPrompt } from './tip';
@@ -15,6 +15,7 @@ export function TripTracker({ id }: { id: string }) {
   const { s, api, live, liveConnected, trips, cancelTrip, loadTrail, pushState, locale } = useApp();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  const [asking, setAsking] = useState(false);
   const trip = live[id];
   const status = trip?.status ?? trips.find((x) => x.id === id)?.status ?? 'requested';
   const onTheRoad = ON_THE_ROAD.includes(status);
@@ -22,10 +23,12 @@ export function TripTracker({ id }: { id: string }) {
   useEffect(() => { if (onTheRoad && !api.demo) loadTrail(id).catch(() => undefined); }, [id, onTheRoad, api.demo, loadTrail]);
   const tone = status === 'unfulfilled' || status === 'cancelled' ? colors.danger : status === 'completed' ? colors.parcel : colors.brand;
 
-  async function cancel() {
+  // Cancelling asks why first (driver late, low rating, already left, ...). No fee.
+  async function cancel(reason: RiderCancelReason, note?: string) {
     setBusy(true); setError(undefined);
-    try { await cancelTrip(id); } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
+    try { await cancelTrip(id, reason, note); setAsking(false); } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
   }
+  const canCancel = CANCELLABLE.includes(status);
 
   return (
     <Card style={{ borderColor: tone, borderWidth: 2 }}>
@@ -34,6 +37,7 @@ export function TripTracker({ id }: { id: string }) {
         <Text style={{ fontSize: 18, fontWeight: '800' }}>{s.tripStatus[status]}</Text>
       </View>
       {trip?.driver_rating && ON_THE_ROAD.includes(status) ? <RatingBadge label={s.driverRating} rating={trip.driver_rating} s={s} locale={locale} /> : null}
+      {status === 'cancelled' && trip?.cancelled_by === 'driver' ? <Text style={{ color: colors.muted }}>{s.cancelledByDriver}</Text> : null}
       {status === 'matched' && trip?.eta_sec != null ? (
         <Text style={{ fontSize: 16 }}>{s.etaMinutes} {Math.max(1, Math.round(trip.eta_sec / 60))} {s.minutes}</Text>
       ) : null}
@@ -69,8 +73,23 @@ export function TripTracker({ id }: { id: string }) {
         </Pressable>
       ) : null}
       {!api.demo && !liveConnected ? <Banner tone="warn" text={s.liveOffline} /> : null}
-      {error ? <Banner tone="danger" text={error} /> : null}
-      {CANCELLABLE.includes(status) ? <Button variant="secondary" title={s.cancelTrip} onPress={cancel} loading={busy} /> : null}
+      {canCancel && asking ? (
+        <CancelReasonPicker
+          title={s.cancelWhy}
+          reasons={riderReasonsFor(status).map((code) => ({ code, label: s.cancelReasons.rider[code] }))}
+          hint={() => s.cancelNoFee}
+          noteLabel={s.cancelNote} noteOptionalLabel={s.cancelNoteOptional} confirmLabel={s.cancelConfirm} keepLabel={s.keepTrip}
+          pickReasonText={s.cancelPickReason} noteNeededText={s.cancelNoteNeeded}
+          busy={busy} error={error}
+          onConfirm={(code, note) => { void cancel(code, note); }}
+          onKeep={() => { setAsking(false); setError(undefined); }}
+        />
+      ) : (
+        <>
+          {error ? <Banner tone="danger" text={error} /> : null}
+          {canCancel ? <Button variant="secondary" title={s.cancelTrip} onPress={() => setAsking(true)} /> : null}
+        </>
+      )}
     </Card>
   );
 }

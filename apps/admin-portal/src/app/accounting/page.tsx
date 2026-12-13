@@ -49,13 +49,16 @@ function Accounting() {
   const [market, setMarket] = useState("CA-QC");
   const [service, setService] = useState<"" | "taxi" | "parcel">("");
   const [group, setGroup] = useState<"day" | "month">("day");
+  // Stripe tab: which Stripe account to reconcile (rides and deliveries may have separate accounts).
+  const [account, setAccount] = useState<"taxi" | "parcel">("taxi");
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [data, setData] = useState<{ summary?: AccountingSummary; tax?: AccountingTax; drivers?: AccountingDrivers; statement?: AccountingStatement; ledger?: AccountingLedger; stripe?: AccountingStripe }>({});
 
   const q: AccountingQuery = useMemo(() => ({
     from: range[0], to: addDays(range[1], 1), market: market || undefined, service: service || undefined, group, driver,
-  }), [range, market, service, group, driver]);
+    account: tab === "stripe" ? account : undefined,
+  }), [range, market, service, group, driver, tab, account]);
 
   const go = (next: { tab?: Tab; driver?: string | null }) => {
     const p = new URLSearchParams(sp.toString());
@@ -126,7 +129,7 @@ function Accounting() {
       {tab === "drivers" && !driver ? <Drivers data={data.drivers} fmt={$} open={(id) => go({ driver: id })} /> : null}
       {tab === "drivers" && driver ? <Statement data={data.statement} fmt={$} day={day} range={range} back={() => go({ driver: null })} /> : null}
       {tab === "ledger" ? <Ledger data={data.ledger} fmt={$} day={day} /> : null}
-      {tab === "stripe" ? <Stripe data={data.stripe} fmt={$} day={day} /> : null}
+      {tab === "stripe" ? <Stripe data={data.stripe} fmt={$} day={day} account={account} setAccount={setAccount} /> : null}
     </>
   );
 }
@@ -318,14 +321,27 @@ function Ledger({ data, fmt, day }: { data?: AccountingLedger; fmt: Fmt; day: (s
   );
 }
 
-function Stripe({ data, fmt, day }: { data?: AccountingStripe; fmt: Fmt; day: (s: string) => string }) {
+function Stripe({ data, fmt, day, account, setAccount }: { data?: AccountingStripe; fmt: Fmt; day: (s: string) => string; account: "taxi" | "parcel"; setAccount: (a: "taxi" | "parcel") => void }) {
   const { t } = useLang();
   const x = t.accounting, st = x.stripe, s = x.statement;
   const problems = data?.rows.filter((r) => r.status !== "ok") ?? [];
   const [showOk, setShowOk] = useState(false);
   const rows = showOk ? data?.rows ?? [] : problems;
+  const accounts = data?.accounts ?? [];
   return (
     <>
+      {accounts.length > 1 ? (
+        <div className="card no-print">
+          <div className="row" style={{ alignItems: "center", gap: 8 }}>
+            <strong>{st.account}</strong>
+            {accounts.map((a) => (
+              <button key={a.key} className={a.key === account ? undefined : "secondary"} onClick={() => setAccount(a.key)}>
+                {st.accounts[a.key]}{a.label ? ` · ${a.label}` : ""}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
       {data ? (
         <div className="kpis">
           <div className="kpi"><div className="label">{st.st.ok}</div><div className="value">{data.counts.ok}</div></div>

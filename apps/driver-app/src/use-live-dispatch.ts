@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 import * as Location from 'expo-location';
-import { applyTripMessage, isActive, type LiveConnection, type LiveServerMessage, type LiveTrip, type LocationFix, type Strings, type TransPoClient } from '@transpo/client';
+import { applyTripMessage, isActive, type DriverCancelReason, type LiveConnection, type LiveServerMessage, type LiveTrip, type LocationFix, type Strings, type TransPoClient } from '@transpo/client';
 import { colors } from '@transpo/ui';
 import { setForegroundSink, startTracking, stopTracking, toFix, type TrackingState } from './background-location';
 import { clearTripMeter, feedTripMeter, setMeterRelay, startTripMeter, tripMeterReading } from './trip-meter';
@@ -16,7 +16,7 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
   const [offer, setOffer] = useState<LiveOffer>();
   const [trips, setTrips] = useState<LiveTrip[]>([]);
   const [connected, setConnected] = useState(false);
-  const [notice, setNotice] = useState<'offerExpired' | 'offerCancelled'>();
+  const [notice, setNotice] = useState<'offerExpired' | 'offerCancelled' | 'driverCancelledEnded' | 'driverCancelledRedispatched'>();
   // Trips just finished, waiting for the driver to rate the customer (or skip).
   const [toRate, setToRate] = useState<LiveTrip[]>([]);
   const conn = useRef<LiveConnection | null>(null);
@@ -105,7 +105,15 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
     setTrips((list) => list.map((t) => (t.id === next.id ? { ...t, ...next } : t)).filter(isActive));
   }, [api]);
 
+  /** Cancel before pickup with a reason: the trip ends, or goes to another driver. */
+  const cancel = useCallback(async (trip: LiveTrip, reason: DriverCancelReason, note?: string) => {
+    const r = await api.driverCancelTrip(trip.id, reason, note);
+    await clearTripMeter(trip.id);
+    setNotice(r.outcome === 'cancelled' ? 'driverCancelledEnded' : 'driverCancelledRedispatched');
+    setTrips((list) => list.filter((t) => t.id !== trip.id));
+  }, [api]);
+
   const rated = useCallback((tripId: string) => setToRate((l) => l.filter((x) => x.id !== tripId)), []);
 
-  return { offer, trips, connected, notice, respond, advance, gps, toRate, rated };
+  return { offer, trips, connected, notice, respond, advance, cancel, gps, toRate, rated };
 }

@@ -121,7 +121,7 @@ function DriverProfile() {
           {offers?.offered ? <div className="hint">{x.offersHint(offers.accepted, offers.declined, offers.missed)}</div> : null}</div>
         <div className={`kpi${(p.stats.cancellation_rate ?? 0) > 0.15 ? " alert" : ""}`}><div className="label">{x.kpi2.cancellation}</div>
           <div className="value">{pct(p.stats.cancellation_rate)}</div>
-          <div className="hint">{x.cancelHint(p.stats.cancelled_by_rider_30d ?? 0, p.stats.cancelled_by_staff_30d ?? 0)}</div></div>
+          <div className="hint">{x.cancelHint(p.stats.cancelled_by_rider_30d ?? 0, p.stats.cancelled_by_driver_30d ?? 0, p.stats.cancelled_by_staff_30d ?? 0)}</div></div>
         <div className="kpi"><div className="label">{x.kpi2.hours}</div>
           <div className="value">{hrs(online?.online_7d_s ?? 0)}</div>
           <div className="hint">{online?.on_shift ? <strong>{x.onShift} · </strong> : null}{x.hoursHint(hrs(online?.online_30d_s ?? 0), online?.shifts_30d ?? 0)}</div></div>
@@ -229,7 +229,7 @@ function DriverProfile() {
                   <td>{r.pickup_address ?? "—"}<br /><span className="sub">→ {r.dropoff_address ?? "—"}</span></td>
                   <td>{r.rider_name ?? "—"}</td>
                   <td><span className={`status ${r.status}`}>{t.trips.status[r.status] ?? r.status}</span>
-                    {r.cancelled_by ? <><br /><span className="sub">{x.cancelledBy[r.cancelled_by]}</span></> : null}</td>
+                    {r.cancelled_by ? <><br /><span className="sub">{x.cancelledBy[r.cancelled_by]}{r.cancel_reason ? ` · ${t.cancel.reasons[r.cancel_reason] ?? r.cancel_reason}` : ""}</span></> : null}</td>
                   <td>{r.status === "completed" ? $(r.amount_cents) : "—"}</td>
                   <td>{r.status === "completed" && p.payouts ? $(r.fee_cents) : "—"}</td>
                   <td>{r.tip_cents ? $(r.tip_cents) : "—"}</td>
@@ -241,6 +241,8 @@ function DriverProfile() {
           </table>
         </div>
       ) : null}
+
+      {tab === "trips" && p.cancellations ? <Cancellations c={p.cancellations} /> : null}
 
       {tab === "money" && p.payouts ? (
         <>
@@ -270,13 +272,16 @@ function DriverProfile() {
             </div>
             <div className="card">
               <div className="card-head"><h2>{x.payoutAccount}</h2></div>
-              {p.payout_account ? (
-                <>
-                  <p style={{ marginTop: 0 }}><span className={`status ${p.payout_account.payouts_enabled && p.payout_account.transfers_active ? "in_progress" : "requested"}`}>
-                    {p.payout_account.payouts_enabled && p.payout_account.transfers_active ? x.payoutReady : x.payoutNotReady}</span></p>
-                  {p.payout_account.requirements_due.length ? <p className="sub">{x.requirements(p.payout_account.requirements_due.join(", "))}</p> : null}
-                </>
-              ) : <p className="sub" style={{ margin: 0 }}>{x.noPayoutAccount}</p>}
+              {(p.payout_accounts?.length ? p.payout_accounts : p.payout_account ? [{ ...p.payout_account, stripe_account: "taxi" as const }] : []).map((a, _i, all) => (
+                <div key={a.stripe_account}>
+                  {/* Rides and deliveries may be paid from two separate Stripe accounts: one payout account each. */}
+                  {all.length > 1 || a.stripe_account === "parcel" ? <strong>{x.payoutAccountFor[a.stripe_account]}</strong> : null}
+                  <p style={{ marginTop: 0 }}><span className={`status ${a.payouts_enabled && a.transfers_active ? "in_progress" : "requested"}`}>
+                    {a.payouts_enabled && a.transfers_active ? x.payoutReady : x.payoutNotReady}</span></p>
+                  {a.requirements_due.length ? <p className="sub">{x.requirements(a.requirements_due.join(", "))}</p> : null}
+                </div>
+              ))}
+              {!p.payout_account && !p.payout_accounts?.length ? <p className="sub" style={{ margin: 0 }}>{x.noPayoutAccount}</p> : null}
             </div>
           </div>
           <div className="card">
@@ -360,4 +365,50 @@ function DriverProfile() {
 
 export default function DriverPage() {
   return <Suspense><DriverProfile /></Suspense>;
+}
+
+/** Cancels by reason (this driver's own, and riders' on their trips) and the latest ones, to spot patterns. */
+function Cancellations({ c }: { c: NonNullable<AdminDriverProfile["cancellations"]> }) {
+  const { lang, t } = useLang();
+  const x = t.cancel;
+  const when = (v: string) => new Date(v).toLocaleString(tag(lang), { dateStyle: "short", timeStyle: "short" });
+  const counts = (title: string, m: Record<string, number>) => {
+    const rows = Object.entries(m).sort((a, b) => b[1] - a[1]);
+    return (
+      <div style={{ flex: "1 1 220px" }}>
+        <h3>{title}</h3>
+        {rows.length ? (
+          <table><tbody>{rows.map(([k, n]) => <tr key={k}><td>{x.reasons[k] ?? k}</td><td style={{ textAlign: "right" }}><strong>{x.count(n)}</strong></td></tr>)}</tbody></table>
+        ) : <p className="sub">{x.none}</p>}
+      </div>
+    );
+  };
+  return (
+    <div className="card">
+      <h2>{x.title}</h2>
+      <p className="sub" style={{ marginTop: 0 }}>{x.patternHint}</p>
+      <div className="row" style={{ gap: 24, flexWrap: "wrap", alignItems: "flex-start" }}>
+        {counts(x.byDriver30, c.by_driver_30d)}
+        {counts(x.byRider30, c.by_rider_30d)}
+        {counts(x.byDriverAll, c.by_driver_all)}
+      </div>
+      {c.recent.length ? (
+        <>
+          <h3>{x.recent}</h3>
+          <table>
+            <thead><tr><th>{x.cols.date}</th><th>{x.cols.who}</th><th>{x.cols.reason}</th><th>{x.cols.note}</th><th>{x.cols.outcome}</th><th>{x.cols.trip}</th></tr></thead>
+            <tbody>
+              {c.recent.map((r, i) => (
+                <tr key={i}>
+                  <td>{when(r.created_at)}</td><td>{x.who[r.cancelled_by]}</td><td>{x.reasons[r.reason] ?? r.reason}</td>
+                  <td>{r.note ?? "—"}</td><td>{x.outcome[r.outcome]}</td>
+                  <td>{r.trip_id ? <Link href={`/trips?id=${r.trip_id}`}><code>{r.trip_id.slice(0, 8)}</code></Link> : "—"}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      ) : null}
+    </div>
+  );
 }

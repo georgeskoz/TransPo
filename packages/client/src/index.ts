@@ -16,8 +16,10 @@ export * from './errors';
 export * from './format';
 export * from './live';
 export * from './legal';
+export * from './cancel-reasons';
 import { connectLive, type LiveConnection, type LiveHandlers, type LiveTrip, type LocationFix } from './live';
 import { DemoLive } from './demo-live';
+import { driverCancelEndsTrip, type CancelReason, type DriverCancelReason, type RiderCancelReason } from './cancel-reasons';
 
 export type { LatLng } from '@transpo/geo';
 
@@ -202,9 +204,42 @@ export interface TripPayment {
   amount_cents: number;
   client_secret?: string;
   failure_code?: string;
+  /** The Stripe account holding the payment ('parcel' = the separate deliveries account). */
+  stripe_account?: StripeAccountKey;
+  /** With requires_action: the publishable key to run 3-D Secure with (the payment's own account). */
+  publishable_key?: string | null;
 }
 
-export interface PaymentsConfig { enabled: boolean; provider: 'stripe' | 'fake' | null; publishable_key: string | null }
+/**
+ * Which Stripe account: 'taxi' is the main one (rides, and deliveries too when there is only one);
+ * 'parcel' is the separate deliveries account.
+ */
+export type StripeAccountKey = 'taxi' | 'parcel';
+export interface PaymentAccount {
+  key: StripeAccountKey;
+  /** The services paid through it. */
+  services: ServiceType[];
+  provider: 'stripe' | 'fake';
+  publishable_key: string | null;
+  /** Who owns it (company name), when the server sets one. */
+  label: string | null;
+}
+
+export interface PaymentsConfig {
+  enabled: boolean; provider: 'stripe' | 'fake' | null; publishable_key: string | null;
+  /** One per Stripe account. Two when rides and deliveries are paid through separate accounts. */
+  accounts?: PaymentAccount[];
+}
+
+/** Staff view of a Stripe account (admin Paramètres). Never holds a key. */
+export interface StaffPaymentAccount {
+  key: StripeAccountKey; services: ServiceType[]; provider: 'stripe' | 'fake'; label: string | null;
+  mode: 'test' | 'live' | 'fake'; publishable_key_set: boolean;
+  stripe_account_id: string | null; stripe_name: string | null; stripe_email: string | null;
+  webhook_secret_set: boolean | null; connect_webhook_secret_set: boolean | null;
+  /** Stripe could not be reached with this key. */
+  error: string | null;
+}
 
 export interface SavedCard { id: string; brand: string; last4: string; exp_month: number; exp_year: number; is_default: boolean }
 
@@ -212,6 +247,7 @@ export interface SavedCard { id: string; brand: string; last4: string; exp_month
 export interface CardSetup {
   provider: 'stripe' | 'fake';
   publishable_key: string | null;
+  stripe_account?: StripeAccountKey;
   customer_id: string;
   setup_intent_client_secret: string;
   customer_session_client_secret: string | null;
@@ -351,7 +387,7 @@ export interface PlatformFeeReport {
 }
 
 /** Accounting pages (Comptabilité): local dates, `to` exclusive; market CA-QC also matches CA-QC-GATINEAU. */
-export interface AccountingQuery { from: string; to: string; market?: string; driver?: string; service?: ServiceType; group?: 'day' | 'month' }
+export interface AccountingQuery { from: string; to: string; market?: string; driver?: string; service?: ServiceType; group?: 'day' | 'month'; account?: StripeAccountKey }
 export type AccountingCsvKind = 'summary' | 'ledger' | 'journal' | 'tax' | 'drivers' | 'stripe';
 export interface AccountingSummary { from: string; to: string; group: 'day' | 'month'; rows: SummaryRow[]; total: SummaryRow; markets: string[] }
 export interface AccountingTax { from: string; to: string; lines: TaxLine[]; transpo_total: TaxAmounts; drivers_total: TaxAmounts; reg_fees_cents: number }
@@ -363,7 +399,11 @@ export interface AccountingStatement extends ReturnType<typeof driverStatement> 
   quick_method: { gst_cents: number; qst_cents: number } | null;
 }
 export interface AccountingLedger { from: string; to: string; entries: LedgerEntry[]; count: number }
-export interface AccountingStripe extends ReturnType<typeof reconcile> { from: string; to: string; provider: string }
+export interface AccountingStripe extends ReturnType<typeof reconcile> {
+  from: string; to: string; provider: string;
+  /** The Stripe account reconciled, and every account (one each for rides and deliveries when separate). */
+  account?: StripeAccountKey; accounts?: Omit<PaymentAccount, 'publishable_key'>[];
+}
 
 export interface AdminTripPayments {
   payments: { kind: 'fare' | 'fare_extra' | 'tip'; status: TripPayment['status'] | 'pending'; authorized_cents: number; captured_cents: number; refunded_cents: number; failure_code: string | null; disputed: boolean }[];
@@ -386,6 +426,8 @@ export interface AdminTripRow {
   disputed: boolean;
   refunded_cents: number;
   payment_status: string | null;
+  /** Why it was cancelled (the rider's or driver's reason), when it was. */
+  cancel_reason?: CancelReason | null; cancel_reason_by?: 'rider' | 'driver' | null;
 }
 export type TripStatusName = 'requested' | 'matched' | 'arrived' | 'in_progress' | 'picked_up' | 'completed' | 'cancelled' | 'unfulfilled';
 
@@ -401,6 +443,13 @@ export interface AdminTripDetail extends AdminTripRow {
   /** This trip's ratings both ways, when given. */
   ratings?: { of_driver: TripRating | null; of_rider: TripRating | null };
   staff_actions: { action: 'assign' | 'redispatch' | 'cancel'; reason: string | null; created_at: string; staff_name: string | null; from_driver_name: string | null; to_driver_name: string | null }[];
+  /** Rider and driver cancels with their reason, oldest first. A driver's cancel can send the trip to another driver. */
+  cancellations?: TripCancellation[];
+}
+
+export interface TripCancellation {
+  cancelled_by: 'rider' | 'driver'; reason: CancelReason; note: string | null; trip_status: TripStatusName;
+  outcome: 'cancelled' | 'redispatched'; created_at: string; driver_id?: string | null; driver_name?: string | null; trip_id?: string;
 }
 
 /** A driver online that staff could give a trip to; blocked = why not (an error code), null = can take it. */
@@ -447,19 +496,24 @@ export interface AdminDriverProfile {
     completed: number; completed_30d: number; cancelled_30d: number; charged_30d_cents: number; fee_30d_cents: number; last_trip_at: string | null;
     cancelled_by_rider_30d?: number; cancelled_by_staff_30d?: number; taxi_completed?: number; parcel_completed?: number;
     tips_30d_cents?: number; distance_30d_m?: number; first_trip_at?: string | null; cancellation_rate?: number | null;
+    cancelled_by_driver_30d?: number;
   };
+  /** Cancels by reason: by this driver, and by riders on this driver's trips (30 days), plus the latest ones. */
+  cancellations?: { by_driver_30d: Record<string, number>; by_rider_30d: Record<string, number>; by_driver_all: Record<string, number>; recent: TripCancellation[] };
   /** Trips offered over 30 days and the driver's answers. */
   offers?: { offered: number; accepted: number; declined: number; missed: number; acceptance_rate: number | null };
   /** average_recent: on the last 50 ratings; low: flagged for staff (under 4.0 with 5 or more). */
   rating?: { average: number | null; count: number; average_30d: number | null; count_30d: number; average_recent?: number | null; low?: boolean; by_stars: Record<string, number>; comments: { trip_id: string; stars: number; comment: string; created_at: string }[] };
   online?: { online_7d_s: number; online_30d_s: number; shifts_30d: number; last_shift_at: string | null; on_shift: boolean | null };
-  trips?: { id: string; service_type: 'taxi' | 'parcel'; status: TripStatusName; requested_at: string; completed_at: string | null; pickup_address: string | null; dropoff_address: string | null; distance_m: number; amount_cents: number | null; fee_cents: number; tip_cents: number; cancelled_by: 'rider' | 'staff' | 'system' | null; stars: number | null; rider_name: string | null }[];
+  trips?: { id: string; service_type: 'taxi' | 'parcel'; status: TripStatusName; requested_at: string; completed_at: string | null; pickup_address: string | null; dropoff_address: string | null; distance_m: number; amount_cents: number | null; fee_cents: number; tip_cents: number; cancelled_by: 'rider' | 'driver' | 'staff' | 'system' | null; stars: number | null; rider_name: string | null; cancel_reason?: CancelReason | null }[];
   /** null for dispatch staff (no money). */
   payouts: { paid_30d_cents: number; held_cents: number; failed: number; paid_all_cents?: number } | null;
   /** Driver's share by month (12 months, newest first), from in-app payments. */
   earnings?: { month: string; trips: number; earned_cents: number; tips_cents: number; tax_cents: number; fee_cents: number }[] | null;
   transfers?: { id: string; trip_id: string; amount_cents: number; status: 'held' | 'sent' | 'failed'; created_at: string; sent_at: string | null; kind: 'fare' | 'fare_extra' | 'tip' }[] | null;
   payout_account?: { details_submitted: boolean; payouts_enabled: boolean; transfers_active: boolean; requirements_due: string[]; created_at: string; updated_at: string } | null;
+  /** One per Stripe account the driver is paid through (rides, deliveries). */
+  payout_accounts?: { stripe_account: StripeAccountKey; details_submitted: boolean; payouts_enabled: boolean; transfers_active: boolean; requirements_due: string[]; created_at: string; updated_at: string }[];
   notes?: DriverEvent[];
   status_history?: DriverEvent[];
   audit?: DriverEvent[];
@@ -477,6 +531,8 @@ export interface PayoutReport {
   from: string; to: string;
   drivers: {
     driver_id: string; full_name: string | null; phone: string | null;
+    /** The Stripe account the money was paid from (one row per driver and account). */
+    stripe_account?: StripeAccountKey;
     trips: number; earned_cents: number; tips_cents: number; tax_cents: number; fee_cents: number; reversed_cents: number;
     /** Sent to the driver's bank account, waiting for their payout setup, or refused by Stripe. */
     sent_cents: number; held_cents: number; failed_cents: number;
@@ -484,7 +540,8 @@ export interface PayoutReport {
   }[];
   totals: { trips: number; earned_cents: number; tips_cents: number; tax_cents: number; fee_cents: number; reversed_cents: number; sent_cents: number; held_cents: number; failed_cents: number };
   /** Failed transfers, any date (latest 200). */
-  failed: { id: string; trip_id: string; driver_id: string; full_name: string | null; amount_cents: number; created_at: string; kind: 'fare' | 'tip' }[];
+  failed: { id: string; trip_id: string; driver_id: string; full_name: string | null; amount_cents: number; created_at: string; kind: 'fare' | 'tip'; stripe_account?: StripeAccountKey }[];
+  accounts?: { key: StripeAccountKey; label: string | null; services: ServiceType[] }[];
 }
 
 /** Someone who can open the admin portal. */
@@ -518,7 +575,12 @@ export interface PayoutStatus {
   /** Who remits the GST/QST on this driver's fares ('driver': it is paid out to them and they remit it). */
   tax_remitter?: TaxRemitterMode;
   source?: 'driver' | 'market' | 'default';
+  /** The Stripe account this status is for, the services it pays and who owns it. */
+  stripe_account?: StripeAccountKey; services?: ServiceType[]; label?: string | null;
+  /** Every Stripe account the driver earns through: one payout setup each (rides, deliveries). */
+  accounts?: PayoutAccountStatus[];
 }
+export type PayoutAccountStatus = Omit<PayoutStatus, 'accounts' | 'tax_remitter' | 'source'> & { stripe_account: StripeAccountKey };
 
 export interface DriverProfile {
   id: string;
@@ -1020,9 +1082,21 @@ export function createClient(opts: ClientOptions = {}) {
     myRating(): Promise<PublicRating> {
       return demo ? Promise.resolve({ average: 4.9, count: 27 }) : call('/v1/me/rating');
     },
-    /** Rider: cancel before pickup. */
-    cancelTrip(id: string): Promise<LiveTrip> {
-      return demo ? Promise.resolve(demoLive!.cancel(id)) : call(`/v1/trips/${id}/cancel`, { method: 'POST', body: '{}' });
+    /** Rider: cancel before pickup, with a reason ("other" needs a note). No fee. */
+    cancelTrip(id: string, reason?: RiderCancelReason, note?: string): Promise<LiveTrip> {
+      return demo ? Promise.resolve(demoLive!.cancel(id))
+        : call(`/v1/trips/${id}/cancel`, { method: 'POST', body: JSON.stringify(reason ? { reason, ...(note ? { note } : {}) } : {}) });
+    },
+    /**
+     * Driver: cancel before pickup, with a reason. outcome 'cancelled' (no-show, rider asked, unsafe) ends
+     * the trip; 'redispatched' sends it to another driver. Either way it leaves this driver's list.
+     */
+    driverCancelTrip(id: string, reason: DriverCancelReason, note?: string): Promise<LiveTrip & { outcome: 'cancelled' | 'redispatched' }> {
+      if (demo) {
+        try { return Promise.resolve({ ...demoLive!.cancel(id), outcome: driverCancelEndsTrip(reason) ? 'cancelled' : 'redispatched' }); }
+        catch (e) { return Promise.reject(new ApiError(409, (e as Error).message)); }
+      }
+      return call(`/v1/trips/${id}/driver-cancel`, { method: 'POST', body: JSON.stringify({ reason, ...(note ? { note } : {}) }) });
     },
     /**
      * Driver: arrived -> in_progress / picked_up -> completed. Parcels need proof to complete:
@@ -1149,33 +1223,34 @@ export function createClient(opts: ClientOptions = {}) {
         return demo ? Promise.resolve({ enabled: true, provider: 'fake', publishable_key: null }) : call('/v1/payments/config');
       },
       /** Rider: secrets for the card form. */
-      setup(): Promise<CardSetup> {
+      setup(account?: StripeAccountKey): Promise<CardSetup> {
         if (demo) return Promise.resolve({ provider: 'fake', publishable_key: null, customer_id: 'cus_demo', setup_intent_client_secret: 'seti_demo_secret', customer_session_client_secret: null });
-        return call('/v1/payments/setup', { method: 'POST', body: '{}' });
+        return call(`/v1/payments/setup${accountQs(account)}`, { method: 'POST', body: '{}' });
       },
-      cards(): Promise<SavedCard[]> {
-        return demo ? Promise.resolve(demoCards.map((c) => ({ ...c }))) : call('/v1/payments/methods');
+      /** Saved cards in one Stripe account (default: the main one). */
+      cards(account?: StripeAccountKey): Promise<SavedCard[]> {
+        return demo ? Promise.resolve(demoCards.map((c) => ({ ...c }))) : call(`/v1/payments/methods${accountQs(account)}`);
       },
-      setDefault(id: string): Promise<SavedCard[]> {
+      setDefault(id: string, account?: StripeAccountKey): Promise<SavedCard[]> {
         if (demo) { demoCards.forEach((c) => { c.is_default = c.id === id; }); return Promise.resolve(demoCards.map((c) => ({ ...c }))); }
-        return call(`/v1/payments/methods/${encodeURIComponent(id)}/default`, { method: 'POST', body: '{}' });
+        return call(`/v1/payments/methods/${encodeURIComponent(id)}/default${accountQs(account)}`, { method: 'POST', body: '{}' });
       },
-      remove(id: string): Promise<SavedCard[]> {
+      remove(id: string, account?: StripeAccountKey): Promise<SavedCard[]> {
         if (demo) {
           demoCards.splice(0, demoCards.length, ...demoCards.filter((c) => c.id !== id));
           if (demoCards.length && !demoCards.some((c) => c.is_default)) demoCards.at(-1)!.is_default = true;
           return Promise.resolve(demoCards.map((c) => ({ ...c })));
         }
-        return call(`/v1/payments/methods/${encodeURIComponent(id)}`, { method: 'DELETE' });
+        return call(`/v1/payments/methods/${encodeURIComponent(id)}${accountQs(account)}`, { method: 'DELETE' });
       },
       /** Development (fake provider or demo mode): adds a test card without the native card form. */
-      addTestCard(payment_method = 'pm_card_visa'): Promise<SavedCard[]> {
+      addTestCard(payment_method = 'pm_card_visa', account?: StripeAccountKey): Promise<SavedCard[]> {
         if (demo) {
           demoCards.forEach((c) => { c.is_default = false; });
           demoCards.push({ id: `pm_demo_${Date.now()}`, brand: 'visa', last4: '4242', exp_month: 12, exp_year: 2030, is_default: true });
           return Promise.resolve(demoCards.map((c) => ({ ...c })));
         }
-        return call('/v1/payments/methods/test-card', { method: 'POST', body: JSON.stringify({ payment_method }) });
+        return call('/v1/payments/methods/test-card', { method: 'POST', body: JSON.stringify({ payment_method, ...(account ? { account } : {}) }) });
       },
       /** Rider: after finishing 3-D Secure, checks the hold and starts the driver search. */
       confirmTrip(tripId: string): Promise<TripPayment> {
@@ -1188,21 +1263,21 @@ export function createClient(opts: ClientOptions = {}) {
         return call(`/v1/trips/${tripId}/receipt`);
       },
       /** Driver: payout account and earnings status. */
-      payouts(): Promise<PayoutStatus> {
+      payouts(account?: StripeAccountKey): Promise<PayoutStatus> {
         if (demo) return Promise.resolve({ account: null, ready: false, held_cents: 0, sent_cents: 0 });
-        return call('/v1/drivers/me/payouts');
+        return call(`/v1/drivers/me/payouts${accountQs(account)}`);
       },
-      /** Driver: one-time Stripe link to add a bank account and verify identity. */
-      payoutOnboarding(): Promise<{ url: string }> {
-        return call('/v1/drivers/me/payouts/onboarding', { method: 'POST', body: '{}' });
+      /** Driver: one-time Stripe link to add a bank account and verify identity (on one Stripe account). */
+      payoutOnboarding(account?: StripeAccountKey): Promise<{ url: string }> {
+        return call(`/v1/drivers/me/payouts/onboarding${accountQs(account)}`, { method: 'POST', body: '{}' });
       },
-      /** Driver: re-reads the payout account after coming back from Stripe. */
-      refreshPayouts(): Promise<PayoutStatus> {
-        return demo ? Promise.resolve({ account: null, ready: false, held_cents: 0, sent_cents: 0 }) : call('/v1/drivers/me/payouts/refresh', { method: 'POST', body: '{}' });
+      /** Driver: re-reads the payout accounts after coming back from Stripe. */
+      refreshPayouts(account?: StripeAccountKey): Promise<PayoutStatus> {
+        return demo ? Promise.resolve({ account: null, ready: false, held_cents: 0, sent_cents: 0 }) : call(`/v1/drivers/me/payouts/refresh${accountQs(account)}`, { method: 'POST', body: '{}' });
       },
       /** Driver: one-time link to their Stripe Express dashboard (payout history, bank details). */
-      payoutDashboard(): Promise<{ url: string }> {
-        return call('/v1/drivers/me/payouts/dashboard', { method: 'POST', body: '{}' });
+      payoutDashboard(account?: StripeAccountKey): Promise<{ url: string }> {
+        return call(`/v1/drivers/me/payouts/dashboard${accountQs(account)}`, { method: 'POST', body: '{}' });
       },
       setTaxNumbers(p: { gst_hst_number?: string | null; qst_number?: string | null }): Promise<{ gst_hst_number: string | null; qst_number: string | null }> {
         return demo ? Promise.resolve({ gst_hst_number: p.gst_hst_number ?? null, qst_number: p.qst_number ?? null }) : call('/v1/drivers/me/tax-numbers', { method: 'PUT', body: JSON.stringify(p) });
@@ -1318,6 +1393,8 @@ export function createClient(opts: ClientOptions = {}) {
       /** TransPo's fee on paid trips in a period ('2026-12' or '2026-Q4'). */
       /** Local dates, end exclusive (e.g. a Monday to the next Monday). */
       payouts: (from: string, to: string) => call<PayoutReport>(`/v1/admin/reports/payouts?from=${from}&to=${to}`),
+      /** Which Stripe account takes which service, and whether its webhooks are set (admin Paramètres). */
+      paymentAccounts: () => call<{ enabled: boolean; accounts: StaffPaymentAccount[] }>('/v1/admin/payments/accounts'),
       platformFees: (period: string) => call<PlatformFeeReport>(`/v1/admin/reports/platform-fees?period=${encodeURIComponent(period)}`),
       /** Accounting (Comptabilité): finance staff and admins. */
       accounting: {
@@ -1383,6 +1460,8 @@ export function demoQuote(req: QuoteRequest): QuoteResponse {
     ...(tier ? { parcel_tier: { tier: tier.tier, heavy: tier.heavy, upgraded: tier.upgraded } } : {}),
   };
 }
+
+const accountQs = (account?: StripeAccountKey) => (account ? `?account=${account}` : '');
 
 function accountingQs(p: AccountingQuery): string {
   return new URLSearchParams(Object.entries(p).filter(([, v]) => v != null && v !== '').map(([k, v]) => [k, String(v)])).toString();

@@ -13,6 +13,13 @@ import { GatewayError, type BalanceTxn, type CardSummary, type GatewayEvent, typ
 export class FakeGateway implements PaymentGateway {
   readonly name = 'fake' as const;
   readonly publishableKey = null;
+  /** opts.account names the fake Stripe account (two fakes stand in for the taxi and parcel accounts);
+   *  its webhooks are signed "fake" (main) or "fake-<account>". */
+  constructor(private opts: { account?: string } = {}) {}
+  private get signature() { return this.opts.account ? `fake-${this.opts.account}` : 'fake'; }
+  async describeAccount() {
+    return { id: `acct_fake_${this.opts.account ?? 'main'}`, name: `Fake ${this.opts.account ?? 'main'} account`, email: null, livemode: false };
+  }
   readonly intents = new Map<string, IntentResult & { capture_method: 'manual' | 'automatic' }>();
   readonly cards = new Map<string, CardSummary[]>();
   readonly accounts = new Map<string, PayoutAccountStatus>();
@@ -180,9 +187,9 @@ export class FakeGateway implements PaymentGateway {
     });
   }
 
-  /** Test webhooks: the body is a GatewayEvent as JSON, and the signature must be "fake". */
+  /** Test webhooks: the body is a GatewayEvent as JSON, and the signature must be "fake" ("fake-parcel"...). */
   parseWebhook(rawBody: Buffer, signature: string | undefined): GatewayEvent {
-    if (signature !== 'fake') throw new GatewayError('Bad webhook signature', 'bad_signature', 400);
+    if (signature !== this.signature) throw new GatewayError('Bad webhook signature', 'bad_signature', 400);
     return JSON.parse(rawBody.toString('utf8')) as GatewayEvent;
   }
 

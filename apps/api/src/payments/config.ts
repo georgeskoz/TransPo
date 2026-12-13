@@ -9,6 +9,9 @@ import type { PaymentsConfig } from './service';
  *  PAYMENTS_PROVIDER = stripe | fake | off. Default: stripe when STRIPE_SECRET_KEY is set, else off.
  *  Live keys (sk_live_) are refused unless STRIPE_ALLOW_LIVE=1, so a test setup can't charge real cards.
  *  In production (NODE_ENV=production) payments must be Stripe with a webhook secret.
+ *  STRIPE_PARCEL_SECRET_KEY (+ _PUBLISHABLE_KEY, _WEBHOOK_SECRET, _CONNECT_WEBHOOK_SECRET): a separate Stripe
+ *  account for parcel deliveries. Without it, taxi rides and deliveries share the main account.
+ *  STRIPE_ACCOUNT_LABEL / STRIPE_PARCEL_ACCOUNT_LABEL: who owns each account, shown to staff.
  */
 export function paymentsConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Omit<PaymentsConfig, 'log'> | null {
   const provider = env.PAYMENTS_PROVIDER ?? (env.STRIPE_SECRET_KEY ? 'stripe' : 'off');
@@ -17,20 +20,39 @@ export function paymentsConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Omi
   if (provider === 'off') return null;
 
   let gateway: PaymentGateway;
+  let parcelGateway: PaymentGateway | null = null;
+  const accountSettings: PaymentsConfig['accountSettings'] = {
+    taxi: {
+      label: env.STRIPE_ACCOUNT_LABEL?.trim() || null,
+      webhook_secret_set: !!env.STRIPE_WEBHOOK_SECRET?.trim(), connect_webhook_secret_set: !!env.STRIPE_CONNECT_WEBHOOK_SECRET?.trim(),
+    },
+  };
   if (provider === 'fake') {
     gateway = new FakeGateway();
+    // Local runs: PAYMENTS_FAKE_PARCEL_ACCOUNT=1 simulates the separate deliveries account.
+    if (env.PAYMENTS_FAKE_PARCEL_ACCOUNT === '1') parcelGateway = new FakeGateway({ account: 'parcel' });
   } else if (provider === 'stripe') {
-    const key = env.STRIPE_SECRET_KEY;
-    if (!key) throw new Error('PAYMENTS_PROVIDER=stripe needs STRIPE_SECRET_KEY (sk_test_... until launch).');
-    if (key.startsWith('sk_live_') && env.STRIPE_ALLOW_LIVE !== '1') {
-      throw new Error('STRIPE_SECRET_KEY is a live key. Set STRIPE_ALLOW_LIVE=1 only when you are ready to take real payments.');
+    gateway = stripeAccount(env, {
+      secret: 'STRIPE_SECRET_KEY', publishable: 'STRIPE_PUBLISHABLE_KEY', webhook: 'STRIPE_WEBHOOK_SECRET', connect: 'STRIPE_CONNECT_WEBHOOK_SECRET',
+    }, prod);
+    // A second, separate Stripe account for parcel deliveries (optional). Without it, deliveries use the main account.
+    if (env.STRIPE_PARCEL_SECRET_KEY?.trim()) {
+      if (env.STRIPE_PARCEL_SECRET_KEY.trim() === env.STRIPE_SECRET_KEY?.trim()) {
+        throw new Error('STRIPE_PARCEL_SECRET_KEY is the same key as STRIPE_SECRET_KEY. Use the other Stripe account\'s key, or leave STRIPE_PARCEL_* empty to use one account for everything.');
+      }
+      if (env.STRIPE_PARCEL_SECRET_KEY.trim().startsWith('sk_live_') !== env.STRIPE_SECRET_KEY!.startsWith('sk_live_')) {
+        throw new Error('STRIPE_SECRET_KEY and STRIPE_PARCEL_SECRET_KEY must both be test keys (sk_test_) or both live keys (sk_live_).');
+      }
+      parcelGateway = stripeAccount(env, {
+        secret: 'STRIPE_PARCEL_SECRET_KEY', publishable: 'STRIPE_PARCEL_PUBLISHABLE_KEY', webhook: 'STRIPE_PARCEL_WEBHOOK_SECRET', connect: 'STRIPE_PARCEL_CONNECT_WEBHOOK_SECRET',
+      }, prod);
+      accountSettings.parcel = {
+        label: env.STRIPE_PARCEL_ACCOUNT_LABEL?.trim() || null,
+        webhook_secret_set: !!env.STRIPE_PARCEL_WEBHOOK_SECRET?.trim(), connect_webhook_secret_set: !!env.STRIPE_PARCEL_CONNECT_WEBHOOK_SECRET?.trim(),
+      };
+    } else if (['STRIPE_PARCEL_PUBLISHABLE_KEY', 'STRIPE_PARCEL_WEBHOOK_SECRET', 'STRIPE_PARCEL_CONNECT_WEBHOOK_SECRET'].some((k) => env[k]?.trim())) {
+      throw new Error('STRIPE_PARCEL_* is set without STRIPE_PARCEL_SECRET_KEY. Add the parcel account\'s secret key, or remove the other STRIPE_PARCEL_* lines.');
     }
-    if (prod && !env.STRIPE_WEBHOOK_SECRET) throw new Error('Production needs STRIPE_WEBHOOK_SECRET.');
-    // Two Stripe webhook destinations, two signing secrets: payments ("Your account") and driver payout
-    // accounts ("Connected accounts"). Both arrive at the same URL.
-    const secrets = [env.STRIPE_WEBHOOK_SECRET, env.STRIPE_CONNECT_WEBHOOK_SECRET].filter((x) => x && x.trim()).join(',');
-    if (prod && !env.STRIPE_CONNECT_WEBHOOK_SECRET) throw new Error('Production needs STRIPE_CONNECT_WEBHOOK_SECRET (the "Connected accounts" webhook destination, for driver payout accounts).');
-    gateway = new StripeGateway({ secretKey: key, publishableKey: env.STRIPE_PUBLISHABLE_KEY ?? null, webhookSecret: secrets || null });
   } else {
     throw new Error(`Unknown PAYMENTS_PROVIDER "${provider}" (use stripe, fake or off).`);
   }
@@ -44,6 +66,8 @@ export function paymentsConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Omi
   const base = env.DRIVER_PAYOUT_RETURN_URL ?? 'transpodriver://payouts';
   return {
     gateway,
+    parcelGateway,
+    accountSettings,
     taxRemitter: remitter,
     quebecTaxRemitter: qcRemitter,
     driverReturnUrl: base,
@@ -54,6 +78,22 @@ export function paymentsConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Omi
       qst_number: env.PLATFORM_QST_NUMBER || null,
     },
   };
+}
+
+/**
+ * One Stripe account from its four settings (secret key, publishable key and the two webhook
+ * secrets: "Your account" events and "Connected accounts" events, both sent to the same URL).
+ */
+function stripeAccount(env: NodeJS.ProcessEnv, k: { secret: string; publishable: string; webhook: string; connect: string }, prod: boolean): StripeGateway {
+  const key = env[k.secret]?.trim();
+  if (!key) throw new Error(`PAYMENTS_PROVIDER=stripe needs ${k.secret} (sk_test_... until launch).`);
+  if (key.startsWith('sk_live_') && env.STRIPE_ALLOW_LIVE !== '1') {
+    throw new Error(`${k.secret} is a live key. Set STRIPE_ALLOW_LIVE=1 only when you are ready to take real payments.`);
+  }
+  if (prod && !env[k.webhook]?.trim()) throw new Error(`Production needs ${k.webhook}.`);
+  if (prod && !env[k.connect]?.trim()) throw new Error(`Production needs ${k.connect} (the "Connected accounts" webhook destination, for driver payout accounts).`);
+  const secrets = [env[k.webhook], env[k.connect]].filter((x) => x && x.trim()).map((x) => x!.trim()).join(',');
+  return new StripeGateway({ secretKey: key, publishableKey: env[k.publishable]?.trim() || null, webhookSecret: secrets || null });
 }
 
 /** Platform commission, as a fraction of the pre-tax fare (PLATFORM_FEE_RATE, default 0). */
