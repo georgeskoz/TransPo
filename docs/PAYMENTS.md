@@ -111,6 +111,44 @@ us the account can receive transfers (the `account.updated` webhook), or when th
    set in `apps/rider-app/app.json`) and Google Pay enabled in the Stripe Dashboard. Both need a
    development or store build. Expo Go can save and charge cards, but not wallets.
 
+### Two Stripe accounts: taxi rides and parcel deliveries
+
+Rides and deliveries can be paid through two **separate** Stripe accounts (for example one per company).
+Set up the second account exactly like the first (steps 1 to 4: Canada/CAD, Connect, two webhook destinations
+to the same `https://<api-host>/v1/payments/webhook`), then put its keys in the `STRIPE_PARCEL_*` settings:
+
+| Main account (taxi rides) | Deliveries account |
+| --- | --- |
+| `STRIPE_SECRET_KEY` | `STRIPE_PARCEL_SECRET_KEY` |
+| `STRIPE_PUBLISHABLE_KEY` | `STRIPE_PARCEL_PUBLISHABLE_KEY` |
+| `STRIPE_WEBHOOK_SECRET` | `STRIPE_PARCEL_WEBHOOK_SECRET` |
+| `STRIPE_CONNECT_WEBHOOK_SECRET` | `STRIPE_PARCEL_CONNECT_WEBHOOK_SECRET` |
+| `STRIPE_ACCOUNT_LABEL` (optional name for staff) | `STRIPE_PARCEL_ACCOUNT_LABEL` |
+
+Without `STRIPE_PARCEL_SECRET_KEY`, everything stays on the main account, as before. The API refuses to start
+if the parcel key is the same as the main one, if one is a test key and the other live, or if `STRIPE_PARCEL_*`
+lines are set without the secret key. In production all four parcel settings are required once the key is set.
+
+What changes with two accounts:
+
+- **Riders** have a Stripe customer and saved cards in each account (a card saved in one account can't be charged
+  by the other). The rider app's Account screen shows "Cards for taxi rides" and "Cards for parcel deliveries".
+  Booking a parcel without a delivery card answers 402 `no_payment_method` with `stripe_account: "parcel"`.
+- **Every payment** (fare, meter top-up, tip) is charged on the account of its trip type, and stored with it
+  (`payments.stripe_account`). Captures, refunds, transfers and reversals go through the same account.
+- **Drivers** who do both rides and deliveries set up payouts twice (one Connect account per platform account);
+  delivery-only drivers only the deliveries one. The driver app shows one setup per account. Earnings are held
+  per account until that account's payout setup is finished.
+- **Webhooks**: both accounts send to the same URL; the signing secret that verifies an event tells which account
+  sent it.
+- **Staff**: admin **Paramètres → Comptes Stripe** shows which account takes which service, its name at Stripe,
+  test or live mode, and whether each webhook secret is set (never a key). **Comptabilité → Stripe** reconciles
+  each account on its own (pick the account at the top). **Versements** shows one row per driver and account,
+  and the ledger CSV has a `compte_stripe` column.
+
+Existing payments, cards and payout accounts belong to the main account (migration `0018_stripe_accounts.sql`).
+If you add the deliveries account after riders already saved cards, they add a card again for deliveries.
+
 ### Test cards
 
 In test mode, use `4242 4242 4242 4242` (approves), `4000 0000 0000 0002` (declines) and
@@ -126,7 +164,10 @@ stand-in. The rider app then shows "Ajouter une carte de test" instead of Stripe
 | --- | --- |
 | `PAYMENTS_PROVIDER` | `stripe`, `fake` (local only) or `off`. Default: `stripe` when `STRIPE_SECRET_KEY` is set, else `off`. With `off`, bookings need no card (as before). Production must use `stripe`. |
 | `STRIPE_SECRET_KEY` / `STRIPE_PUBLISHABLE_KEY` / `STRIPE_WEBHOOK_SECRET` / `STRIPE_CONNECT_WEBHOOK_SECRET` | From the Stripe Dashboard (two webhook destinations, step 4). |
-| `STRIPE_ALLOW_LIVE` | `1` to accept `sk_live_` keys. |
+| `STRIPE_PARCEL_SECRET_KEY` / `STRIPE_PARCEL_PUBLISHABLE_KEY` / `STRIPE_PARCEL_WEBHOOK_SECRET` / `STRIPE_PARCEL_CONNECT_WEBHOOK_SECRET` | Optional separate Stripe account for parcel deliveries (see "Two Stripe accounts"). |
+| `STRIPE_ACCOUNT_LABEL` / `STRIPE_PARCEL_ACCOUNT_LABEL` | Optional names shown to staff for each account. |
+| `PAYMENTS_FAKE_PARCEL_ACCOUNT` | `1` with `PAYMENTS_PROVIDER=fake`: simulates the separate deliveries account locally. |
+| `STRIPE_ALLOW_LIVE` | `1` to accept `sk_live_` keys (both accounts). |
 | `PAYMENTS_TAX_REMITTER` | `driver` (default), `platform` or `agent`, see above. Ontario and the rest of Canada. Fallback only: the portal's **Paramètres** page sets the mode per market and per driver (docs/QUEBEC.md §8). |
 | `QC_TAX_REMITTER` | Same, for rides that start in Quebec. Default `driver` (see [QUEBEC.md](QUEBEC.md)). |
 | `PLATFORM_FEE_RATE` | Platform fee as a fraction of the pre-tax fare, for places without market settings (portal **Frais plateforme**). |

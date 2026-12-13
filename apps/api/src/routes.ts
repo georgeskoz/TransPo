@@ -67,7 +67,8 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     const p = await deps.price(req.body);
     if ('error' in p) return reply.status(p.error.status).send(p.error.body);
     // With payments on, a booking needs a saved card (402 no_payment_method otherwise).
-    const card = deps.payments ? await deps.payments.defaultCard(userId) : null;
+    // Deliveries are charged on the parcel Stripe account when there is one, rides on the taxi account.
+    const card = deps.payments ? await deps.payments.defaultCard(userId, deps.payments.accountFor(body.service_type)) : null;
 
     const client = await db.connect();
     let trip: Record<string, any>;

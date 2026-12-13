@@ -4,7 +4,7 @@ import {
   money, type AdminMarket, type AdminMarkets, type MarketPatch, type SettingsChange, type TariffRow, type TaxRemitterMode,
 } from "@transpo/client";
 import { brandErrors, tariffEditErrors, type TariffEdit } from "@transpo/pricing";
-import { errorText } from "@transpo/client";
+import { errorText, type StaffPaymentAccount } from "@transpo/client";
 import { tag, useLang } from "../i18n";
 import { adminClient } from "../api";
 
@@ -107,6 +107,7 @@ export default function SettingsPage() {
       ) : null}
 
       {tariffs ? <TariffsCard rows={tariffs} onSaved={done} onError={fail} /> : null}
+      <StripeAccountsCard />
       {data ? <NewMarketCard data={data} onSaved={done} onError={fail} /> : null}
       {changes ? <HistoryCard changes={changes} /> : null}
     </>
@@ -476,6 +477,49 @@ function HistoryCard({ changes }: { changes: SettingsChange[] }) {
           {changes.length === 0 ? <tr><td colSpan={6}>{x.noChanges}</td></tr> : null}
         </tbody>
       </table>
+    </div>
+  );
+}
+
+/**
+ * Which Stripe account takes which service (taxi rides, parcel deliveries), as the server is set up.
+ * Read-only: the keys live in the server environment and are never sent to the portal.
+ */
+function StripeAccountsCard() {
+  const { lang, t, x } = useFmt();
+  const st = x.stripe;
+  const [data, setData] = useState<{ enabled: boolean; accounts: StaffPaymentAccount[] }>();
+  const [error, setError] = useState<string>();
+  useEffect(() => {
+    adminClient().admin.paymentAccounts().then(setData, (e) => setError(errorText(e, lang)));
+  }, [lang]);
+  const yes = (v: boolean | null) => (v == null ? "—" : <span className={`status ${v ? "in_progress" : "requested"}`}>{v ? st.set : st.missing}</span>);
+  return (
+    <div className="card">
+      <h2>{st.title}</h2>
+      <p className="sub">{st.intro}</p>
+      {error ? <div className="banner danger">{t.common.api} : {error}</div> : null}
+      {data && !data.enabled ? <p>{st.off}</p> : null}
+      {data?.accounts.length === 1 ? <p className="sub">{st.one}</p> : null}
+      {data?.accounts.length ? (
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th /><th>{st.services}</th><th>{st.label}</th><th>{st.owner}</th><th>{st.mode}</th><th>{st.pk}</th><th>{st.webhook}</th><th>{st.connect}</th></tr></thead>
+            <tbody>
+              {data.accounts.map((a) => (
+                <tr key={a.key}>
+                  <td><strong>{st.key[a.key]}</strong>{a.error ? <div className="sub" style={{ color: "var(--danger)" }}>{st.unreachable(a.error)}</div> : null}</td>
+                  <td>{a.services.map((s) => (s === "taxi" ? t.common.taxi : t.common.parcel)).join(", ")}</td>
+                  <td>{a.label ?? "—"}</td>
+                  <td>{a.stripe_name ?? "—"}{a.stripe_account_id ? <div className="sub"><code>{a.stripe_account_id}</code></div> : null}</td>
+                  <td>{st.modes[a.mode] ?? a.mode}</td>
+                  <td>{yes(a.publishable_key_set)}</td><td>{yes(a.webhook_secret_set)}</td><td>{yes(a.connect_webhook_secret_set)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
     </div>
   );
 }

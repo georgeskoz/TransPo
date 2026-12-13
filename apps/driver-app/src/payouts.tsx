@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Text } from 'react-native';
+import { Text, View } from 'react-native';
 import * as WebBrowser from 'expo-web-browser';
 import { Banner, Button, Card, Field, Label, Row, colors } from '@transpo/ui';
-import { ApiError, errorText, money, type PayoutStatus } from '@transpo/client';
+import { ApiError, errorText, money, type PayoutAccountStatus, type PayoutStatus, type StripeAccountKey } from '@transpo/client';
 import { useDriver } from './driver-context';
 
 const RETURN_URL = 'transpodriver://payouts';
@@ -27,10 +27,10 @@ export function Payouts() {
   }, [api]);
   useEffect(() => { load(); }, [load]);
 
-  async function open(kind: 'onboarding' | 'dashboard') {
+  async function open(kind: 'onboarding' | 'dashboard', account?: StripeAccountKey) {
     setBusy(true); setError(undefined);
     try {
-      const { url } = kind === 'onboarding' ? await api.payments.payoutOnboarding() : await api.payments.payoutDashboard();
+      const { url } = kind === 'onboarding' ? await api.payments.payoutOnboarding(account) : await api.payments.payoutDashboard(account);
       await WebBrowser.openAuthSessionAsync(url, RETURN_URL);
       setSt(await api.payments.refreshPayouts());
     } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
@@ -45,22 +45,33 @@ export function Payouts() {
   }
 
   if (!enabled || api.demo) return null;
+  // Rides and deliveries may be paid from two separate Stripe accounts: one payout setup each.
+  const split = (st?.accounts?.length ?? 0) > 1;
+  const one = (a: Pick<PayoutAccountStatus, 'ready' | 'account' | 'sent_cents' | 'held_cents'>, account?: StripeAccountKey, title?: string) => (
+    <View key={account ?? 'main'} style={{ gap: 8 }}>
+      {title ? <Text style={{ fontWeight: '700' }}>{title}</Text> : null}
+      {a.ready ? <Banner text={s.payoutsReady} /> : <Text style={{ color: colors.muted }}>{s.payoutsHint}</Text>}
+      <Row label={s.payoutsSent} value={money(a.sent_cents, locale)} />
+      {a.held_cents > 0 ? <Row label={s.payoutsHeld} value={money(a.held_cents, locale)} strong /> : null}
+      {!a.ready ? (
+        <Button title={a.account ? s.payoutsContinue : s.payoutsSetup} onPress={() => open('onboarding', account)} loading={busy} />
+      ) : (
+        <Button title={s.payoutsDashboard} variant="secondary" onPress={() => open('dashboard', account)} loading={busy} />
+      )}
+    </View>
+  );
   return (
     <Card>
       <Label>{s.payouts}</Label>
-      {st?.ready ? <Banner text={s.payoutsReady} /> : <Text style={{ color: colors.muted }}>{s.payoutsHint}</Text>}
-      {st ? <Row label={s.payoutsSent} value={money(st.sent_cents, locale)} /> : null}
-      {st && st.held_cents > 0 ? <Row label={s.payoutsHeld} value={money(st.held_cents, locale)} strong /> : null}
+      {split ? <Text style={{ color: colors.muted }}>{s.payoutsTwoAccountsNote}</Text> : null}
+      {split
+        ? st!.accounts!.map((a) => one(a, a.stripe_account, a.stripe_account === 'parcel' ? s.payoutsForDeliveries : s.payoutsForRides))
+        : st ? one(st) : <Text style={{ color: colors.muted }}>{s.payoutsHint}</Text>}
       {st?.tax_remitter ? (
         <Text style={{ color: colors.muted }}>
           {s.taxMode}{locale === 'fr' ? ' : ' : ': '}{st.tax_remitter === 'agent' ? s.taxModeAgent : st.tax_remitter === 'platform' ? s.taxModePlatform : s.taxModeDriver}
         </Text>
       ) : null}
-      {!st?.ready ? (
-        <Button title={st?.account ? s.payoutsContinue : s.payoutsSetup} onPress={() => open('onboarding')} loading={busy} />
-      ) : (
-        <Button title={s.payoutsDashboard} variant="secondary" onPress={() => open('dashboard')} loading={busy} />
-      )}
       <Field label={s.gstHstNumber} value={gst} onChangeText={(v) => { setGst(v); setSaved(false); }} autoCapitalize="characters" hint={s.taxNumbersHint} />
       <Field label={s.qstNumber} value={qst} onChangeText={(v) => { setQst(v); setSaved(false); }} autoCapitalize="characters" />
       <Button title={s.save} variant="secondary" onPress={saveTax} disabled={busy || (!gst.trim() && !qst.trim())} />

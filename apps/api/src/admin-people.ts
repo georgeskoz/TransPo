@@ -131,8 +131,8 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool })
            FROM driver_transfers t JOIN payments p ON p.id = t.payment_id
           WHERE t.driver_id = $1 ORDER BY t.created_at DESC LIMIT 20`, [id]) : null,
       seesMoney ? db.query(
-        `SELECT details_submitted, payouts_enabled, transfers_active, requirements_due, created_at, updated_at
-           FROM driver_payout_accounts WHERE driver_id = $1`, [id]) : null,
+        `SELECT stripe_account, details_submitted, payouts_enabled, transfers_active, requirements_due, created_at, updated_at
+           FROM driver_payout_accounts WHERE driver_id = $1 ORDER BY (stripe_account = 'taxi') DESC`, [id]) : null,
       db.query(
         `SELECT e.id, e.kind, e.detail, e.note, e.created_at, e.staff_user_id, coalesce(s.username, u.full_name, u.email) AS staff_name
            FROM driver_events e LEFT JOIN users u ON u.id = e.staff_user_id LEFT JOIN staff_members s ON s.user_id = e.staff_user_id
@@ -190,6 +190,8 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool })
       earnings: months ? months.rows : null,
       transfers: transfers ? transfers.rows : null,
       payout_account: account ? account.rows[0] ?? null : null,
+      /** One per Stripe account the driver is paid through (taxi rides, parcel deliveries). */
+      payout_accounts: account ? account.rows : [],
       notes: allEvents.filter((e) => e.kind === 'note'),
       status_history: statusHistory,
       audit: allEvents,

@@ -18,7 +18,7 @@ import type pg from 'pg';
 import { z } from 'zod';
 import { isAdminStaff, requireAuth, requireRole, type AppRole, type AuthHelpers } from './auth';
 import type { ObjectStore } from './storage';
-import type { PaymentGateway } from './payments/gateway';
+import type { PaymentGateway, StripeAccountKey } from './payments/gateway';
 import type { LiveHub } from './live/hub';
 
 /** Tax records: 6 years after the end of the tax year (Income Tax Act s.230(4), Excise Tax Act s.286(3), Quebec TAA s.35). */
@@ -36,7 +36,8 @@ export interface DeletionDeps {
   db: pg.Pool;
   auth: AuthHelpers;
   store: ObjectStore;
-  gateway: () => PaymentGateway | null;
+  /** The Stripe gateway of an account (taxi = main, parcel = deliveries); null when payments are off. */
+  gateway: (account?: StripeAccountKey) => PaymentGateway | null;
   hub: LiveHub;
   now?: () => Date;
   log?: (msg: string, err?: unknown) => void;
@@ -94,7 +95,7 @@ export async function deleteAccount(
   const now = (deps.now ?? (() => new Date()))();
   const client = await deps.db.connect();
   let storageKeys: string[] = [];
-  let stripeCustomer: string | null = null;
+  let stripeCustomers: { id: string; account: StripeAccountKey }[] = [];
   let driverId: string | null = null;
   let result: DeletionResult;
   try {
@@ -122,7 +123,9 @@ export async function deleteAccount(
     await client.query(`DELETE FROM auth_sessions WHERE user_id = $1`, [userId]);
 
     // Saved cards: the Stripe customer is deleted after commit.
-    stripeCustomer = (await client.query(`DELETE FROM payment_customers WHERE user_id = $1 RETURNING stripe_customer_id`, [userId])).rows[0]?.stripe_customer_id ?? null;
+    // One customer per Stripe account the rider paid through (taxi, parcel).
+    stripeCustomers = (await client.query(`DELETE FROM payment_customers WHERE user_id = $1 RETURNING stripe_customer_id, stripe_account`, [userId])).rows
+      .map((r) => ({ id: r.stripe_customer_id as string, account: r.stripe_account as StripeAccountKey }));
 
     // Rider side: recipients' details, instructions, tracking links and delivery photos on their parcels
     // (not needed for tax records).
@@ -171,15 +174,15 @@ export async function deleteAccount(
   if (driverId) await deps.hub.disconnect('driver', driverId).catch((e) => deps.log?.('account deletion: live disconnect failed', e));
 
   // Outside services. A failure doesn't undo the deletion: it is queued for retryPendingExternal.
-  const pending: { kind: 'stripe_customer' | 'object'; id: string }[] = [];
-  if (stripeCustomer) {
-    const gw = deps.gateway();
+  const pending: { kind: 'stripe_customer' | 'object'; id: string; account?: StripeAccountKey }[] = [];
+  for (const c of stripeCustomers) {
+    const gw = deps.gateway(c.account);
     try {
       if (!gw) throw new Error('payments off');
-      await gw.deleteCustomer(stripeCustomer);
+      await gw.deleteCustomer(c.id);
     } catch (e) {
       deps.log?.('account deletion: stripe customer not deleted yet', e);
-      pending.push({ kind: 'stripe_customer', id: stripeCustomer });
+      pending.push({ kind: 'stripe_customer', id: c.id, account: c.account });
     }
   }
   storageKeys = [...new Set(storageKeys)];
@@ -199,11 +202,11 @@ export async function deleteAccount(
 export async function retryPendingExternal(deps: Pick<DeletionDeps, 'db' | 'store' | 'gateway' | 'log'>) {
   const { rows } = await deps.db.query(`SELECT user_id, pending_external FROM account_deletions WHERE pending_external <> '[]'::jsonb`);
   for (const r of rows) {
-    const left: { kind: string; id: string }[] = [];
-    for (const item of r.pending_external as { kind: string; id: string }[]) {
+    const left: { kind: string; id: string; account?: StripeAccountKey }[] = [];
+    for (const item of r.pending_external as { kind: string; id: string; account?: StripeAccountKey }[]) {
       try {
         if (item.kind === 'stripe_customer') {
-          const gw = deps.gateway();
+          const gw = deps.gateway(item.account);
           if (!gw) throw new Error('payments off');
           await gw.deleteCustomer(item.id);
         } else await deps.store.delete(item.id);

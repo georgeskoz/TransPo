@@ -4,7 +4,7 @@
  * driver, edit a fee, refund) last until the page is reloaded.
  */
 import type { AdminDriverProfile, AdminTripPayments, OpsReport, PlatformFeeReport, QuebecBillingStatus, QuebecReport, QuebecReportKind, Receipt } from "@transpo/client";
-import { accountingRoute } from "./accounting";
+import { DEMO_STRIPE_ACCOUNTS, accountingRoute } from "./accounting";
 import { changes, drivers, markets, permitPicture, permits, riders, STAFF_NAME, tariffs, trips, vehicles, type DemoTrip } from "./data";
 
 type Json = Record<string, unknown>;
@@ -110,13 +110,15 @@ function dispatchRoute(method: string, tripId: string, what: string, body: Json)
 let payoutRetried = false;
 function payoutsReport(from: string, to: string) {
   const NOT_READY = drivers[7]!.id, FAILS = payoutRetried ? undefined : trips.find((t) => t.status === "completed" && t.charged_cents && t.driver_id === drivers[2]!.id)?.id;
-  const by = new Map<string, { driver_id: string; full_name: string | null; phone: string | null; trips: number; earned_cents: number; tips_cents: number; tax_cents: number; fee_cents: number; reversed_cents: number; sent_cents: number; held_cents: number; failed_cents: number; payouts_ready: boolean; requirements_due: string[] }>();
+  const by = new Map<string, { stripe_account: "taxi" | "parcel"; driver_id: string; full_name: string | null; phone: string | null; trips: number; earned_cents: number; tips_cents: number; tax_cents: number; fee_cents: number; reversed_cents: number; sent_cents: number; held_cents: number; failed_cents: number; payouts_ready: boolean; requirements_due: string[] }>();
   const failed: { id: string; trip_id: string; driver_id: string; full_name: string | null; amount_cents: number; created_at: string; kind: "fare" | "tip" }[] = [];
   for (const t of trips) {
     if (t.status !== "completed" || !t.charged_cents || !t.driver_id || !t.completed_at) continue;
     const d = drivers.find((x) => x.id === t.driver_id)!;
     const ready = d.id !== NOT_READY;
-    const r = by.get(d.id) ?? { driver_id: d.id, full_name: d.full_name, phone: d.phone, trips: 0, earned_cents: 0, tips_cents: 0, tax_cents: 0, fee_cents: 0, reversed_cents: 0, sent_cents: 0, held_cents: 0, failed_cents: 0, payouts_ready: ready, requirements_due: ready ? [] : ["external_account"] };
+    // One row per driver and Stripe account (rides and deliveries are paid from separate accounts in the demo).
+    const key = `${d.id}:${t.service_type}`;
+    const r = by.get(key) ?? { stripe_account: t.service_type, driver_id: d.id, full_name: d.full_name, phone: d.phone, trips: 0, earned_cents: 0, tips_cents: 0, tax_cents: 0, fee_cents: 0, reversed_cents: 0, sent_cents: 0, held_cents: 0, failed_cents: 0, payouts_ready: ready, requirements_due: ready ? [] : ["external_account"] };
     const earned = t.charged_cents - t.fee_cents + t.tip_cents;
     const reversed = Math.round((t.refunded_cents / t.charged_cents) * (t.charged_cents - t.fee_cents));
     const net = earned - reversed;
@@ -126,12 +128,12 @@ function payoutsReport(from: string, to: string) {
     r.trips++; r.earned_cents += earned; r.tips_cents += t.tip_cents; r.fee_cents += t.fee_cents; r.reversed_cents += reversed;
     r.tax_cents += Math.round(t.charged_cents - t.charged_cents / 1.14975);
     if (t.id === FAILS) r.failed_cents += net; else if (ready) r.sent_cents += net; else r.held_cents += net;
-    by.set(d.id, r);
+    by.set(key, r);
   }
   const rows = [...by.values()].sort((a, b) => b.earned_cents - a.earned_cents);
   const keys = ["trips", "earned_cents", "tips_cents", "tax_cents", "fee_cents", "reversed_cents", "sent_cents", "held_cents", "failed_cents"] as const;
   const totals = Object.fromEntries(keys.map((k) => [k, rows.reduce((s, r) => s + r[k], 0)])) as Record<(typeof keys)[number], number>;
-  return { from, to, drivers: rows, totals, failed };
+  return { from, to, drivers: rows, totals, failed, accounts: DEMO_STRIPE_ACCOUNTS.map(({ key, label, services }) => ({ key, label, services })) };
 }
 
 function localDay(s: string) {
@@ -314,6 +316,7 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
 
   const acc = accountingRoute(p, q);
   if (acc) return acc;
+  if (p === "/v1/admin/payments/accounts") return ok({ enabled: true, accounts: DEMO_STRIPE_ACCOUNTS });
   if (p === "/v1/admin/ops") return ok(ops());
   if (p === "/v1/admin/live") return ok(live());
   if (p === "/v1/admin/reports/payouts") return ok(payoutsReport(q.get("from") ?? "", q.get("to") ?? ""));

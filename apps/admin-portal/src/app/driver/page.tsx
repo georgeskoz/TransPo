@@ -271,13 +271,16 @@ function DriverProfile() {
             </div>
             <div className="card">
               <div className="card-head"><h2>{x.payoutAccount}</h2></div>
-              {p.payout_account ? (
-                <>
-                  <p style={{ marginTop: 0 }}><span className={`status ${p.payout_account.payouts_enabled && p.payout_account.transfers_active ? "in_progress" : "requested"}`}>
-                    {p.payout_account.payouts_enabled && p.payout_account.transfers_active ? x.payoutReady : x.payoutNotReady}</span></p>
-                  {p.payout_account.requirements_due.length ? <p className="sub">{x.requirements(p.payout_account.requirements_due.join(", "))}</p> : null}
-                </>
-              ) : <p className="sub" style={{ margin: 0 }}>{x.noPayoutAccount}</p>}
+              {(p.payout_accounts?.length ? p.payout_accounts : p.payout_account ? [{ ...p.payout_account, stripe_account: "taxi" as const }] : []).map((a, _i, all) => (
+                <div key={a.stripe_account}>
+                  {/* Rides and deliveries may be paid from two separate Stripe accounts: one payout account each. */}
+                  {all.length > 1 || a.stripe_account === "parcel" ? <strong>{x.payoutAccountFor[a.stripe_account]}</strong> : null}
+                  <p style={{ marginTop: 0 }}><span className={`status ${a.payouts_enabled && a.transfers_active ? "in_progress" : "requested"}`}>
+                    {a.payouts_enabled && a.transfers_active ? x.payoutReady : x.payoutNotReady}</span></p>
+                  {a.requirements_due.length ? <p className="sub">{x.requirements(a.requirements_due.join(", "))}</p> : null}
+                </div>
+              ))}
+              {!p.payout_account && !p.payout_accounts?.length ? <p className="sub" style={{ margin: 0 }}>{x.noPayoutAccount}</p> : null}
             </div>
           </div>
           <div className="card">

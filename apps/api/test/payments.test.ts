@@ -164,7 +164,11 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
 
   // ---------------------------------------------------------------- cards
   it('needs a saved card to book, and lets the rider add, list and pick cards', async () => {
-    expect((await get('/v1/payments/config', {})).json()).toEqual({ enabled: true, provider: 'fake', publishable_key: null });
+    expect((await get('/v1/payments/config', {})).json()).toEqual({
+      enabled: true, provider: 'fake', publishable_key: null,
+      // One account for everything (no STRIPE_PARCEL_* keys).
+      accounts: [{ key: 'taxi', services: ['taxi', 'parcel'], provider: 'fake', publishable_key: null, label: null }],
+    });
     const none = await post('/v1/trips', { service_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE }, h.rider);
     expect(none.statusCode).toBe(402);
     expect(none.json().error).toBe('no_payment_method');
@@ -196,7 +200,7 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     const trip = await ride();
     const hold = meterHoldCents((await db.query(`SELECT quote FROM trips WHERE id = $1`, [trip.id])).rows[0].quote);
     expect(hold).toBeGreaterThanOrEqual(trip.total_cents + 1000);
-    expect(trip.payment).toEqual({ status: 'authorized', amount_cents: hold });
+    expect(trip.payment).toEqual({ status: 'authorized', amount_cents: hold, stripe_account: 'taxi' });
     expect((await paymentRow(trip.id)).authorized_cents).toBe(hold);
 
     await meterRanFor(trip.id, 10);
@@ -426,7 +430,7 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
 
   it('answers 503 on payment routes when payments are off', async () => {
     const off = buildApp({ db: createPool(url), payments: null, auth: { secret: 'test-secret-test-secret-test-secret-1234', sender: { async send() {} } } });
-    expect((await off.inject({ method: 'GET', url: '/v1/payments/config' })).json()).toEqual({ enabled: false, provider: null, publishable_key: null });
+    expect((await off.inject({ method: 'GET', url: '/v1/payments/config' })).json()).toEqual({ enabled: false, provider: null, publishable_key: null, accounts: [] });
     expect((await off.inject({ method: 'GET', url: '/v1/payments/methods' })).statusCode).toBe(503);
     await off.close();
   });

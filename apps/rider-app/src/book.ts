@@ -10,13 +10,14 @@ export async function bookTrip(api: TransPoClient, s: Strings, req: TripRequest)
   try {
     trip = await api.createTrip(req);
   } catch (e) {
-    if (e instanceof ApiError && e.code === 'no_payment_method') throw new UserMessage(s.needCard);
+    if (e instanceof ApiError && e.code === 'no_payment_method') throw new UserMessage(e.body?.stripe_account === 'parcel' ? s.needCardParcel : s.needCard);
     if (e instanceof ApiError && e.code === 'payment_declined') throw new UserMessage(s.paymentDeclined);
     throw e;
   }
   if (trip.payment?.status === 'requires_action' && trip.payment.client_secret) {
-    const cfg = await api.payments.config();
-    const ok = await authenticatePayment(trip.payment.client_secret, cfg.publishable_key);
+    // The key of the Stripe account holding the payment (deliveries may use a separate account).
+    const key = trip.payment.publishable_key ?? (await api.payments.config()).publishable_key;
+    const ok = await authenticatePayment(trip.payment.client_secret, key);
     if (!ok) throw new UserMessage(s.paymentAuthFailed);
     try {
       trip = { ...trip, payment: await api.payments.confirmTrip(trip.id) };

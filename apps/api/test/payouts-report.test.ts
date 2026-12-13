@@ -86,6 +86,6 @@ describe.skipIf(!url)('admin payouts report (PostGIS)', () => {
     const r = await app.inject({ url: '/v1/admin/reports/payouts?from=2026-12-07&to=2026-12-14&format=csv', headers: { authorization: staff } });
     expect(r.statusCode).toBe(200);
     expect(r.headers['content-type']).toContain('text/csv');
-    expect(r.body).toContain('Alain Avance,+18195550682,2,33.00,3.00,4.00,10.00,1.00,17.00,0.00,15.00,oui');
+    expect(r.body).toContain('Alain Avance,+18195550682,taxi,2,33.00,3.00,4.00,10.00,1.00,17.00,0.00,15.00,oui');
   });
 });
