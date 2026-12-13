@@ -35,6 +35,8 @@ function Gate() {
       </Stack.Protected>
       <Stack.Protected guard={ready && !!driver}>
         <Stack.Screen name="(tabs)" />
+        {/* Pro Taxi daily vehicle inspection, opened from the home tab. */}
+        <Stack.Screen name="inspection" options={{ gestureEnabled: true }} />
       </Stack.Protected>
       {/* Over sign-up or the Account tab; swipe right or "Back" returns with what was typed. */}
       <Stack.Screen name="legal/[doc]" options={{ gestureEnabled: true, fullScreenGestureEnabled: true }} />

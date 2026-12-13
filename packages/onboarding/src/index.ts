@@ -111,3 +111,4 @@ export function localize(l: Localized, locale: 'fr' | 'en'): string {
   if (typeof l === 'string') return l;
   return l[locale] ?? l.fr ?? l.en ?? '';
 }
+export * from './inspection';

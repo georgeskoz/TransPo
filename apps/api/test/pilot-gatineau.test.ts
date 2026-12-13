@@ -11,6 +11,7 @@ import { buildApp, createPool, type RouteProvider } from '../src/app';
 import { FakeGateway } from '../src/payments/fake-gateway';
 import { qcBillingConfigFromEnv } from '../src/quebec/billing';
 import { staffLogin } from './staff-login';
+import { certifyInspection, purgeInspections } from './inspection-helper';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 3_000, duration_s: 420 }; } };
@@ -111,6 +112,7 @@ describe.skipIf(!url)('Gatineau pilot smoke test: sign-up to CTQ report', () => 
     await db.query(`DELETE FROM driver_shifts WHERE driver_id = ANY($1)`, [drivers]).catch(() => undefined);
     await db.query(`DELETE FROM driver_payout_accounts WHERE driver_id = ANY($1)`, [drivers]);
     await db.query(`DELETE FROM driver_permits WHERE driver_id = ANY($1)`, [drivers]);
+    await purgeInspections(db, drivers);
     await db.query(`UPDATE drivers SET current_vehicle_id = NULL WHERE id = ANY($1)`, [drivers]);
     await db.query(`DELETE FROM vehicles WHERE vin = $1`, [VIN]).catch(() => undefined);
     await db.query(`DELETE FROM drivers WHERE id = ANY($1)`, [drivers]);
@@ -182,6 +184,8 @@ describe.skipIf(!url)('Gatineau pilot smoke test: sign-up to CTQ report', () => 
     const acct = (await db.query(`SELECT stripe_account_id FROM driver_payout_accounts WHERE driver_id = $1`, [driverId])).rows[0].stripe_account_id;
     const account = gateway.completeOnboarding(acct);
     await app.inject({ method: 'POST', url: '/v1/payments/webhook', payload: JSON.stringify({ id: `evt_pilot_${Date.now()}`, type: 'account.updated', account }), headers: { 'content-type': 'application/json', 'stripe-signature': 'fake' } });
+    // Pro Taxi daily vehicle inspection, then taxi mode.
+    expect((await certifyInspection((o) => app.inject(o), h.driver)).statusCode).toBe(201);
     expect((await post('/v1/drivers/me/mode', { mode: 'taxi' }, h.driver)).statusCode).toBe(200);
   });
 

@@ -67,6 +67,7 @@ function Nav({ onPick }: { onPick: () => void }) {
     { title: g.drivers, items: [
       { href: "/drivers", label: n.drivers, icon: "driver", on: path === "/drivers" || path === "/driver", count: waiting?.drivers },
       { href: "/permits", label: n.permits, icon: "doc", on: path === "/permits", count: waiting?.docs },
+      { href: "/inspections", label: n.inspections, icon: "shield", on: path === "/inspections" },
     ] },
     { title: g.money, items: [
       { href: "/accounting", label: n.accounting, icon: "ledger", on: path === "/accounting" },

@@ -1,7 +1,9 @@
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
+import { router, useFocusEffect } from 'expo-router';
 import { Linking, Pressable, Text, View } from 'react-native';
-import { Banner, Card, Label, Screen, Segmented, colors } from '@transpo/ui';
-import { ApiError, errorText, type DriverMode } from '@transpo/client';
+import { Banner, Button, Card, Label, Screen, Segmented, colors } from '@transpo/ui';
+import { ApiError, errorText, type DriverMode, type InspectionForm } from '@transpo/client';
+import { inspectionStatusText } from '@/src/inspection-status';
 import { useDriver } from '@/src/driver-context';
 import { useLiveDispatch } from '@/src/use-live-dispatch';
 import { ActiveTripCard, OfferCard } from '@/src/live-cards';
@@ -12,6 +14,12 @@ export default function HomeScreen() {
   const [busy, setBusy] = useState(false);
   // Offers, active trips and GPS streaming (simulated in demo mode).
   const live = useLiveDispatch(api, !!driver && driver.active_mode !== 'offline', s);
+  // Pro Taxi daily vehicle inspection: refreshed each time the tab shows (taxi drivers only).
+  const [inspection, setInspection] = useState<InspectionForm | null>(null);
+  const canTaxi = !!driver?.can_drive_taxi;
+  useFocusEffect(useCallback(() => {
+    if (canTaxi) api.inspection().then(setInspection).catch(() => setInspection(null));
+  }, [api, canTaxi, driver?.active_mode]));
 
   if (!driver) return <Screen><Text>…</Text></Screen>;
 
@@ -24,6 +32,7 @@ export default function HomeScreen() {
     try {
       const r = await api.setMode(mode);
       setDriver({ ...driver, active_mode: r.active_mode });
+      if (r.active_mode !== 'taxi' && r.active_mode !== 'both' && canTaxi) api.inspection().then(setInspection).catch(() => undefined);
     } catch (e) {
       // The API (and the database) refuse taxi for delivery-only or unverified drivers. Other refusals
       // (account not approved yet, Quebec car not verified yet) say what is missing.
@@ -57,6 +66,16 @@ export default function HomeScreen() {
       </Card>
 
       {notice ? <Banner tone="warn" text={notice} /> : null}
+
+      {inspection && inspectionStatusText(inspection, s, locale) ? (
+        <Card>
+          <Text style={{ fontSize: 16, fontWeight: '700' }}>{s.insp.homeTitle}</Text>
+          <Banner tone={inspectionStatusText(inspection, s, locale)!.tone} text={inspectionStatusText(inspection, s, locale)!.text} />
+          {inspection.status !== 'valid' && inspection.status !== 'no_vehicle' ? (
+            <Button title={inspection.status === 'missing' ? s.insp.cta : s.insp.redo} onPress={() => router.push('/inspection')} />
+          ) : null}
+        </Card>
+      ) : null}
 
       {/* The live feed only accepts approved drivers: a driver still in review is not "disconnected". */}
       {!api.demo && driver.status === 'approved' && !live.connected ? <Banner tone="warn" text={s.liveOffline} /> : null}

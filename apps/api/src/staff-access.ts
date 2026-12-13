@@ -8,7 +8,7 @@
  *   finance      accountant: reads trips, riders, drivers, payments and reports; refunds, payout and
  *                Revenu Québec retries, driver tax settings, notes on drivers. Never driver documents, dispatch or settings.
  *   dispatcher   répartition: reads trips, riders, drivers, the live map; assigns, re-dispatches and
- *                cancels trips; notes on drivers. Never money reports, driver earnings, documents or settings.
+ *                cancels trips; notes on drivers; follows up vehicle defect reports. Never money reports, driver earnings, documents or settings.
  */
 import type { StaffRole } from './auth';
 
@@ -39,7 +39,7 @@ const LIMITED: Partial<Record<StaffRole, { deniedReads: Rule[]; writes: Rule[] }
     ],
     writes: [
       r('POST', '/v1/admin/trips/:id/assign'), r('POST', '/v1/admin/trips/:id/redispatch'), r('POST', '/v1/admin/trips/:id/cancel'),
-      r('POST', '/v1/admin/drivers/:id/notes'),
+      r('POST', '/v1/admin/drivers/:id/notes'), r('POST', '/v1/admin/inspections/:id/review'),
     ],
   },
 };

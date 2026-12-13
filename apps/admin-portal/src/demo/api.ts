@@ -5,6 +5,7 @@
  */
 import type { AdminTripPayments, OpsReport, PlatformFeeReport, QuebecBillingStatus, QuebecReport, QuebecReportKind, Receipt } from "@transpo/client";
 import { DEMO_STRIPE_ACCOUNTS, accountingRoute } from "./accounting";
+import { inspectionRoute } from "./inspections";
 import { changes, drivers, markets, permitPicture, permits, riders, STAFF_NAME, tariffs, trips, vehicles, type DemoTrip } from "./data";
 
 type Json = Record<string, unknown>;
@@ -314,6 +315,8 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
   if (p === "/v1/auth/logout") return ok({});
   if (p === "/v1/auth/me") return ok({ role: "admin", user: session().user });
 
+  const insp = inspectionRoute(method, p, body);
+  if (insp) return insp;
   const acc = accountingRoute(p, q);
   if (acc) return acc;
   if (p === "/v1/admin/payments/accounts") return ok({ enabled: true, accounts: DEMO_STRIPE_ACCOUNTS });
@@ -539,6 +542,7 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
       if (patch.brand) mk.brand = patch.brand as typeof mk.brand;
       if (patch.receipt) mk.receipt = patch.receipt as typeof mk.receipt;
       if (patch.parcel) mk.parcel = patch.parcel as typeof mk.parcel;
+      if (patch.inspection) mk.inspection = patch.inspection as typeof mk.inspection;
       if (patch.tax) { const r = (patch.tax as { remitter: typeof mk.tax.remitter }).remitter; mk.tax = { ...mk.tax, remitter: r, in_force: r ?? mk.tax.default_remitter }; }
     }
     mk.version++;

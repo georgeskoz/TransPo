@@ -7,10 +7,12 @@ import { quote, presets } from '@transpo/pricing';
 import { buildApp, createPool, type RouteProvider } from '../src/app';
 import { bundledSchema } from '../src/schemas';
 import { FakeGateway } from '../src/payments/fake-gateway';
+import { insertCertification, purgeInspections } from './inspection-helper';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 4_000, duration_s: 600 }; } };
 const MUSEUM_OF_HISTORY = { lat: 45.43, lng: -75.7092 }; // Gatineau
+const VIN = '2T1BURHE5JC000M01';
 const LAC_LEAMY = { lat: 45.4416, lng: -75.7314 }; // Gatineau
 const RIDER = '10000000-0000-0000-0000-0000000004a1';
 const DRIVER_USER = '10000000-0000-0000-0000-0000000004a2';
@@ -42,7 +44,9 @@ describe.skipIf(!url)('taxi meter across the 23:00 night rate (PostGIS + fake St
     for (const t of ['refunds', 'driver_transfers', 'payments', 'receipts', 'trip_locations', 'qc_sales_transactions']) await db.query(`DELETE FROM ${t} WHERE trip_id IN (${trips})`);
     await db.query(`DELETE FROM trips WHERE customer_id = $1`, [RIDER]);
     await db.query(`DELETE FROM payment_customers WHERE user_id = $1`, [RIDER]);
+    await purgeInspections(db, [DRIVER]);
     await db.query(`DELETE FROM drivers WHERE id = $1`, [DRIVER]);
+    await db.query(`DELETE FROM vehicles WHERE vin = $1`, [VIN]);
     await db.query(`DELETE FROM otp_challenges WHERE destination = ANY($1)`, [Object.values(PHONES)]);
   }
 
@@ -55,6 +59,11 @@ describe.skipIf(!url)('taxi meter across the 23:00 night rate (PostGIS + fake St
     await db.query(`INSERT INTO users (id, phone_e164) VALUES ($1, $3), ($2, $4) ON CONFLICT (id) DO UPDATE SET phone_e164 = EXCLUDED.phone_e164`,
       [RIDER, DRIVER_USER, PHONES.rider, PHONES.driver]);
     await db.query(`INSERT INTO drivers (id, user_id, driver_class, taxi_approved, status, active_mode) VALUES ($1, $2, 'taxi_and_delivery', true, 'approved', 'taxi')`, [DRIVER, DRIVER_USER]);
+    // A car on file with today's Pro Taxi vehicle inspection (needed for taxi offers in Quebec).
+    const car = (await db.query(`INSERT INTO vehicles (owner_name, plate, vin, make, model, model_year, engine_type, registered_at)
+      VALUES ('Test', 'MTR 001', $1, 'Toyota', 'Camry', 2022, 'hybrid', now()) RETURNING id`, [VIN])).rows[0].id;
+    await db.query(`UPDATE drivers SET current_vehicle_id = $2 WHERE id = $1`, [DRIVER, car]);
+    await insertCertification(db, DRIVER);
     const schema = bundledSchema(['CA-QC'], 'taxi_and_delivery')!;
     const j = (await db.query(`SELECT id FROM jurisdictions WHERE code = 'CA-QC'`)).rows[0];
     for (const key of permitFieldKeys(schema)) {

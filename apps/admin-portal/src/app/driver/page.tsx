@@ -6,8 +6,9 @@ import { errorText, money, type AdminDriverProfile, type DriverEvent } from "@tr
 import { adminClient } from "../api";
 import { tag, useLang } from "../i18n";
 import { AccountActions } from "../people/account-actions";
+import { DriverInspectionsCard } from "../inspections/driver-card";
 
-type Tab = "overview" | "trips" | "money" | "documents" | "history";
+type Tab = "overview" | "trips" | "money" | "documents" | "inspection" | "history";
 
 /**
  * One driver on one page, in tabs: overview (profile, ratings, acceptance, hours online, car, staff notes),
@@ -72,7 +73,7 @@ function DriverProfile() {
   const d = p.driver;
   const soon = (s: string | null) => !!s && Date.parse(s) - Date.now() < 30 * 86_400_000;
   const past = (s: string | null) => !!s && Date.parse(s) < Date.now();
-  const tabs: Tab[] = ["overview", "trips", ...(p.payouts ? ["money" as const] : []), ...(p.documents ? ["documents" as const] : []), "history"];
+  const tabs: Tab[] = ["overview", "trips", ...(p.payouts ? ["money" as const] : []), ...(p.documents ? ["documents" as const] : []), ...(d.taxi_approved || d.driver_class === "taxi_and_delivery" ? ["inspection" as const] : []), "history"];
   const who = (e: DriverEvent) => e.staff_name ?? (e.kind === "signed_up" ? "—" : x.system);
   const what = (e: DriverEvent) => {
     const det = e.detail as Record<string, string | null | undefined>;
@@ -325,6 +326,8 @@ function DriverProfile() {
           </table>
         </div>
       ) : null}
+
+      {tab === "inspection" ? <DriverInspectionsCard driverId={d.id} /> : null}
 
       {tab === "history" ? (
         <>

@@ -16,6 +16,8 @@ export * from './errors';
 export * from './format';
 export * from './live';
 export * from './legal';
+export * from './inspection';
+import { DemoInspection, type AdminInspectionList, type DriverInspections, type InspectionForm, type InspectionRecord, type InspectionSigned, type InspectionSubmission } from './inspection';
 import { connectLive, type LiveConnection, type LiveHandlers, type LiveTrip, type LocationFix } from './live';
 import { DemoLive } from './demo-live';
 
@@ -350,6 +352,8 @@ export interface AdminMarket {
   tax: { remitter: TaxRemitterMode | null; default_remitter: TaxRemitterMode; in_force: TaxRemitterMode };
   /** Express parcel surcharge, fraction of the pre-tax delivery price (0.3 = 30 %). */
   parcel: { express_rate: number };
+  /** Daily vehicle inspection before taxi rides (Pro Taxi): required or not, hours a certification is valid. */
+  inspection?: { required: boolean; valid_hours: number };
   /** Drivers in this market with their own GST/QST mode. */
   driver_tax_exceptions: number;
   operator: OperatorSettings | null;
@@ -366,6 +370,7 @@ export interface MarketPatch {
   receipt?: { show_operator: boolean };
   tax?: { remitter: TaxRemitterMode | null };
   parcel?: { express_rate: number };
+  inspection?: { required: boolean; valid_hours: number };
   reason?: string;
 }
 export interface TariffPatch {
@@ -374,7 +379,7 @@ export interface TariffPatch {
 }
 export interface SettingsChange {
   id: string; changed_at: string; changed_by: string | null; changed_by_name: string | null;
-  area: 'market' | 'platform_fee' | 'brand' | 'receipt' | 'tax' | 'operator' | 'tariff' | 'driver_tax' | 'parcel';
+  area: 'market' | 'platform_fee' | 'brand' | 'receipt' | 'tax' | 'operator' | 'tariff' | 'driver_tax' | 'parcel' | 'inspection';
   target: string; before: unknown; after: unknown; reason: string | null;
 }
 export interface PlatformFeeReport {
@@ -1132,6 +1137,8 @@ export function createClient(opts: ClientOptions = {}) {
       if ((mode === 'taxi' || mode === 'both') && !demoDriver.can_drive_taxi) {
         throw new ApiError(403, demoDriver.driver_class === 'delivery_only' ? 'taxi_not_permitted' : 'taxi_not_approved');
       }
+      const block = (mode === 'taxi' || mode === 'both') ? demoInspection.taxiBlock() : null;
+      if (block) throw new ApiError(403, block);
       demoDriver.active_mode = mode;
       demoLive!.driverOnline(mode);
       return { active_mode: mode };
@@ -1154,6 +1161,15 @@ export function createClient(opts: ClientOptions = {}) {
       const res = await f(target, { method: up.method, headers: up.headers, body: blob });
       if (!res.ok) throw new ApiError(res.status, 'upload_failed');
       return { storage_key: up.storage_key };
+    },
+    /** Driver: daily vehicle inspection (Pro Taxi): checklist, status and certificate preview. */
+    inspection(): Promise<InspectionForm> {
+      return demo ? Promise.resolve(demoInspection.form()) : call('/v1/drivers/me/inspection');
+    },
+    /** Driver: sign the certification (or a defect report). Only while offline or in parcel mode. */
+    signInspection(b: InspectionSubmission): Promise<InspectionSigned> {
+      if (demo) return Promise.resolve().then(() => demoInspection.sign(b, demoDriver.active_mode));
+      return call('/v1/drivers/me/inspection', { method: 'POST', body: JSON.stringify(b) });
     },
     /** Driver: the car on the répondant's register (needed for Quebec rides) and the licence file number. */
     myVehicle(): Promise<{ vehicle: DriverVehicle | null; licence_file_number: string | null }> {
@@ -1265,6 +1281,13 @@ export function createClient(opts: ClientOptions = {}) {
       /** Approve (needs every document reviewed and at least one verified) or suspend (takes them offline). */
       setDriverStatus: (id: string, status: 'approved' | 'suspended', reason?: string) =>
         call<{ id: string; status: DriverAccountStatus; active_mode: string; taxi_approved: boolean }>(`/v1/admin/drivers/${id}/status`, { method: 'POST', body: JSON.stringify(reason ? { status, reason } : { status }) }),
+      /** Daily vehicle inspection: drivers who can't take taxi rides for lack of a valid one, recent defect reports. */
+      inspections: () => call<AdminInspectionList>('/v1/admin/inspections'),
+      inspection: (id: string) => call<InspectionRecord>(`/v1/admin/inspections/${id}`),
+      /** Staff follow-up on a defect report (seen, what was done). */
+      reviewInspection: (id: string, note?: string) =>
+        call<{ inspection_id: string; note: string | null; reviewed_at: string }>(`/v1/admin/inspections/${id}/review`, { method: 'POST', body: JSON.stringify(note ? { note } : {}) }),
+      driverInspections: (id: string) => call<DriverInspections>(`/v1/admin/drivers/${id}/inspections`),
       /** A staff note on a driver (kept in their audit trail, never shown to the driver). */
       addDriverNote: (id: string, note: string) => call<DriverEvent>(`/v1/admin/drivers/${id}/notes`, { method: 'POST', body: JSON.stringify({ note }) }),
       pendingPermits: (): Promise<PendingPermit[]> => call('/v1/admin/permits?status=pending'),
@@ -1368,6 +1391,7 @@ export type TransPoClient = ReturnType<typeof createClient>;
 export const PLACES: Place[] = GAZETTEER.map((p) => toPlace(p)!).filter(Boolean);
 
 // ----------------------------------------------------------------------------- demo mode
+const demoInspection = new DemoInspection((status, code) => new ApiError(status, code));
 const demoDriver: DriverProfile = {
   id: 'demo-driver', driver_class: 'taxi_and_delivery', can_drive_taxi: true, can_deliver_parcel: true,
   active_mode: 'offline', status: 'approved', vehicle_type: 'car',
