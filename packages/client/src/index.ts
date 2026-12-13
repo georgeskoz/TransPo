@@ -398,6 +398,8 @@ export interface AdminTripDetail extends AdminTripRow {
   receipt_number: number | null;
   trail: { points: number; first_at: string | null; last_at: string | null };
   /** Manual dispatch by staff (assign, re-dispatch, cancel), oldest first. */
+  /** This trip's ratings both ways, when given. */
+  ratings?: { of_driver: TripRating | null; of_rider: TripRating | null };
   staff_actions: { action: 'assign' | 'redispatch' | 'cancel'; reason: string | null; created_at: string; staff_name: string | null; from_driver_name: string | null; to_driver_name: string | null }[];
 }
 
@@ -428,6 +430,8 @@ export interface DriverEvent {
   detail: Record<string, unknown>; note: string | null; created_at: string; staff_user_id: string | null; staff_name: string | null;
 }
 
+export interface TripRating { stars: number; comment: string | null; created_at: string }
+
 export interface AdminDriverProfile {
   driver: AdminDriver & {
     user_id: string; email: string | null; locale: string; disabled_at: string | null;
@@ -446,7 +450,8 @@ export interface AdminDriverProfile {
   };
   /** Trips offered over 30 days and the driver's answers. */
   offers?: { offered: number; accepted: number; declined: number; missed: number; acceptance_rate: number | null };
-  rating?: { average: number | null; count: number; average_30d: number | null; count_30d: number; by_stars: Record<string, number>; comments: { trip_id: string; stars: number; comment: string; created_at: string }[] };
+  /** average_recent: on the last 50 ratings; low: flagged for staff (under 4.0 with 5 or more). */
+  rating?: { average: number | null; count: number; average_30d: number | null; count_30d: number; average_recent?: number | null; low?: boolean; by_stars: Record<string, number>; comments: { trip_id: string; stars: number; comment: string; created_at: string }[] };
   online?: { online_7d_s: number; online_30d_s: number; shifts_30d: number; last_shift_at: string | null; on_shift: boolean | null };
   trips?: { id: string; service_type: 'taxi' | 'parcel'; status: TripStatusName; requested_at: string; completed_at: string | null; pickup_address: string | null; dropoff_address: string | null; distance_m: number; amount_cents: number | null; fee_cents: number; tip_cents: number; cancelled_by: 'rider' | 'staff' | 'system' | null; stars: number | null; rider_name: string | null }[];
   /** null for dispatch staff (no money). */
@@ -499,6 +504,8 @@ export interface AdminPerson {
   driver_id: string | null; staff_role: StaffRole | null;
   /** As a rider. */
   trips: number; last_trip_at: string | null; charged_cents: number; cancelled: number;
+  /** Given by drivers to this person as a customer. */
+  rating?: RatingSummary;
 }
 
 export interface PayoutStatus {
@@ -540,6 +547,21 @@ export interface AdminDriver {
   documents_rejected: number;
   /** The driver's own GST/QST mode (null = follows the market). */
   tax_remitter?: TaxRemitterMode | null;
+  /** Given by riders (last 50 ratings); low = flagged for staff. */
+  rating?: RatingSummary;
+}
+
+/** Staff view of an average: last 50 ratings, low = under 4.0 with 5 ratings or more (a flag, nothing is blocked). */
+export interface RatingSummary { average: number | null; count: number; low: boolean }
+/** What the other side sees: one decimal, null until 3 ratings ("new"). */
+export interface PublicRating { average: number | null; count: number }
+
+/** Staff: who has a low average, and the 1-2 star ratings of the last 30 days both ways. */
+export interface AdminRatings {
+  rules: { showAfter: number; window: number; lowAverage: number; lowMinCount: number };
+  drivers: { id: string; full_name: string | null; phone: string | null; status: DriverAccountStatus; average: number; count: number; window_count: number; low_count: number }[];
+  riders: { id: string; full_name: string | null; phone: string | null; disabled_at: string | null; average: number; count: number; window_count: number; low_count: number }[];
+  recent: { rated: 'driver' | 'rider'; trip_id: string; stars: number; comment: string | null; created_at: string; driver_id: string; rider_id: string; driver_name: string | null; rider_name: string | null }[];
 }
 
 export interface PendingPermit {
@@ -989,10 +1011,14 @@ export function createClient(opts: ClientOptions = {}) {
     getTrip(id: string): Promise<LiveTrip> {
       return call(`/v1/trips/${id}`);
     },
-    /** Rider: rate the driver of a finished trip (1-5 stars, optional comment), once. 409 already_rated. */
+    /** Rider: rate the driver; driver: rate the customer. A finished trip, 1-5 stars, optional comment, once. 409 already_rated. */
     rateTrip(id: string, stars: number, comment?: string): Promise<{ trip_id: string; stars: number; comment: string | null; created_at: string }> {
       return demo ? Promise.resolve({ trip_id: id, stars, comment: comment ?? null, created_at: new Date().toISOString() })
         : call(`/v1/trips/${id}/rating`, { method: 'POST', body: JSON.stringify(comment ? { stars, comment } : { stars }) });
+    },
+    /** Your own average: as a customer in the rider app, as a driver in the driver app (null until 3 ratings). */
+    myRating(): Promise<PublicRating> {
+      return demo ? Promise.resolve({ average: 4.9, count: 27 }) : call('/v1/me/rating');
     },
     /** Rider: cancel before pickup. */
     cancelTrip(id: string): Promise<LiveTrip> {
@@ -1190,6 +1216,8 @@ export function createClient(opts: ClientOptions = {}) {
       tariffs: (): Promise<TariffRow[]> => call('/v1/admin/tariffs'),
       /** Driver accounts, newest first. A driver can go online only once approved. */
       drivers: (status?: DriverAccountStatus): Promise<AdminDriver[]> => call(`/v1/admin/drivers${status ? `?status=${status}` : ''}`),
+      /** Drivers and customers with a low average, and recent 1-2 star ratings both ways. */
+      ratings: () => call<AdminRatings>('/v1/admin/ratings'),
       /** One driver: account, documents, car, trips and money over 30 days. */
       driver: (id: string) => call<AdminDriverProfile>(`/v1/admin/drivers/${id}`),
       /** Blocks sign-in and ends every session of this person (admins only). */

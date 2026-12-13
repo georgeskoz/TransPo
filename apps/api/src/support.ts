@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
+import { riderRatingSql, summary } from './ratings';
 
 /**
  * Support tools for staff (behind the /v1/admin/ staff check in routes.ts):
@@ -105,7 +106,9 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
               ST_Y(t.dropoff_point::geometry) AS dropoff_lat, ST_X(t.dropoff_point::geometry) AS dropoff_lng,
               v.plate, v.make, v.model,
               p.tier AS parcel_tier, p.recipient_name, p.pod_method, p.picked_up_at, p.delivered_at,
-              r.receipt_number
+              r.receipt_number,
+              (SELECT jsonb_build_object('stars', stars, 'comment', comment, 'created_at', created_at) FROM trip_ratings WHERE trip_id = t.id) AS rider_rated_driver,
+              (SELECT jsonb_build_object('stars', stars, 'comment', comment, 'created_at', created_at) FROM rider_ratings WHERE trip_id = t.id) AS driver_rated_rider
          FROM trips t
          LEFT JOIN vehicles v ON v.id = t.vehicle_id
          LEFT JOIN parcels p ON p.trip_id = t.id
@@ -130,6 +133,8 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
       meter: extra.meter, distance_m: extra.distance_m, wait_seconds: extra.wait_seconds,
       estimate: extra.quote, final: extra.final_quote, conditions: extra.conditions,
       receipt_number: extra.receipt_number ?? null,
+      /** Ratings of this trip both ways, when given. */
+      ratings: { of_driver: extra.rider_rated_driver ?? null, of_rider: extra.driver_rated_rider ?? null },
       trail,
       staff_actions: staffActions,
     };
@@ -149,14 +154,16 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
               d.id AS driver_id, s.staff_role,
               count(t.*)::int AS trips, max(t.requested_at) AS last_trip_at,
               COALESCE(sum(t.charged_cents), 0)::int AS charged_cents,
-              count(t.*) FILTER (WHERE t.status = 'cancelled')::int AS cancelled
+              count(t.*) FILTER (WHERE t.status = 'cancelled')::int AS cancelled,
+              ${riderRatingSql('u.id')} AS rating
          FROM users u
          LEFT JOIN drivers d ON d.user_id = u.id
          LEFT JOIN staff_members s ON s.user_id = u.id
          LEFT JOIN trips t ON t.customer_id = u.id
         WHERE ${cond}
         GROUP BY u.id, d.id, s.staff_role ORDER BY max(t.requested_at) DESC NULLS LAST, u.created_at DESC LIMIT 50`, args);
-    return rows;
+    // Their rating as a customer (given by drivers), with the low-rating flag.
+    return rows.map((r) => ({ ...r, rating: summary(r.rating) }));
   });
 
   /** Card disputes (chargebacks): Stripe gives a few days to answer with evidence. */

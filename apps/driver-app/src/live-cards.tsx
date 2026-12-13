@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Image, Platform, Text, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import { Banner, Button, Card, Field, Row, colors } from '@transpo/ui';
+import { Banner, Button, Card, Field, RatingBadge, Row, colors } from '@transpo/ui';
 import { ApiError, errorText, money, nextStep, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
 import { TaxiMeter } from './taxi-meter';
 import type { LiveOffer } from './use-live-dispatch';
@@ -22,6 +22,7 @@ export function OfferCard({ offer, s, locale, onRespond }: { offer: LiveOffer; s
       <Row label={s.from} value={offer.trip.pickup_address ?? fmt(offer.trip.pickup)} />
       <Row label={s.to} value={offer.trip.dropoff_address ?? fmt(offer.trip.dropoff)} />
       <Row label={s.etaMinutes} value={`${Math.max(1, Math.round(offer.eta_sec / 60))} ${s.minutes}`} />
+      {offer.trip.rider_rating ? <RatingBadge label={s.riderRating} rating={offer.trip.rider_rating} s={s} locale={locale} /> : null}
       {offer.trip.parcel ? <ParcelBadges p={offer.trip.parcel} s={s} /> : null}
       {offer.trip.payout_cents != null ? <Row strong label={taxi ? `${s.earnings} (${s.estimate.toLowerCase()})` : s.earnings} value={money(offer.trip.payout_cents, locale)} /> : null}
       <View style={{ flexDirection: 'row', gap: 8 }}>
@@ -113,6 +114,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance }: {
       <Row label={s.to} value={trip.dropoff_address ?? fmt(trip.dropoff)} />
       {trip.parcel ? <ParcelBadges p={trip.parcel} s={s} /> : null}
       {trip.parcel?.recipient_name ? <Row label={s.recipient} value={trip.parcel.recipient_name} /> : null}
+      {trip.rider_rating && beforePickup ? <RatingBadge label={s.riderRating} rating={trip.rider_rating} s={s} locale={locale} /> : null}
       {/* Show the instructions for the stop the courier is heading to. */}
       {beforePickup ? <Notes label={s.pickupNotes} text={trip.parcel?.pickup_instructions} /> : null}
       {!beforePickup ? <Notes label={s.dropoffNotes} text={trip.parcel?.dropoff_instructions ?? trip.parcel?.instructions} /> : null}

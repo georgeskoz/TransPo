@@ -11,6 +11,7 @@ import { SIZE_UNITS, VEHICLE_CAPACITY, type DriverProfileState, type LiveHub } f
 /** Longest a dispatch can run (rounds x offers); the shared lease expires after it if an instance dies. */
 const DISPATCH_LEASE_MS = 15 * 60_000;
 import type { LiveTrip } from './protocol';
+import { driverRatingSql, publicRating, riderRatingSql } from '../ratings';
 
 export interface DispatcherOptions {
   config?: Partial<DispatchConfig>;
@@ -30,6 +31,9 @@ export interface TripRow {
   pickup_instructions: string | null; proof_required: 'pin' | 'photo' | 'pin_or_photo' | null; is_heavy: boolean | null;
   pod_method: 'pin' | 'photo' | null; delivered_at: Date | null;
   charged_cents: number | null; fare_status: string | null; has_tip: boolean;
+  /** {average, count}: the driver's (shown to the rider) and the customer's (shown to the driver). */
+  driver_rating?: { average: number | string | null; count: number | string } | null;
+  rider_rating?: { average: number | string | null; count: number | string } | null;
 }
 
 const TRIP_SQL = `
@@ -42,7 +46,9 @@ const TRIP_SQL = `
          p.pickup_instructions, p.proof_required, p.is_heavy, p.pod_method, p.delivered_at,
          t.charged_cents,
          (SELECT status FROM payments WHERE trip_id = t.id AND kind = 'fare') AS fare_status,
-         EXISTS (SELECT 1 FROM payments WHERE trip_id = t.id AND kind = 'tip') AS has_tip
+         EXISTS (SELECT 1 FROM payments WHERE trip_id = t.id AND kind = 'tip') AS has_tip,
+         CASE WHEN t.driver_id IS NOT NULL THEN ${driverRatingSql('t.driver_id')} END AS driver_rating,
+         ${riderRatingSql('t.customer_id')} AS rider_rating
     FROM trips t LEFT JOIN parcels p ON p.trip_id = t.id`;
 
 export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocation?: { lat: number; lng: number } | null): LiveTrip {
@@ -62,6 +68,9 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
     }
   }
   if (audience === 'driver') t.payout_cents = r.payout_cents ?? undefined;
+  // Each side sees the other's average (one decimal, null = new); never the comments.
+  if (audience === 'driver' && r.rider_rating != null) t.rider_rating = publicRating(r.rider_rating);
+  if (audience === 'rider' && r.driver_id && r.driver_rating != null) t.driver_rating = publicRating(r.driver_rating);
   if (audience === 'rider' && r.driver_id && driverLocation !== undefined) t.driver_location = driverLocation;
   if (audience === 'rider' && r.status === 'completed') {
     // Tips come after the ride, on the card that paid the fare; rides paid outside the app get none.

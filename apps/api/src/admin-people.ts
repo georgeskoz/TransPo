@@ -5,6 +5,7 @@ import { z } from 'zod';
 import { isAdminStaff, isSuperAdmin, normalizeUsername, requireRole, STAFF_ROLES, type StaffRole } from './auth';
 import { hashPassword, passwordProblem, temporaryPassword } from './staff-password';
 import { vehicleView } from './quebec/routes';
+import { driverRatingSql, summary } from './ratings';
 
 /**
  * Staff tools about people (behind the /v1/admin/ staff check in routes.ts):
@@ -99,7 +100,8 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool })
                 count(*) FILTER (WHERE created_at > now() - interval '30 days')::int AS count_30d,
                 (SELECT coalesce(jsonb_object_agg(stars, n), '{}') FROM (SELECT stars, count(*)::int AS n FROM trip_ratings WHERE driver_id = $1 GROUP BY stars) x) AS by_stars,
                 (SELECT coalesce(jsonb_agg(c ORDER BY c.created_at DESC), '[]') FROM (
-                   SELECT trip_id, stars, comment, created_at FROM trip_ratings WHERE driver_id = $1 AND comment IS NOT NULL ORDER BY created_at DESC LIMIT 10) c) AS comments
+                   SELECT trip_id, stars, comment, created_at FROM trip_ratings WHERE driver_id = $1 AND comment IS NOT NULL ORDER BY created_at DESC LIMIT 10) c) AS comments,
+                ${driverRatingSql('$1::uuid')} AS recent
            FROM trip_ratings WHERE driver_id = $1`, [id]),
       db.query(
         `SELECT COALESCE(sum(extract(epoch FROM (LEAST(coalesce(ended_at, now()), now()) - GREATEST(started_at, now() - interval '7 days'))))
@@ -163,7 +165,8 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool })
         cancellation_rate: ended ? s.cancelled_30d / ended : null,
       },
       offers: { ...o, acceptance_rate: o.offered ? o.accepted / o.offered : null },
-      rating: rating.rows[0],
+      // low: flagged for staff (average of the last 50 ratings under 4.0, with 5 or more). Nobody is blocked automatically.
+      rating: (({ recent, ...r }) => ({ ...r, average_recent: summary(recent).average, low: summary(recent).low }))(rating.rows[0]),
       online: hours.rows[0],
       trips: trips.rows,
       payouts: money.rows[0] && seesMoney ? money.rows[0] : null,

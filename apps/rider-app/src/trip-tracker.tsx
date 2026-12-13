@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Linking, Pressable, Text, View } from 'react-native';
-import { Banner, Button, Card, colors } from '@transpo/ui';
+import { Banner, Button, Card, RatingBadge, colors } from '@transpo/ui';
 import { errorText, km, money } from '@transpo/client';
 import { useApp } from './app-context';
 import { MapPreview } from './map';
@@ -33,6 +33,7 @@ export function TripTracker({ id }: { id: string }) {
         <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: tone }} />
         <Text style={{ fontSize: 18, fontWeight: '800' }}>{s.tripStatus[status]}</Text>
       </View>
+      {trip?.driver_rating && ON_THE_ROAD.includes(status) ? <RatingBadge label={s.driverRating} rating={trip.driver_rating} s={s} locale={locale} /> : null}
       {status === 'matched' && trip?.eta_sec != null ? (
         <Text style={{ fontSize: 16 }}>{s.etaMinutes} {Math.max(1, Math.round(trip.eta_sec / 60))} {s.minutes}</Text>
       ) : null}

@@ -151,6 +151,12 @@ function TripPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
         <p>{t.disputed ? <span className="pill" style={{ background: "#fde2e1" }}>{x.disputedBank}</span> : null}
           {t.receipt_number ? x.receipt(t.receipt_number) : ""}</p>
         <p><Link href={`/payments?trip=${t.id}`}>{x.paymentLink}</Link></p>
+        {t.status === "completed" ? (
+          <p className="sub">
+            {tt.ratings.ofDriver} {t.ratings?.of_driver ? `${t.ratings.of_driver.stars} ★${t.ratings.of_driver.comment ? ` ${tt.drivers.quoted(t.ratings.of_driver.comment)}` : ""}` : tt.ratings.notRated}<br />
+            {tt.ratings.ofRider} {t.ratings?.of_rider ? `${t.ratings.of_rider.stars} ★${t.ratings.of_rider.comment ? ` ${tt.drivers.quoted(t.ratings.of_rider.comment)}` : ""}` : tt.ratings.notRated}
+          </p>
+        ) : null}
       </div>
       <DispatchCard trip={t} onChanged={() => { setVersion((v) => v + 1); onChanged(); }} />
     </div>

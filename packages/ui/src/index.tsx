@@ -182,3 +182,4 @@ export { useLocaleChoice, type LocaleStore } from './locale-choice';
 export { AuthShell, LanguagePill, SheetTitle, SoftNote, Section, TopBar, NAVY, type AuthShellProps } from './auth-shell';
 export { CodeInput, Checkbox, TextLink, formatPhone, phoneComplete, displayPhone, describeAuthError, useCountdown } from './auth-parts';
 export { ContactSettings, type ContactSettingsProps } from './contact-settings';
+export { MyRating, RatingPrompt, RatingBadge, ratingText, type RatingPromptProps } from './rating';

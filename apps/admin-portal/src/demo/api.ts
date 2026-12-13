@@ -30,6 +30,27 @@ const session = () => ({
   user: { id: "demo-staff", phone: null, email: staffEmail.includes("@") ? staffEmail : null, full_name: null, locale: "fr-CA", staff_role: "super_admin", username: staffEmail.includes("@") ? null : staffEmail, must_change_password: false, driver_id: null },
 });
 
+/* ---------------------------------------------------------------- Ratings (same rules as the API: last 50, low < 4.0 with 5+) */
+const LOW_STARS = [2, 4, 3, 5, 3, 2, 4];
+/** Stars riders gave one driver's finished trips (driver no. 6 is the low one, to show the flag). */
+function driverRated(d: (typeof drivers)[number]) {
+  const n = drivers.indexOf(d);
+  return trips.filter((t) => t.driver_id === d.id && t.status === "completed")
+    .map((t, i) => ({ t, stars: n === 6 ? LOW_STARS[i % 7]! : [5, 5, 4, 5, 3, 5, 4][(i + n) % 7]! }));
+}
+function ratingOf(stars: number[]) {
+  const w = stars.slice(0, 50);
+  const average = w.length ? Math.round((w.reduce((a, b) => a + b, 0) / w.length) * 100) / 100 : null;
+  return { average, count: stars.length, low: average != null && stars.length >= 5 && average < 4 };
+}
+const driverRating = (d: (typeof drivers)[number]) => ratingOf(driverRated(d).map((r) => r.stars));
+/** Stars drivers gave a customer (rider no. 4 is the low one; every fifth is still "new"). */
+function riderRating(i: number) {
+  if (i === 4) return ratingOf([3, 2, 4, 3, 5, 2, 4, 3, 4]);
+  if (i % 5 === 1) return ratingOf([5, 4]);
+  return ratingOf(Array.from({ length: 5 + i }, (_, k) => ((k + i) % 6 === 0 ? 4 : 5)));
+}
+
 /** Drivers online and open trips. Free drivers wander slowly around a home spot; busy ones sit near their trip. */
 function live() {
   const now = Date.now();
@@ -341,7 +362,8 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
     const n = drivers.indexOf(d);
     const day = 86_400_000;
     const ago = (days: number, h = 0) => new Date(Date.now() - days * day - h * 3600_000).toISOString();
-    const rated = mine.filter((t) => t.status === "completed").map((t, i) => ({ t, stars: [5, 5, 4, 5, 3, 5, 4][(i + n) % 7]! }));
+    const rated = driverRated(d);
+    const flag = ratingOf(rated.map((r) => r.stars));
     const comments = ["Très poli, auto propre.", "Conduite prudente, merci !", "A attendu patiemment.", "Un peu en retard."];
     const by: Record<string, number> = {};
     rated.forEach((r) => { by[String(r.stars)] = (by[String(r.stars)] ?? 0) + 1; });
@@ -374,7 +396,7 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
         tips_30d_cents: done.reduce((a, t) => a + t.tip_cents, 0), distance_30d_m: done.reduce((a, t) => a + t.distance_m, 0), first_trip_at: mine[mine.length - 1]?.requested_at ?? null,
         cancellation_rate: done30 + cancelledRecent ? cancelledRecent / (done30 + cancelledRecent) : null },
       offers: { offered, accepted, declined, missed: offered - accepted - declined, acceptance_rate: offered ? accepted / offered : null },
-      rating: { average: avg, count: rated.length, average_30d: avg, count_30d: rated.filter((r) => Date.parse(r.t.requested_at) > Date.now() - 30 * day).length, by_stars: by,
+      rating: { average: avg, count: rated.length, average_30d: avg, average_recent: flag.average, low: flag.low, count_30d: rated.filter((r) => Date.parse(r.t.requested_at) > Date.now() - 30 * day).length, by_stars: by,
         comments: rated.slice(0, 4).map((r, i) => ({ trip_id: r.t.id, stars: r.stars, comment: comments[(i + n) % comments.length]!, created_at: r.t.completed_at ?? r.t.requested_at })).filter((_, i) => i < 2 + (n % 2)) },
       online: d.status === "approved" ? { online_7d_s: (18 + (n % 5) * 4) * 3600 + 1500, online_30d_s: (80 + n * 3) * 3600, shifts_30d: 18 + (n % 6), last_shift_at: ago(0, 3), on_shift: d.online } : { online_7d_s: 0, online_30d_s: 0, shifts_30d: 0, last_shift_at: null, on_shift: false },
       trips: mine.slice(0, 25).map((t) => ({ id: t.id, service_type: t.service_type, status: t.status, requested_at: t.requested_at, completed_at: t.completed_at, pickup_address: t.pickup_address, dropoff_address: t.dropoff_address, distance_m: t.distance_m, amount_cents: t.charged_cents ?? t.estimate_cents, fee_cents: t.fee_cents, tip_cents: t.tip_cents, cancelled_by: t.status === "cancelled" ? "rider" : null, stars: rated.find((r) => r.t.id === t.id)?.stars ?? null, rider_name: t.rider_name })),
@@ -431,7 +453,20 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
     staffList.splice(i, 1);
     return ok({ ok: true });
   }
-  if (p === "/v1/admin/drivers") return ok(drivers.filter((d) => !q.get("status") || d.status === q.get("status")).map(({ vehicle: _v, market: _m, online: _o, ...d }) => d));
+  if (p === "/v1/admin/drivers") return ok(drivers.filter((d) => !q.get("status") || d.status === q.get("status")).map((d) => { const { vehicle: _v, market: _m, online: _o, ...rest } = d; return { ...rest, rating: driverRating(d) }; }));
+  if (p === "/v1/admin/ratings") {
+    const lowDrivers = drivers.map((d) => ({ d, r: driverRating(d) })).filter((x) => x.r.low)
+      .map(({ d, r }) => ({ id: d.id, full_name: d.full_name, phone: d.phone, status: d.status, average: r.average!, count: r.count, window_count: Math.min(50, r.count), low_count: driverRated(d).filter((x) => x.stars <= 2).length }));
+    const lowRiders = riders.map((x, i) => ({ x, r: riderRating(i) })).filter((y) => y.r.low && !y.x.deleted_at)
+      .map(({ x, r }) => ({ id: x.id, full_name: x.full_name, phone: x.phone, disabled_at: disabledUsers.get(x.id) ?? x.disabled_at, average: r.average!, count: r.count, window_count: Math.min(50, r.count), low_count: 2 }));
+    const done = trips.filter((t) => t.status === "completed" && t.driver_id);
+    const recent = [
+      ...done.slice(0, 40).flatMap((t) => { const d = drivers.find((x) => x.id === t.driver_id)!; const st = driverRated(d).find((r) => r.t.id === t.id)?.stars ?? 5; return st <= 2 ? [{ rated: "driver" as const, t, stars: st, comment: "Conduite brusque, n’a pas aidé avec les bagages." }] : []; }),
+      ...done.slice(0, 3).map((t, i) => ({ rated: "rider" as const, t, stars: i === 0 ? 1 : 2, comment: i === 0 ? "Client impoli, a claqué la porte." : i === 1 ? "A fait attendre 10 minutes." : null })),
+    ].slice(0, 12).map(({ rated, t, stars, comment }) => ({ rated, trip_id: t.id, stars, comment, created_at: t.completed_at ?? t.requested_at, driver_id: t.driver_id!, rider_id: t.rider_id, driver_name: t.driver_name, rider_name: t.rider_name }))
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+    return ok({ rules: { showAfter: 3, window: 50, lowAverage: 4, lowMinCount: 5 }, drivers: lowDrivers, riders: lowRiders, recent });
+  }
   if ((m = /^\/v1\/admin\/drivers\/([^/]+)\/status$/.exec(p))) {
     const d = drivers.find((x) => x.id === m![1]); if (!d) return fail(404, "not_found");
     if (body.status === "approved" && d.documents_pending > 0) return fail(409, "documents_not_reviewed");
@@ -490,7 +525,7 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
   if (p === "/v1/admin/riders") {
     const s = (q.get("q") ?? "").toLowerCase().replace(/[\s()-]/g, "");
     const people = [
-      ...riders,
+      ...riders.map((r, i) => ({ ...r, rating: riderRating(i) })),
       ...drivers.map((d, i) => ({ id: `u-${d.id}`, full_name: d.full_name, phone: d.phone, email: null, locale: "fr-CA", created_at: d.created_at, disabled_at: disabledUsers.get(`u-${d.id}`) ?? null, deleted_at: null, driver_id: d.id, staff_role: null, trips: i % 4, last_trip_at: null, charged_cents: 0, cancelled: 0 })),
     ];
     return ok(people.filter((r) => [r.id, r.full_name, r.phone, r.email].join(" ").toLowerCase().replace(/[\s()-]/g, "").includes(s)));
