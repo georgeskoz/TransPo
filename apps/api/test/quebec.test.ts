@@ -10,6 +10,7 @@ import { FakeGateway } from '../src/payments/fake-gateway';
 import { CommunicationError, qcBillingConfigFromEnv, type QcBillingConfig, type SalesRecorder, type SevTransaction } from '../src/quebec/billing';
 import { parsePeriod, toCsv } from '../src/quebec/reports';
 import { staffLogin } from './staff-login';
+import { certifyInspection, purgeInspections } from './inspection-helper';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 6_000, duration_s: 720 }; } };
@@ -158,6 +159,7 @@ describe.skipIf(!url)('Quebec compliance (PostGIS + fake Stripe + fake MEV-WEB)'
     await db.query(`DELETE FROM receipts WHERE trip_id IN (${trips})`);
     await db.query(`DELETE FROM trips WHERE customer_id = $1`, [RIDER]);
     await db.query(`DELETE FROM payment_customers WHERE user_id = $1`, [RIDER]);
+    await purgeInspections(db, [DRIVER]);
     await db.query(`DELETE FROM drivers WHERE id = $1`, [DRIVER]);
     await db.query(`DELETE FROM vehicles WHERE vin = $1`, [VIN]);
   }
@@ -231,6 +233,9 @@ describe.skipIf(!url)('Quebec compliance (PostGIS + fake Stripe + fake MEV-WEB)'
     expect((await post(`/v1/admin/vehicles/${mine.vehicle.id}/verify`, {}, h.driver)).statusCode).toBe(403);
     expect((await post(`/v1/admin/vehicles/${mine.vehicle.id}/verify`, {}, h.staff)).json().vehicle.status).toBe('registered');
 
+    // Pro Taxi: the daily vehicle inspection comes before taxi mode.
+    expect((await post('/v1/drivers/me/mode', { mode: 'taxi' }, h.driver)).json().error).toBe('inspection_required');
+    expect((await certifyInspection((o) => app.inject(o), h.driver)).statusCode).toBe(201);
     expect((await post('/v1/drivers/me/mode', { mode: 'taxi' }, h.driver)).statusCode).toBe(200);
     // Going online opened a shift (the SEV user's log-in).
     expect((await db.query(`SELECT count(*)::int AS n FROM driver_shifts WHERE driver_id = $1 AND ended_at IS NULL`, [DRIVER])).rows[0].n).toBe(1);

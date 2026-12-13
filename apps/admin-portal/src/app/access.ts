@@ -6,7 +6,7 @@ import type { StaffRole } from "@transpo/client";
  */
 const PAGES: Partial<Record<StaffRole, string[]>> = {
   finance: ["/", "/accounting", "/trips", "/people", "/ratings", "/drivers", "/driver", "/payments", "/payouts", "/fees", "/quebec", "/password"],
-  dispatcher: ["/", "/live", "/trips", "/people", "/ratings", "/drivers", "/driver", "/password"],
+  dispatcher: ["/", "/live", "/trips", "/people", "/ratings", "/drivers", "/driver", "/inspections", "/password"],
 };
 
 /** Pages only some roles open: accounting is for finance staff, admins and super admins. */

@@ -147,9 +147,13 @@ export class Dispatcher {
         permits.add(g);
       }
     }
+    // Pro Taxi daily vehicle inspection (migration 0021): no taxi offers without a valid one where it is required.
+    const inspected = d.taxi_approved
+      ? !!(await this.db.query(`SELECT driver_inspection_ok($1) AS ok`, [driverId])).rows[0]?.ok
+      : false;
     return {
       driver_id: d.id,
-      can_drive_taxi: !!d.taxi_approved,
+      can_drive_taxi: !!d.taxi_approved && inspected,
       can_deliver_parcel: !!d.can_deliver_parcel,
       active_mode: d.active_mode,
       permits: [...permits],

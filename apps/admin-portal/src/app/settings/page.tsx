@@ -37,6 +37,7 @@ function useDescribe() {
       return x.describeFees(r(o.taxi as never), r(o.parcel as never));
     }
     if ("express_rate" in o) return x.describeExpress(pct(Number(o.express_rate)));
+    if ("valid_hours" in o) return x.describeInspection(!!o.required, Number(o.valid_hours));
     if ("remitter" in o || "tax_remitter" in o || Object.keys(o).length === 0) {
       const m = (o.remitter ?? o.tax_remitter) as TaxRemitterMode | null | undefined;
       return m ? TAX[m].title : x.serverDefault;
@@ -101,6 +102,7 @@ export default function SettingsPage() {
           <TaxCard m={market} onSaved={done} onError={fail} />
           <FeesCard m={market} onSaved={done} onError={fail} />
           <ExpressCard m={market} onSaved={done} onError={fail} />
+          <InspectionCard m={market} onSaved={done} onError={fail} />
           <BrandCard m={market} onSaved={done} onError={fail} />
           {market.operator ? <OperatorCard m={market} onSaved={done} onError={fail} /> : null}
         </div>
@@ -250,6 +252,41 @@ function ExpressCard({ m, onSaved, onError }: CardProps) {
         <input id={`${m.market}-express`} inputMode="decimal" value={v} onChange={(e) => setV(e.target.value)} /></div>
       {ok ? <p className="sub" style={{ margin: "0 0 12px" }}>{x.expressExample($(Math.round(2000 * rate)))}</p> : <p className="err">{x.expressRange}</p>}
       {v !== init ? (
+        <>
+          <Reason value={reason} onChange={setReason} />
+          <div className="row"><button onClick={save} disabled={busy || !ok}>{t.common.save}</button><button className="secondary" onClick={() => setV(init)}>{t.common.cancel}</button></div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+function InspectionCard({ m, onSaved, onError }: CardProps) {
+  const { t, x } = useFmt();
+  const init = { required: m.inspection?.required ?? false, hours: String(m.inspection?.valid_hours ?? 24) };
+  const [v, setV] = useState(init);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const hours = Number(v.hours);
+  const ok = Number.isInteger(hours) && hours >= 1 && hours <= 72;
+  async function save() {
+    setBusy(true);
+    try {
+      await patch(m, { inspection: { required: v.required, valid_hours: hours }, reason: reason || undefined });
+      await onSaved(x.inspSaved(m.market));
+    } catch (e) { onError(e); } finally { setBusy(false); }
+  }
+  return (
+    <div className="card">
+      <h2>{x.inspTitle}</h2>
+      <p className="sub" style={{ marginBottom: 12 }}>{x.inspIntro}</p>
+      <label className="row" style={{ gap: 8, marginBottom: 12 }}>
+        <input type="checkbox" checked={v.required} onChange={(e) => setV({ ...v, required: e.target.checked })} /> {x.inspRequired}
+      </label>
+      <div className="field"><label htmlFor={`${m.market}-insp-hours`}>{x.inspHours}</label>
+        <input id={`${m.market}-insp-hours`} inputMode="numeric" value={v.hours} onChange={(e) => setV({ ...v, hours: e.target.value })} /></div>
+      {ok ? null : <p className="err">{x.inspRange}</p>}
+      {JSON.stringify(v) !== JSON.stringify(init) ? (
         <>
           <Reason value={reason} onChange={setReason} />
           <div className="row"><button onClick={save} disabled={busy || !ok}>{t.common.save}</button><button className="secondary" onClick={() => setV(init)}>{t.common.cancel}</button></div>

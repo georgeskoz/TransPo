@@ -40,6 +40,7 @@ import { QcBilling, qcBillingConfigFromEnv, type QcBillingConfig } from './quebe
 import { QuebecReports } from './quebec/reports';
 import { registerQuebec } from './quebec/routes';
 import { registerMarkets } from './markets';
+import { Inspections, expireInspections, registerInspections } from './inspections';
 
 export { roughRoute, type RouteProvider } from './routing';
 
@@ -441,6 +442,24 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     app.addHook('onClose', async () => { clearTimeout(first); clearInterval(daily); });
   }
 
+  // ---------------------------------------------------------------- daily vehicle inspection
+  const inspections = new Inspections(opts.db);
+  registerInspections(app, { db: opts.db, inspections, onChanged: async (id) => { await live.dispatcher.refreshDriver(id); } });
+  // A certification that runs out during a shift: taxi offers stop and the driver leaves taxi mode
+  // (taxi -> offline, both -> parcel) once no taxi trip is under way. Every 5 minutes.
+  const expire = () => expireInspections(opts.db, async (id, next) => {
+    if (next === 'offline') await qcBilling.shiftChanged(id, false);
+    await live.dispatcher.refreshDriver(id);
+    app.log.info({ driver: id, mode: next }, 'vehicle inspection no longer valid: left taxi mode');
+  });
+  if (process.env.NODE_ENV !== 'test') {
+    const inspTimer = setInterval(() => {
+      once('inspection-expiry', 5 * 60_000, expire).catch((e) => app.log.error(e, 'inspection expiry'));
+    }, 5 * 60_000);
+    inspTimer.unref();
+    app.addHook('onClose', async () => clearInterval(inspTimer));
+  }
+
   // ---------------------------------------------------------------- driver mode
   app.post('/v1/drivers/me/mode', async (req, reply) => {
     const me = await requireDriver(req, reply, opts.db);
@@ -470,6 +489,11 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
       if (qc?.serves_qc && !qc.car_ok) {
         return reply.status(403).send({ error: 'vehicle_not_registered', detail: 'Your car must be verified before you take rides in Quebec.' });
       }
+    }
+    if (wantsTaxi) {
+      // Pro Taxi daily vehicle inspection: a valid certification for the car on file (Quebec by default).
+      const block = await inspections.taxiBlock(driverId);
+      if (block) return reply.status(403).send({ error: block });
     }
     const updated = await repo.setDriverMode(driverId, mode); // DB CHECK constraints are the final backstop
     await qcBilling.shiftChanged(driverId, mode !== 'offline');

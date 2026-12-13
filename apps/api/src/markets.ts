@@ -32,6 +32,8 @@ const MarketPatch = z.object({
   tax: z.object({ remitter: Remitter.nullable(), fee_tax: z.boolean().optional() }).optional(),
   /** Express parcel surcharge, fraction of the pre-tax delivery price (0.3 = 30 %). */
   parcel: z.object({ express_rate: z.number().min(0).max(1) }).optional(),
+  /** Daily vehicle inspection before taxi rides: required or not, and hours a certification stays valid. */
+  inspection: z.object({ required: z.boolean(), valid_hours: z.number().int().min(1).max(72) }).optional(),
   reason: Reason,
 });
 const blank = (v: string | null | undefined) => (v == null || v.trim() === '' ? null : v.trim());
@@ -51,7 +53,7 @@ const TariffBody = z.object({
   reason: Reason,
 });
 
-type Area = 'market' | 'platform_fee' | 'brand' | 'receipt' | 'tax' | 'operator' | 'tariff' | 'driver_tax' | 'parcel';
+type Area = 'market' | 'platform_fee' | 'brand' | 'receipt' | 'tax' | 'operator' | 'tariff' | 'driver_tax' | 'parcel' | 'inspection';
 type Db = pg.Pool | pg.PoolClient;
 
 /** One line in the settings log: who changed what, from what, to what, and why. */
@@ -111,7 +113,7 @@ export function registerMarkets(app: FastifyInstance, deps: {
     if (!requireRole(req, reply, 'admin')) return reply;
     const { rows } = await db.query(
       `SELECT DISTINCT ON (m.jurisdiction_id) m.id, j.code AS market, j.name AS jurisdiction_name, m.version, m.effective_from, m.created_at,
-              m.brand, m.platform_fee, m.receipt, m.tax, m.parcel, row_to_json(o) AS operator,
+              m.brand, m.platform_fee, m.receipt, m.tax, m.parcel, m.inspection, row_to_json(o) AS operator,
               (SELECT count(*)::int FROM drivers d WHERE d.tax_remitter IS NOT NULL AND d.deleted_at IS NULL
                   AND d.home_jurisdiction_id IN (SELECT id FROM jurisdictions c WHERE c.id = j.id OR c.parent_id = j.id)) AS driver_tax_exceptions
          FROM market_settings m JOIN jurisdictions j ON j.id = m.jurisdiction_id
@@ -170,15 +172,16 @@ export function registerMarkets(app: FastifyInstance, deps: {
         receipt: patch.receipt ? { ...cur.receipt, ...patch.receipt } : cur.receipt,
         tax: patch.tax ? { ...(patch.tax.remitter ? { ...cur.tax, remitter: patch.tax.remitter } : { ...cur.tax, remitter: undefined }), ...(patch.tax.fee_tax === undefined ? {} : { fee_tax: patch.tax.fee_tax }) } : cur.tax,
         parcel: patch.parcel ? { ...cur.parcel, express_rate: patch.parcel.express_rate } : cur.parcel,
+        inspection: patch.inspection ? { ...cur.inspection, ...patch.inspection } : cur.inspection,
       };
-      const changed = (['platform_fee', 'brand', 'receipt', 'tax', 'parcel'] as const).filter((k) => !same(cur[k] ?? {}, next[k] ?? {}));
+      const changed = (['platform_fee', 'brand', 'receipt', 'tax', 'parcel', 'inspection'] as const).filter((k) => !same(cur[k] ?? {}, next[k] ?? {}));
       if (!changed.length) { await client.query('ROLLBACK'); return { id: cur.id, version: cur.version, platform_fee: cur.platform_fee, unchanged: true }; }
       // A new version: trips already booked keep the rules they were priced with.
       const row = (await client.query(
-        `INSERT INTO market_settings (jurisdiction_id, version, operator_code, brand, platform_fee, receipt, tax, parcel, created_by, effective_from)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now())
-         RETURNING id, version, platform_fee, brand, receipt, tax, parcel`,
-        [cur.jurisdiction_id, cur.version + 1, cur.operator_code, next.brand, next.platform_fee, next.receipt, next.tax, next.parcel, by])).rows[0];
+        `INSERT INTO market_settings (jurisdiction_id, version, operator_code, brand, platform_fee, receipt, tax, parcel, inspection, created_by, effective_from)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, now())
+         RETURNING id, version, platform_fee, brand, receipt, tax, parcel, inspection`,
+        [cur.jurisdiction_id, cur.version + 1, cur.operator_code, next.brand, next.platform_fee, next.receipt, next.tax, next.parcel, next.inspection, by])).rows[0];
       for (const k of changed) await logChange(client, by, k, code, cur[k], next[k], patch.reason);
       await client.query('COMMIT');
       return { ...row, changed };
