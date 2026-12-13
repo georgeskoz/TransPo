@@ -4,6 +4,7 @@ import Link from "next/link";
 import { errorText, type AdminDriver, type DriverAccountStatus, type TaxRemitterMode } from "@transpo/client";
 import { adminClient } from "../api";
 import { tag, useLang } from "../i18n";
+import { RatingCell } from "../ratings/rating-cell";
 
 const FILTERS: (DriverAccountStatus | "all")[] = ["pending_review", "approved", "suspended", "all"];
 
@@ -67,7 +68,7 @@ export default function DriversPage() {
       </div>
       <div className="card">
         <table>
-          <thead><tr><th>{d_.cols.driver}</th><th>{d_.cols.type}</th><th>{d_.cols.documents}</th><th>{d_.cols.taxi}</th><th>{d_.cols.status}</th><th title={d_.taxTitle}>{d_.cols.tax}</th><th>{d_.cols.joined}</th><th></th></tr></thead>
+          <thead><tr><th>{d_.cols.driver}</th><th>{d_.cols.type}</th><th>{d_.cols.documents}</th><th>{d_.cols.taxi}</th><th>{t.ratings.rating}</th><th>{d_.cols.status}</th><th title={d_.taxTitle}>{d_.cols.tax}</th><th>{d_.cols.joined}</th><th></th></tr></thead>
           <tbody>
             {(rows ?? []).map((d) => (
               <tr key={d.id}>
@@ -75,6 +76,7 @@ export default function DriversPage() {
                 <td>{CLASS_LABEL[d.driver_class]} · {d.vehicle_type}</td>
                 <td>{d_.docs(d.documents_verified, d.documents_pending, d.documents_rejected)}</td>
                 <td>{d.driver_class === "delivery_only" ? "—" : d.taxi_approved ? d_.unlocked : d_.no}</td>
+                <td style={{ whiteSpace: "nowrap" }}><RatingCell r={d.rating} /></td>
                 <td><span className="pill">{STATUS_LABEL[d.status]}</span></td>
                 <td>
                   <select aria-label={d_.cols.tax} value={d.tax_remitter ?? ""} disabled={busy === d.id} onChange={(e) => setTax(d, e.target.value)}>
@@ -89,8 +91,8 @@ export default function DriversPage() {
                 </td>
               </tr>
             ))}
-            {rows && rows.length === 0 ? <tr><td colSpan={8}>{d_.empty}</td></tr> : null}
-            {!rows && !error ? <tr><td colSpan={8}>{t.common.loading}</td></tr> : null}
+            {rows && rows.length === 0 ? <tr><td colSpan={9}>{d_.empty}</td></tr> : null}
+            {!rows && !error ? <tr><td colSpan={9}>{t.common.loading}</td></tr> : null}
           </tbody>
         </table>
       </div>

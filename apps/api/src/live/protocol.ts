@@ -37,6 +37,10 @@ export interface LiveTrip {
     /** @deprecated same as dropoff_instructions. */
     instructions?: string | null;
   };
+  /** Rider messages, once a driver is assigned: the driver's average (one decimal; null until 3 ratings). */
+  driver_rating?: { average: number | null; count: number };
+  /** Driver messages: the customer's average (one decimal; null until 3 ratings). Never sent to riders. */
+  rider_rating?: { average: number | null; count: number };
   /** Rider messages only, once a driver is assigned. */
   driver_location?: { lat: number; lng: number } | null;
   /** Rider, once completed: what was charged (taxi: the meter), and whether an in-app tip can be added (fare paid by card, no tip yet). */

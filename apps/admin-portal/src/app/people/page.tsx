@@ -5,6 +5,7 @@ import { errorText, money, type AdminPerson } from "@transpo/client";
 import { adminClient } from "../api";
 import { tag, useLang } from "../i18n";
 import { AccountActions } from "./account-actions";
+import { RatingCell } from "../ratings/rating-cell";
 
 export default function PeoplePage() {
   const { lang, t } = useLang();
@@ -38,7 +39,7 @@ export default function PeoplePage() {
       {rows ? (
         <div className="card">
           <table>
-            <thead><tr><th>{p_.cols.name}</th><th>{p_.cols.contact}</th><th>{p_.cols.account}</th><th>{p_.cols.trips}</th><th>{p_.cols.paid}</th><th>{p_.cols.last}</th><th></th></tr></thead>
+            <thead><tr><th>{p_.cols.name}</th><th>{p_.cols.contact}</th><th>{p_.cols.account}</th><th>{p_.cols.trips}</th><th>{t.ratings.rating}</th><th>{p_.cols.paid}</th><th>{p_.cols.last}</th><th></th></tr></thead>
             <tbody>
               {rows.map((p) => (
                 <tr key={p.id}>
@@ -50,6 +51,7 @@ export default function PeoplePage() {
                     {p.staff_role ? <span className="pill" style={{ marginLeft: 6 }}>{p_.staff}</span> : null}
                   </td>
                   <td>{p.trips}{p.cancelled ? <span className="sub"> ({p_.cancelled(p.cancelled)})</span> : null}</td>
+                  <td style={{ whiteSpace: "nowrap" }}><RatingCell r={p.rating} /></td>
                   <td>{money(p.charged_cents, lang)}</td>
                   <td>{date(p.last_trip_at)}</td>
                   <td style={{ whiteSpace: "nowrap" }}>
@@ -59,7 +61,7 @@ export default function PeoplePage() {
                   </td>
                 </tr>
               ))}
-              {rows.length === 0 ? <tr><td colSpan={7}>{p_.nobody}</td></tr> : null}
+              {rows.length === 0 ? <tr><td colSpan={8}>{p_.nobody}</td></tr> : null}
             </tbody>
           </table>
         </div>

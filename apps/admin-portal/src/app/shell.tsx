@@ -8,7 +8,7 @@ import { canOpen } from "./access";
 import { LangPill, useLang } from "./i18n";
 import { DEMO_MODE } from "../demo/mode";
 
-type IconName = "ledger" | "bank" | "map" | "key" | "home" | "trips" | "box" | "people" | "driver" | "doc" | "card" | "percent" | "shield" | "meter" | "gear";
+type IconName = "star" | "ledger" | "bank" | "map" | "key" | "home" | "trips" | "box" | "people" | "driver" | "doc" | "card" | "percent" | "shield" | "meter" | "gear";
 
 /** Line icons (24px grid, stroke = currentColor). */
 const PATHS: Record<IconName, string> = {
@@ -19,6 +19,7 @@ const PATHS: Record<IconName, string> = {
   home: "M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z",
   trips: "M5 17h14M6 17l1.5-6h9L18 17M8 11l1-4h6l1 4M7 20a1 1 0 1 0 0-2 1 1 0 0 0 0 2zm10 0a1 1 0 1 0 0-2 1 1 0 0 0 0 2z",
   box: "M3 7l9-4 9 4v10l-9 4-9-4zM3 7l9 4 9-4M12 11v10",
+  star: "M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z",
   people: "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM2 21v-1a6 6 0 0 1 12 0v1M17 11a3 3 0 1 0 0-6M22 21v-1a5 5 0 0 0-4-4.9",
   driver: "M4 5h16v14H4zM8 11a2 2 0 1 0 0-4 2 2 0 0 0 0 4zM5.5 16a3 3 0 0 1 5 0M13 9h4M13 13h4",
   doc: "M6 3h8l4 4v14H6zM14 3v4h4M9 14l2 2 4-4",
@@ -63,6 +64,7 @@ function Nav({ onPick }: { onPick: () => void }) {
       { href: "/trips", label: n.trips, icon: "trips", on: path === "/trips" && service !== "parcel" },
       { href: "/trips?s=parcel", label: n.deliveries, icon: "box", on: path === "/trips" && service === "parcel" },
       { href: "/people", label: n.people, icon: "people", on: path === "/people" },
+      { href: "/ratings", label: n.ratings, icon: "star", on: path === "/ratings" },
     ] },
     { title: g.drivers, items: [
       { href: "/drivers", label: n.drivers, icon: "driver", on: path === "/drivers" || path === "/driver", count: waiting?.drivers },

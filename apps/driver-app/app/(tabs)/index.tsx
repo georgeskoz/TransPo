@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Linking, Pressable, Text, View } from 'react-native';
-import { Banner, Card, Label, Screen, Segmented, colors } from '@transpo/ui';
+import { Banner, Card, Label, RatingPrompt, Screen, Segmented, colors } from '@transpo/ui';
 import { ApiError, errorText, type DriverMode } from '@transpo/client';
 import { useDriver } from '@/src/driver-context';
 import { useLiveDispatch } from '@/src/use-live-dispatch';
@@ -75,6 +75,15 @@ export default function HomeScreen() {
 
       {live.trips.length ? <Label>{s.activeTrips}</Label> : null}
       {live.trips.map((t) => <ActiveTripCard key={t.id} trip={t} api={api} s={s} locale={locale} onAdvance={live.advance} onCancel={live.cancel} />)}
+
+      {/* After drop-off: rate the customer (1-5 stars, optional comment for staff), or skip. */}
+      {live.toRate.map((t) => (
+        <Card key={`rate-${t.id}`}>
+          <RatingPrompt api={api} s={s} locale={locale} tripId={t.id}
+            prompt={t.service_type === 'taxi' ? s.rateRiderPrompt : s.rateSenderPrompt} commentLabel={s.rateRiderComment}
+            onDone={() => setTimeout(() => live.rated(t.id), 1500)} onSkip={() => live.rated(t.id)} />
+        </Card>
+      ))}
     </Screen>
   );
 }
