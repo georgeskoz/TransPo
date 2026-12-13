@@ -87,32 +87,80 @@ export function MeterDemo({ t }: { t: Content }) {
   );
 }
 
-/** Example parcel price at the base rate (no demand pricing). */
-export function ParcelQuote({ t }: { t: Content }) {
+/** Example parcel delivery at the base rate (no demand pricing), in the same style as the meter. */
+export function ParcelDemo({ t }: { t: Content }) {
   const q = t.quote;
-  const [km, setKm] = useState(10);
+  const [route, setRoute] = useState(0);
   const [express, setExpress] = useState(false);
+  const [progress, setProgress] = useState(0); // 0..1 through the stages
+  const [running, setRunning] = useState(false);
+  const raf = useRef<number | null>(null);
+  const km = q.routes[route][1];
   const base = Math.max(PARCEL.min, PARCEL.base + PARCEL.km * km);
   const price = Math.round(base * (express ? 1 + PARCEL.express : 1));
-  const taxes = Math.round(price * PARCEL.gst) + Math.round(price * PARCEL.qst);
+  const gst = Math.round(price * PARCEL.gst);
+  const qst = Math.round(price * PARCEL.qst);
+
+  useEffect(() => {
+    if (!running) return;
+    let last = performance.now();
+    const tick = (now: number) => {
+      const dt = (now - last) / 1000;
+      last = now;
+      setProgress((p) => Math.min(1, p + dt / 9)); // plays in about 9 seconds
+      raf.current = requestAnimationFrame(tick);
+    };
+    raf.current = requestAnimationFrame(tick);
+    return () => { if (raf.current) cancelAnimationFrame(raf.current); };
+  }, [running]);
+  useEffect(() => { if (progress >= 1) setRunning(false); }, [progress]);
+
+  const reset = () => { setRunning(false); setProgress(0); };
+  const stage = Math.min(q.stages.length - 1, Math.floor(progress * (q.stages.length - 1) + 0.0001));
+  const reduce = typeof window !== "undefined" && window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  const n = (v: number) => v.toLocaleString(t.lang === "fr" ? "fr-CA" : "en-CA", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+
   return (
-    <div className="panel quote">
+    <div className="panel parcel">
       <div className="panel-head">
-        <span className="chip green">{q.kicker}</span>
+        <span className="chip green-solid">{q.chip}</span>
+        <span className="chip">{q.chipNote}</span>
       </div>
       <label className="field">
-        <span>{q.distance}: <strong>{km} km</strong></span>
-        <input type="range" min={1} max={40} value={km} onChange={(e) => setKm(Number(e.target.value))} />
+        <span>{q.route}</span>
+        <select value={route} onChange={(e) => { setRoute(Number(e.target.value)); reset(); }}>
+          {q.routes.map(([name], i) => <option key={name} value={i}>{name}</option>)}
+        </select>
       </label>
-      <label className="check">
-        <input type="checkbox" checked={express} onChange={(e) => setExpress(e.target.checked)} />
-        <span>{q.express}</span>
-      </label>
-      <dl className="lines">
-        <div><dt>{q.price}</dt><dd>{money(price, t.lang)}</dd></div>
-        <div><dt>{q.taxes}</dt><dd>{money(taxes, t.lang)}</dd></div>
-        <div className="sum"><dt>{q.total}</dt><dd>{money(price + taxes, t.lang)}</dd></div>
-      </dl>
+      <div className="seg green" role="group" aria-label={q.title}>
+        {[false, true].map((x) => (
+          <button key={String(x)} type="button" aria-pressed={express === x} className={express === x ? "on" : ""} onClick={() => setExpress(x)}>
+            {x ? q.express : q.standard}
+          </button>
+        ))}
+      </div>
+      <div className="screen green" aria-live="polite">
+        <p className="screen-label">{q.total}</p>
+        <p className="screen-fare">{money(price + gst + qst, t.lang)}</p>
+        <dl className="lines">
+          <div><dt>{q.price} ({km} km)</dt><dd>{money(price, t.lang)}</dd></div>
+          <div><dt>{q.taxes}</dt><dd>{money(gst + qst, t.lang)}</dd></div>
+        </dl>
+        <p className="screen-rate">{express ? q.expressNote : q.standardNote}</p>
+      </div>
+      <ol className="track" aria-label={q.start}>
+        {q.stages.map((label, i) => (
+          <li key={label} className={progress > 0 && i <= stage ? "done" : ""}>
+            <span className="dot" aria-hidden="true" />
+            <span>{label}</span>
+            {i === 2 && progress > 0 && <span className="km">{n(Math.min(km, km * Math.max(0, (progress - 1 / 3) * 1.5)))} / {km} km</span>}
+          </li>
+        ))}
+      </ol>
+      <div className="row-btns">
+        <button type="button" className="btn green small" onClick={() => { if (reduce) { setProgress(1); return; } if (progress >= 1) setProgress(0); setRunning(true); }} disabled={running}>{q.start}</button>
+        <button type="button" className="btn ghost small" onClick={reset}>{q.reset}</button>
+      </div>
       <p className="fine">{q.note}</p>
     </div>
   );

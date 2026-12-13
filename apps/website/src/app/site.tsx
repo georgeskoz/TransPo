@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { LINKS, type Content } from "./content";
-import { MeterDemo, ParcelQuote } from "./demo";
+import { MeterDemo, ParcelDemo } from "./demo";
 
 /** The whole one-page site, rendered once in French (/) and once in English (/en). */
 export function Site({ t }: { t: Content }) {
@@ -50,38 +50,30 @@ export function Site({ t }: { t: Content }) {
         </div>
       </section>
 
-      <section id="demo" className="section demo">
+      <section id="riders" className="section demo">
         <div className="wrap">
-          <p className="kicker">{t.meter.kicker}</p>
-          <h2>{t.meter.title}</h2>
+          <p className="kicker">{t.riders.kicker} · {t.meter.kicker}</p>
+          <h2>{t.riders.title}</h2>
           <p className="lead dark">{t.meter.lead}</p>
           <div className="demo-grid">
             <MeterDemo t={t} />
-            <ParcelQuote t={t} />
-          </div>
-        </div>
-      </section>
-
-      <section id="riders" className="section">
-        <div className="wrap">
-          <p className="kicker">{t.riders.kicker}</p>
-          <h2>{t.riders.title}</h2>
-          <div className="cards three">
-            {t.riders.points.map(([h, p]) => (
-              <div className="card" key={h}><h3>{h}</h3><p>{p}</p></div>
-            ))}
+            <ul className="side-points">
+              {t.riders.points.map(([h, p]) => <li key={h}><strong>{h}</strong><span>{p}</span></li>)}
+            </ul>
           </div>
         </div>
       </section>
 
       <section id="parcels" className="section alt">
         <div className="wrap">
-          <p className="kicker green">{t.parcels.kicker}</p>
-          <h2>{t.parcels.title}</h2>
-          <div className="cards">
-            {t.parcels.points.map(([h, p]) => (
-              <div className="card" key={h}><h3>{h}</h3><p>{p}</p></div>
-            ))}
+          <p className="kicker green">{t.parcels.kicker} · {t.quote.kicker}</p>
+          <h2>{t.quote.title}</h2>
+          <p className="lead dark">{t.quote.lead}</p>
+          <div className="demo-grid">
+            <ParcelDemo t={t} />
+            <ul className="side-points green">
+              {t.parcels.points.map(([h, p]) => <li key={h}><strong>{h}</strong><span>{p}</span></li>)}
+            </ul>
           </div>
         </div>
       </section>
