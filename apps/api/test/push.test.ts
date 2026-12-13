@@ -68,5 +68,9 @@ describe('Expo push sender', () => {
       }
     }
     expect(PUSH_TEXT.offer('fr', 'taxi', 3, 'Colline du Parlement').body).toContain('3 min · Colline du Parlement');
+    expect(PUSH_TEXT.nearby('fr', 'taxi')).toEqual({ title: 'Votre chauffeur arrive', body: 'Il est à moins de 400 m. Préparez-vous.' });
+    expect(PUSH_TEXT.nearby('en', 'parcel', 300)).toEqual({ title: 'Your courier is almost there', body: 'Less than 300 m away. Have the parcel ready.' });
+    expect(PUSH_TEXT.arrived('en', 'taxi').title).toBe('Your driver is here');
+    expect(PUSH_TEXT.arrived('fr', 'taxi').title).toBe('Votre chauffeur est arrivé');
   });
 });

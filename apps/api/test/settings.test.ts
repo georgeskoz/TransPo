@@ -212,6 +212,13 @@ describe.skipIf(!url)('admin settings (PostGIS)', () => {
     const m = await repo.marketForChain(await repo.chainForCode(MARKET), new Date());
     expect(m.parcel.express_rate).toBe(0.4);
     expect((await db.query(`SELECT after FROM settings_changes WHERE area = 'parcel' AND target = $1`, [MARKET])).rows[0].after).toEqual({ express_rate: 0.4 });
+    // Rider "driver nearby" alert: 400 m by default, 100 to 1500 m, logged.
+    expect((await get('/v1/admin/markets')).json().markets.find((m: any) => m.market === MARKET).rider_alerts).toEqual({ nearby_m: 400 });
+    expect((await put(`/v1/admin/markets/${MARKET}`, { rider_alerts: { nearby_m: 50 } })).statusCode).toBe(400);
+    expect((await put(`/v1/admin/markets/${MARKET}`, { rider_alerts: { nearby_m: 5000 } })).statusCode).toBe(400);
+    const near = await put(`/v1/admin/markets/${MARKET}`, { rider_alerts: { nearby_m: 300 }, reason: 'plus près' });
+    expect(near.json()).toMatchObject({ changed: ['rider_alerts'], rider_alerts: { nearby_m: 300 } });
+    expect((await db.query(`SELECT after FROM settings_changes WHERE area = 'rider_alerts' AND target = $1`, [MARKET])).rows[0].after).toEqual({ nearby_m: 300 });
     // The older fees endpoint still works and is logged too.
     expect((await put(`/v1/admin/markets/${MARKET}/fees`, { taxi: { rate: 0.2, flat_cents: 0 }, parcel: { rate: 0.2, flat_cents: 100 } })).statusCode).toBe(200);
   });

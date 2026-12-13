@@ -10,7 +10,7 @@ import type { LiveKV } from './kv';
 import { Dispatcher, toLiveTrip, type DispatcherOptions } from './dispatcher';
 import { ClientMessage, type ServerMessage } from './protocol';
 import { requireAuth, requireDriver, requireRole } from '../auth';
-import { isExpoPushToken, Notifier } from '../push';
+import { isExpoPushToken, NEARBY_DEFAULT_M, NEARBY_MAX_M, Notifier } from '../push';
 import { haversineM } from '@transpo/dispatch';
 import type { PaymentsService } from '../payments/service';
 import { ProofError, recordDelivery } from '../parcels';
@@ -21,8 +21,8 @@ export interface LiveOptions extends DispatcherOptions { staleAfterMs?: number; 
 /** One GPS fix. `at` is epoch ms on the device (background batches arrive late). */
 export interface Fix { lat: number; lng: number; heading?: number | null; speed_kmh?: number | null; accuracy_m?: number | null; at?: number }
 
-/** Rider gets "driver is almost there" once, when the straight-line ETA drops below this. */
-export const NEARBY_SEC = 120;
+/** Fixes vaguer than this don't trigger "driver is nearby" (a jumpy GPS could fire it early). */
+const NEARBY_MAX_ACCURACY_M = 150;
 /** The rider's running meter is updated at most this often. */
 export const METER_RELAY_MS = 5_000;
 /** Trail sampling while on a trip. */
@@ -76,6 +76,20 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
   // Driver -> last recorded trail point. Per instance: a driver whose fixes reach two instances
   // gets a few extra trail points, which the meter check tolerates.
   const lastCrumb = new Map<string, Fix & { at: number }>();
+
+  // Trip -> "driver is nearby" distance from the market settings it was booked under.
+  const nearbyM = new Map<string, number>();
+  async function nearbyDistance(tripId: string): Promise<number> {
+    const hit = nearbyM.get(tripId);
+    if (hit != null) return hit;
+    const v = Number((await db.query(
+      `SELECT (m.rider_alerts->>'nearby_m')::int AS m FROM trips t LEFT JOIN market_settings m ON m.id = t.market_setting_id WHERE t.id = $1`,
+      [tripId])).rows[0]?.m);
+    const m = Number.isFinite(v) && v > 0 ? v : NEARBY_DEFAULT_M;
+    if (nearbyM.size > 10_000) nearbyM.clear();
+    nearbyM.set(tripId, m);
+    return m;
+  }
   const crumbWrites = new Set<Promise<unknown>>();
 
   /**
@@ -93,8 +107,15 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
         const target = t.picked_up ? t.dropoff : t.pickup;
         const eta = await hub.etaTo(driverId, target);
         await hub.toRider(t.customer_id, { type: 'driver_location', trip_id: t.trip_id, lat: latest.lat, lng: latest.lng, heading: latest.heading ?? null, eta_sec: eta });
-        if (!t.picked_up && eta != null && eta <= NEARBY_SEC && (await hub.markNearby(t.trip_id))) {
-          notifier?.driverNearby({ id: t.trip_id, service_type: t.service_type, customer_id: t.customer_id, driver_id: driverId });
+        // "Your driver is nearby", once, when they come within the market's distance of the pickup.
+        if (notifier && !t.picked_up && (latest.accuracy_m == null || latest.accuracy_m <= NEARBY_MAX_ACCURACY_M)) {
+          const d = haversineM(latest, t.pickup);
+          if (d <= NEARBY_MAX_M) {
+            const limit = await nearbyDistance(t.trip_id);
+            if (d <= limit && (await hub.markNearby(t.trip_id))) {
+              notifier.driverNearby({ id: t.trip_id, service_type: t.service_type, customer_id: t.customer_id, driver_id: driverId }, limit);
+            }
+          }
         }
       }
     }

@@ -13,7 +13,7 @@ const fixedRoute: RouteProvider = { async route() { return { distance_m: 5_000, 
 const PARLIAMENT = { lat: 45.4236, lng: -75.7009 };
 const RIDEAU_CENTRE = { lat: 45.4255, lng: -75.6925 }; // ~700 m from Parliament
 const LANSDOWNE = { lat: 45.4019, lng: -75.6835 };
-const NEAR_PARLIAMENT = { lat: 45.4240, lng: -75.6990 }; // ~150 m: under two minutes away
+const NEAR_PARLIAMENT = { lat: 45.4240, lng: -75.6990 }; // ~150 m: inside the 400 m "driver nearby" circle
 
 const RIDER = '10000000-0000-0000-0000-0000000000c1';
 const RIDER2 = '10000000-0000-0000-0000-0000000000c3';
@@ -181,6 +181,7 @@ describe.skipIf(!url)('live GPS and push notifications', () => {
     await rider.next((m) => m.type === 'driver_location' && m.lat === 45.42395);
     await settle();
     expect(sentTo(RIDER_TOKEN).map((m) => m.title)).toEqual(['Chauffeur en route', 'Votre chauffeur arrive']);
+    expect(sentTo(RIDER_TOKEN)[1]).toMatchObject({ body: 'Il est à moins de 400 m. Préparez-vous.', data: { nearby: true }, interruptionLevel: 'time-sensitive' });
 
     for (const status of ['arrived', 'in_progress', 'completed']) {
       expect((await post(`/v1/trips/${trip.id}/status`, { status }, DRIVER_USER)).statusCode).toBe(200);
@@ -198,6 +199,49 @@ describe.skipIf(!url)('live GPS and push notifications', () => {
     expect((await get(`/v1/trips/${trip.id}/path`, DRIVER_USER)).statusCode).toBe(200);
     await signIn(RIDER2, 'rider');
     expect((await get(`/v1/trips/${trip.id}/path`, RIDER2)).statusCode).toBe(404); // someone else's trip
+  });
+
+  it('sends "driver nearby" at the distance set for the market, only once, and never after "arrived"', async () => {
+    await post('/v1/push-tokens', { token: RIDER_TOKEN }, RIDER);
+    const rider = await connect(RIDER);
+    const driver = await connect(DRIVER_USER, LANSDOWNE);
+    const trip = await requestTrip();
+    driver.send({ type: 'offer_response', trip_id: (await driver.next((m) => m.type === 'offer')).trip.id, accept: true });
+    await rider.next((m) => m.type === 'trip' && m.trip.status === 'matched');
+    // Staff widen it to 800 m for the market this trip was booked under.
+    const ms = (await db.query(`SELECT market_setting_id AS id FROM trips WHERE id = $1`, [trip.id])).rows[0].id;
+    const row = ms ? ms : (await db.query(`INSERT INTO market_settings (jurisdiction_id, version, brand, platform_fee, receipt, tax, rider_alerts)
+      SELECT id, 9000, '{}', '{}', '{}', '{}', '{"nearby_m": 800}' FROM jurisdictions WHERE code = 'CA-ON-OTTAWA' RETURNING id`)).rows[0].id;
+    const before = (await db.query(`SELECT rider_alerts FROM market_settings WHERE id = $1`, [row])).rows[0].rider_alerts;
+    try {
+      await db.query(`UPDATE market_settings SET rider_alerts = '{"nearby_m": 800}' WHERE id = $1`, [row]);
+      await db.query(`UPDATE trips SET market_setting_id = $2 WHERE id = $1`, [trip.id, row]);
+      // ~1.1 km from the pickup: nothing yet.
+      driver.send({ type: 'location', lat: 45.43, lng: -75.69 });
+      await rider.next((m) => m.type === 'driver_location' && m.lat === 45.43);
+      await settle();
+      expect(sentTo(RIDER_TOKEN).map((m) => m.title)).toEqual(['Chauffeur en route']);
+      // A vague fix (accuracy 400 m) doesn't count.
+      driver.send({ type: 'location', lat: 45.4256, lng: -75.6926, accuracy_m: 400 });
+      await rider.next((m) => m.type === 'driver_location' && m.lat === 45.4256);
+      await settle();
+      expect(sentTo(RIDER_TOKEN)).toHaveLength(1);
+      driver.send({ type: 'location', lat: 45.4255, lng: -75.6926, accuracy_m: 10 });
+      await rider.next((m) => m.type === 'driver_location' && m.lat === 45.4255);
+      driver.send({ type: 'location', ...NEAR_PARLIAMENT });
+      await rider.next((m) => m.type === 'driver_location' && m.lat === NEAR_PARLIAMENT.lat);
+      await settle();
+      expect(sentTo(RIDER_TOKEN).map((m) => m.body)).toEqual([expect.stringMatching(/Arrivée/), 'Il est à moins de 800 m. Préparez-vous.']);
+      expect((await post(`/v1/trips/${trip.id}/status`, { status: 'arrived' }, DRIVER_USER)).statusCode).toBe(200);
+      driver.send({ type: 'location', ...PARLIAMENT });
+      await rider.next((m) => m.type === 'driver_location' && m.lat === PARLIAMENT.lat);
+      await settle();
+      expect(sentTo(RIDER_TOKEN).map((m) => m.title)).toEqual(['Chauffeur en route', 'Votre chauffeur arrive', 'Votre chauffeur est arrivé']);
+    } finally {
+      await db.query(`UPDATE trips SET market_setting_id = $2 WHERE id = $1`, [trip.id, ms]);
+      if (ms) await db.query(`UPDATE market_settings SET rider_alerts = $2 WHERE id = $1`, [row, before]);
+      else await db.query(`DELETE FROM market_settings WHERE id = $1`, [row]);
+    }
   });
 
   it('uses the rider’s language', async () => {

@@ -356,6 +356,8 @@ export interface AdminMarket {
   parcel: { express_rate: number };
   /** Daily vehicle inspection before taxi rides (Pro Taxi): required or not, hours a certification is valid. */
   inspection?: { required: boolean; valid_hours: number };
+  /** Rider push "your driver is nearby": sent once when the driver is this many metres from the pickup. */
+  rider_alerts?: { nearby_m: number };
   /** Drivers in this market with their own GST/QST mode. */
   driver_tax_exceptions: number;
   operator: OperatorSettings | null;
@@ -373,6 +375,7 @@ export interface MarketPatch {
   tax?: { remitter: TaxRemitterMode | null };
   parcel?: { express_rate: number };
   inspection?: { required: boolean; valid_hours: number };
+  rider_alerts?: { nearby_m: number };
   reason?: string;
 }
 export interface TariffPatch {
@@ -381,7 +384,7 @@ export interface TariffPatch {
 }
 export interface SettingsChange {
   id: string; changed_at: string; changed_by: string | null; changed_by_name: string | null;
-  area: 'market' | 'platform_fee' | 'brand' | 'receipt' | 'tax' | 'operator' | 'tariff' | 'driver_tax' | 'parcel' | 'inspection';
+  area: 'market' | 'platform_fee' | 'brand' | 'receipt' | 'tax' | 'operator' | 'tariff' | 'driver_tax' | 'parcel' | 'inspection' | 'rider_alerts';
   target: string; before: unknown; after: unknown; reason: string | null;
 }
 export interface PlatformFeeReport {

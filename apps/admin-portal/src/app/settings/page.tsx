@@ -38,6 +38,7 @@ function useDescribe() {
     }
     if ("express_rate" in o) return x.describeExpress(pct(Number(o.express_rate)));
     if ("valid_hours" in o) return x.describeInspection(!!o.required, Number(o.valid_hours));
+    if ("nearby_m" in o) return x.describeNearby(Number(o.nearby_m));
     if ("remitter" in o || "tax_remitter" in o || Object.keys(o).length === 0) {
       const m = (o.remitter ?? o.tax_remitter) as TaxRemitterMode | null | undefined;
       return m ? TAX[m].title : x.serverDefault;
@@ -103,6 +104,7 @@ export default function SettingsPage() {
           <FeesCard m={market} onSaved={done} onError={fail} />
           <ExpressCard m={market} onSaved={done} onError={fail} />
           <InspectionCard m={market} onSaved={done} onError={fail} />
+          <RiderAlertsCard m={market} onSaved={done} onError={fail} />
           <BrandCard m={market} onSaved={done} onError={fail} />
           {market.operator ? <OperatorCard m={market} onSaved={done} onError={fail} /> : null}
         </div>
@@ -287,6 +289,41 @@ function InspectionCard({ m, onSaved, onError }: CardProps) {
         <input id={`${m.market}-insp-hours`} inputMode="numeric" value={v.hours} onChange={(e) => setV({ ...v, hours: e.target.value })} /></div>
       {ok ? null : <p className="err">{x.inspRange}</p>}
       {JSON.stringify(v) !== JSON.stringify(init) ? (
+        <>
+          <Reason value={reason} onChange={setReason} />
+          <div className="row"><button onClick={save} disabled={busy || !ok}>{t.common.save}</button><button className="secondary" onClick={() => setV(init)}>{t.common.cancel}</button></div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+/** Same limits as the API (apps/api/src/push.ts NEARBY_MIN_M / NEARBY_MAX_M). */
+const NEARBY_MIN_M = 100, NEARBY_MAX_M = 1500, NEARBY_DEFAULT_M = 400;
+
+function RiderAlertsCard({ m, onSaved, onError }: CardProps) {
+  const { t, x } = useFmt();
+  const init = String(m.rider_alerts?.nearby_m ?? NEARBY_DEFAULT_M);
+  const [v, setV] = useState(init);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const metres = Number(v);
+  const ok = Number.isInteger(metres) && metres >= NEARBY_MIN_M && metres <= NEARBY_MAX_M;
+  async function save() {
+    setBusy(true);
+    try {
+      await patch(m, { rider_alerts: { nearby_m: metres }, reason: reason || undefined });
+      await onSaved(x.nearbySaved(m.market, metres));
+    } catch (e) { onError(e); } finally { setBusy(false); }
+  }
+  return (
+    <div className="card">
+      <h2>{x.nearbyTitle}</h2>
+      <p className="sub" style={{ marginBottom: 12 }}>{x.nearbyIntro}</p>
+      <div className="field"><label htmlFor={`${m.market}-nearby-m`}>{x.nearbyM}</label>
+        <input id={`${m.market}-nearby-m`} inputMode="numeric" value={v} onChange={(e) => setV(e.target.value)} /></div>
+      {ok ? null : <p className="err">{x.nearbyRange(NEARBY_MIN_M, NEARBY_MAX_M)}</p>}
+      {v !== init ? (
         <>
           <Reason value={reason} onChange={setReason} />
           <div className="row"><button onClick={save} disabled={busy || !ok}>{t.common.save}</button><button className="secondary" onClick={() => setV(init)}>{t.common.cancel}</button></div>
