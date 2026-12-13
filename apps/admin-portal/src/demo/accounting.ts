@@ -40,7 +40,7 @@ function ledger(): LedgerEntry[] {
   for (const t of trips) {
     if (t.status !== "completed" || !t.charged_cents || !t.completed_at) continue;
     const d = drivers.find((x) => x.id === t.driver_id);
-    const base = { trip_id: t.id, service_type: t.service_type, market: t.market, operator_code: t.market === "CA-QC" ? "PROTAXI" : null, driver_id: t.driver_id, driver_name: d?.full_name ?? null, tax_remitter: "driver" as const };
+    const base = { trip_id: t.id, service_type: t.service_type, market: t.market, operator_code: t.market === "CA-QC" ? "PROTAXI" : null, driver_id: t.driver_id, driver_name: d?.full_name ?? null, tax_remitter: "driver" as const, stripe_account: t.service_type };
     const at = t.completed_at, day = localDay(at);
     const p = parts(t, t.charged_cents);
     const fare = chargeEntry(base, { id: `pay-${t.id}`, at, day, payment_kind: "fare", status: "captured", stripe_id: `ch_demo_${t.id.slice(0, 8)}`, parts: p });
@@ -129,9 +129,18 @@ export function accountingRoute(p: string, q: URLSearchParams): Response | null 
     });
   }
   if (what === "stripe") {
-    const all = filterEntries(ledger(), { from, to });
-    const res = reconcile(all, stripeTxns(ledger()), { from, to }, localDay);
-    return isCsv ? csvResponse(`stripe-${from}.csv`, csv([["date", "statut", "reference", "transpo", "stripe"], ...res.rows.map((x) => [x.day, x.status, x.ref, x.transpo_cents == null ? "" : dollars(x.transpo_cents), x.stripe_cents == null ? "" : dollars(x.stripe_cents)])])) : json({ from, to, provider: "demo", ...res });
+    // The demo has two Stripe accounts: taxi rides and parcel deliveries, each reconciled on its own.
+    const account = q.get("account") === "parcel" ? "parcel" : "taxi";
+    const mine = ledger().filter((e) => (e.stripe_account ?? "taxi") === account);
+    const all = filterEntries(mine, { from, to });
+    const res = reconcile(all, stripeTxns(mine), { from, to }, localDay);
+    return isCsv ? csvResponse(`stripe-${from}.csv`, csv([["date", "statut", "reference", "transpo", "stripe"], ...res.rows.map((x) => [x.day, x.status, x.ref, x.transpo_cents == null ? "" : dollars(x.transpo_cents), x.stripe_cents == null ? "" : dollars(x.stripe_cents)])])) : json({ from, to, provider: "demo", account, accounts: DEMO_STRIPE_ACCOUNTS.map(({ key, services, provider, label }) => ({ key, services, provider, label })), ...res });
   }
   return null;
 }
+
+/** Demo: two Stripe accounts, one for taxi rides and one for parcel deliveries. */
+export const DEMO_STRIPE_ACCOUNTS = [
+  { key: "taxi" as const, services: ["taxi" as const], provider: "fake" as const, label: "Compte taxi (démo)", mode: "fake" as const, publishable_key_set: true, stripe_account_id: "acct_demo_taxi", stripe_name: "Démo taxi", stripe_email: null, webhook_secret_set: true, connect_webhook_secret_set: true, error: null },
+  { key: "parcel" as const, services: ["parcel" as const], provider: "fake" as const, label: "Compte livraisons (démo)", mode: "fake" as const, publishable_key_set: true, stripe_account_id: "acct_demo_parcel", stripe_name: "Démo livraisons", stripe_email: null, webhook_secret_set: true, connect_webhook_secret_set: false, error: null },
+];

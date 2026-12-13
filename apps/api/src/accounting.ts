@@ -6,7 +6,8 @@ import {
   refundEntry, reversalEntry, scaleParts, summarize, summaryCsv, taxRemittance, csv, dollars, isTaxRemitter, isQuebec,
   type ChargeParts, type LedgerEntry, type LedgerFilter, type PaymentKind, type TaxRemitter,
 } from '@transpo/pricing';
-import type { PaymentGateway } from './payments/gateway';
+import type { StripeAccountKey } from './payments/gateway';
+import type { PaymentsService } from './payments/service';
 
 /**
  * Accounting for the admin portal (page /accounting, Comptabilité). Every money event of a period
@@ -49,18 +50,18 @@ export async function loadLedger(db: pg.Pool, from: string, to: string, defaultR
   const [charges, refunds, transfers] = await Promise.all([
     // A fare is charged at drop-off; a meter top-up and a tip when they are made.
     db.query(
-      `SELECT p.id, p.trip_id, p.kind, p.status, p.captured_cents, p.stripe_charge_id,
+      `SELECT p.id, p.trip_id, p.kind, p.status, p.captured_cents, p.stripe_charge_id, p.stripe_account,
               CASE WHEN p.kind = 'fare' THEN COALESCE(t.completed_at, p.updated_at) ELSE p.created_at END AS at
          FROM payments p JOIN trips t ON t.id = p.trip_id
         WHERE p.status = 'captured' AND p.captured_cents > 0
           AND ${inRange(`CASE WHEN p.kind = 'fare' THEN COALESCE(t.completed_at, p.updated_at) ELSE p.created_at END`)}`, range),
     db.query(
       `SELECT r.id, r.trip_id, r.payment_id, r.amount_cents, r.reversal_cents, r.status, r.stripe_refund_id, r.created_at AS at,
-              p.kind, p.captured_cents, x.status AS transfer_status, x.sent_at AS transfer_sent_at, x.stripe_transfer_id
+              p.kind, p.captured_cents, p.stripe_account, x.status AS transfer_status, x.sent_at AS transfer_sent_at, x.stripe_transfer_id
          FROM refunds r JOIN payments p ON p.id = r.payment_id LEFT JOIN driver_transfers x ON x.payment_id = p.id
         WHERE r.status <> 'failed' AND ${inRange('r.created_at')}`, range),
     db.query(
-      `SELECT x.id, x.trip_id, x.payment_id, x.amount_cents, x.reversed_cents, x.status, x.stripe_transfer_id, p.kind,
+      `SELECT x.id, x.trip_id, x.payment_id, x.amount_cents, x.reversed_cents, x.status, x.stripe_transfer_id, p.kind, p.stripe_account,
               COALESCE(x.sent_at, x.created_at) AS at,
               (SELECT COALESCE(SUM(r.reversal_cents), 0)::int FROM refunds r
                 WHERE r.payment_id = x.payment_id AND r.status <> 'failed' AND x.sent_at IS NOT NULL AND r.created_at < x.sent_at) AS reversed_before_send
@@ -76,11 +77,11 @@ export async function loadLedger(db: pg.Pool, from: string, to: string, defaultR
 
   for (const p of charges.rows) {
     const t = trips.get(p.trip_id); if (!t) continue;
-    out.push(chargeEntry(baseOf(t), { id: p.id, at: p.at.toISOString(), day: dayOf(p.at), payment_kind: p.kind as PaymentKind, status: 'captured', stripe_id: p.stripe_charge_id, parts: payParts(t, p.kind, p.captured_cents) }));
+    out.push(chargeEntry({ ...baseOf(t), stripe_account: p.stripe_account }, { id: p.id, at: p.at.toISOString(), day: dayOf(p.at), payment_kind: p.kind as PaymentKind, status: 'captured', stripe_id: p.stripe_charge_id, parts: payParts(t, p.kind, p.captured_cents) }));
   }
   for (const r of refunds.rows) {
     const t = trips.get(r.trip_id); if (!t) continue;
-    const base = baseOf(t);
+    const base = { ...baseOf(t), stripe_account: r.stripe_account };
     out.push(refundEntry(base, { id: r.id, at: r.at.toISOString(), day: dayOf(r.at), payment_kind: r.kind, status: r.status, stripe_id: r.stripe_refund_id, amount_cents: r.amount_cents, reversal_cents: r.reversal_cents, charge: payParts(t, r.kind, r.captured_cents) }));
     // Taken back from a transfer already sent: a reversal on Stripe. (Before sending, the transfer is just smaller.)
     if (r.reversal_cents > 0 && r.transfer_status === 'sent' && r.transfer_sent_at && r.transfer_sent_at <= r.at) {
@@ -90,7 +91,7 @@ export async function loadLedger(db: pg.Pool, from: string, to: string, defaultR
   for (const x of transfers.rows) {
     const t = trips.get(x.trip_id); if (!t) continue;
     const amount = x.status === 'sent' ? x.amount_cents - x.reversed_before_send : x.amount_cents - x.reversed_cents;
-    out.push(payoutEntry(baseOf(t), { id: x.id, at: x.at.toISOString(), day: dayOf(x.at), status: x.status, stripe_id: x.stripe_transfer_id, amount_cents: amount, payment_kind: x.kind }));
+    out.push(payoutEntry({ ...baseOf(t), stripe_account: x.stripe_account }, { id: x.id, at: x.at.toISOString(), day: dayOf(x.at), status: x.status, stripe_id: x.stripe_transfer_id, amount_cents: amount, payment_kind: x.kind }));
   }
   return out.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
 }
@@ -138,7 +139,7 @@ export function localDate(d: Date): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
 }
 
-export function registerAccounting(app: FastifyInstance, deps: { db: pg.Pool; gateway: () => PaymentGateway | null; defaultRemitter: (market: string) => TaxRemitter }) {
+export function registerAccounting(app: FastifyInstance, deps: { db: pg.Pool; payments: () => PaymentsService | null; defaultRemitter: (market: string) => TaxRemitter }) {
   const { db } = deps;
 
   /** Parses the query and loads the filtered entries, or answers 400 / 403. */
@@ -231,9 +232,13 @@ export function registerAccounting(app: FastifyInstance, deps: { db: pg.Pool; ga
     };
   });
 
+  /** ?account=taxi|parcel: each Stripe account is reconciled on its own (default: the main, taxi account). */
   app.get('/v1/admin/accounting/stripe', async (req, reply) => {
     const e = await entries(req, reply); if (!e) return reply;
-    const gw = deps.gateway();
+    const payments = deps.payments();
+    const asked = z.object({ account: z.enum(['taxi', 'parcel']).optional() }).safeParse(req.query);
+    const account: StripeAccountKey = payments ? payments.account(asked.success ? asked.data.account : undefined) : 'taxi';
+    const gw = payments?.gatewayFor(account);
     if (!gw?.listBalanceTransactions) return reply.status(503).send({ error: 'payments_not_configured' });
     // A day either side, so items near midnight (or a slow webhook) still match.
     const start = new Date(Date.parse(`${e.q.from}T00:00:00Z`) - 2 * 86_400_000);
@@ -243,16 +248,18 @@ export function registerAccounting(app: FastifyInstance, deps: { db: pg.Pool; ga
       req.log.warn({ err }, 'accounting: Stripe balance transactions');
       return reply.status(502).send({ error: 'stripe_unreachable' });
     }
-    // The Stripe balance is the whole account: reconcile against every market, whatever the filter.
-    const all = filterEntries(await loadLedger(db, e.q.from, e.q.to, deps.defaultRemitter), { from: e.q.from, to: e.q.to });
+    // The Stripe balance is the whole account: reconcile against every market, whatever the filter,
+    // but only the money that moved in this account.
+    const all = filterEntries(await loadLedger(db, e.q.from, e.q.to, deps.defaultRemitter), { from: e.q.from, to: e.q.to })
+      .filter((x) => (x.stripe_account ?? 'taxi') === account);
     const r = reconcile(all, txns, { from: e.q.from, to: e.q.to }, (iso) => localDate(new Date(iso)));
     if (e.q.format === 'csv') {
-      return sendCsv(reply, `rapprochement-stripe-${e.q.from}-${e.q.to}.csv`, csv([
+      return sendCsv(reply, `rapprochement-stripe-${account}-${e.q.from}-${e.q.to}.csv`, csv([
         ['date', 'statut', 'type', 'reference', 'course', 'stripe', 'transpo', 'montant_stripe'],
         ...r.rows.map((x) => [x.day, x.status, x.kind, x.ref, x.trip_id, x.stripe_id, x.transpo_cents == null ? '' : dollars(x.transpo_cents), x.stripe_cents == null ? '' : dollars(x.stripe_cents)]),
       ]));
     }
-    return { from: e.q.from, to: e.q.to, provider: gw.name, ...r };
+    return { from: e.q.from, to: e.q.to, provider: gw.name, account, accounts: payments!.accountInfo().map(({ publishable_key: _pk, ...a }) => a), ...r };
   });
 
   async function markets() {

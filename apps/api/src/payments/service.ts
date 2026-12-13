@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import { driverShare, fareTaxes, feeTaxOn, finalCharge, isQuebec, isTaxRemitter, meterHoldCents, resolveTaxRemitter, reversalFor, type MarketSettings, type Quote, type TaxRemitter, type TaxRules } from '@transpo/pricing';
-import { GatewayError, type GatewayEvent, type IntentResult, type PaymentGateway, type PayoutAccountStatus } from './gateway';
+import { GatewayError, type GatewayEvent, type IntentResult, type PaymentGateway, type PayoutAccountStatus, type StripeAccountKey } from './gateway';
 import { buildReceipt } from './receipts';
 
 export interface TripRow {
@@ -23,8 +23,20 @@ export interface TripPricing {
 
 export interface MeterReading { distance_m: number; wait_seconds: number }
 
+/** What staff see about each Stripe account in admin Paramètres (never a key). */
+export interface StripeAccountSettings {
+  /** Who owns it, e.g. the company name (STRIPE_ACCOUNT_LABEL / STRIPE_PARCEL_ACCOUNT_LABEL). */
+  label?: string | null;
+  webhook_secret_set?: boolean;
+  connect_webhook_secret_set?: boolean;
+}
+
 export interface PaymentsConfig {
+  /** The main Stripe account: taxi rides, and deliveries too unless parcelGateway is set. */
   gateway: PaymentGateway;
+  /** A separate Stripe account for parcel deliveries (STRIPE_PARCEL_*). null = deliveries use `gateway`. */
+  parcelGateway?: PaymentGateway | null;
+  accountSettings?: Partial<Record<StripeAccountKey, StripeAccountSettings>>;
   /** Who files the sales tax on fares; see TaxRemitter. */
   taxRemitter: TaxRemitter;
   /**
@@ -64,55 +76,142 @@ export class PaymentError extends Error {
  * Every Stripe call carries an idempotency key, so retries never double-charge or double-pay.
  */
 export class PaymentsService {
+  /** The main Stripe account (taxi). */
   readonly gateway: PaymentGateway;
+  private gateways = new Map<StripeAccountKey, PaymentGateway>();
   constructor(private db: pg.Pool, private cfg: PaymentsConfig, private pricing: (trip: TripRow, meter: MeterReading | null) => Promise<TripPricing>) {
     this.gateway = cfg.gateway;
+    this.gateways.set('taxi', cfg.gateway);
+    if (cfg.parcelGateway && cfg.parcelGateway !== cfg.gateway) this.gateways.set('parcel', cfg.parcelGateway);
+  }
+
+  // ------------------------------------------------------------------ Stripe accounts
+  /** The Stripe accounts in use: ['taxi'] (one account for everything) or ['taxi', 'parcel']. */
+  get accounts(): StripeAccountKey[] { return [...this.gateways.keys()]; }
+
+  /** The account a service is paid through: deliveries use the parcel account when there is one. */
+  accountFor(service: 'taxi' | 'parcel'): StripeAccountKey {
+    return service === 'parcel' && this.gateways.has('parcel') ? 'parcel' : 'taxi';
+  }
+
+  /** The gateway of an account; an account that isn't set up falls back to the main one. */
+  gatewayFor(account: StripeAccountKey | null | undefined): PaymentGateway {
+    return this.gateways.get(account ?? 'taxi') ?? this.gateway;
+  }
+
+  /** Normalises an account asked for by an app or staff: unknown or not set up = the main account. */
+  account(a: unknown): StripeAccountKey {
+    return a === 'parcel' && this.gateways.has('parcel') ? 'parcel' : 'taxi';
+  }
+
+  /** Public facts about each account (no secrets): which services it takes, its publishable key, its label. */
+  accountInfo() {
+    return this.accounts.map((key) => ({
+      key,
+      services: (key === 'taxi' ? (this.gateways.has('parcel') ? ['taxi'] : ['taxi', 'parcel']) : ['parcel']) as ('taxi' | 'parcel')[],
+      provider: this.gatewayFor(key).name,
+      publishable_key: this.gatewayFor(key).publishableKey,
+      label: this.cfg.accountSettings?.[key]?.label ?? null,
+    }));
+  }
+
+  /** Staff view (admin Paramètres): each account, what Stripe says it is, and whether its webhooks are set. */
+  async accountsForStaff() {
+    return Promise.all(this.accountInfo().map(async (a) => {
+      const g = this.gatewayFor(a.key);
+      let stripe: Awaited<ReturnType<NonNullable<PaymentGateway['describeAccount']>>> | null = null;
+      let error: string | null = null;
+      try { stripe = g.describeAccount ? await g.describeAccount() : null; } catch (e) { error = (e as Error).message; }
+      const st = this.cfg.accountSettings?.[a.key];
+      return {
+        ...a, publishable_key_set: !!a.publishable_key, publishable_key: undefined,
+        mode: g.name === 'fake' ? 'fake' : a.publishable_key?.startsWith('pk_live_') || stripe?.livemode ? 'live' : 'test',
+        stripe_account_id: stripe?.id ?? null, stripe_name: stripe?.name ?? null, stripe_email: stripe?.email ?? null,
+        webhook_secret_set: st?.webhook_secret_set ?? null, connect_webhook_secret_set: st?.connect_webhook_secret_set ?? null,
+        error,
+      };
+    }));
+  }
+
+  /**
+   * Verifies a webhook against each account's signing secrets and decodes it. Both accounts may
+   * send to the same URL: the secret that verifies it tells which account it came from.
+   */
+  parseWebhook(rawBody: Buffer, signature: string | undefined): { account: StripeAccountKey; event: GatewayEvent } {
+    const errors: unknown[] = [];
+    for (const [account, g] of this.gateways) {
+      try { return { account, event: g.parseWebhook(rawBody, signature) }; } catch (e) { errors.push(e); }
+    }
+    const code = (e: unknown) => (e instanceof GatewayError ? e.code : null);
+    // Something other than a wrong signature (should not happen): surface it.
+    const odd = errors.find((e) => code(e) !== 'bad_signature' && code(e) !== 'webhook_not_configured');
+    if (odd) throw odd;
+    // No account has a webhook secret at all: say so (500), else it is a forged or unknown signature.
+    if (errors.length && errors.every((e) => code(e) === 'webhook_not_configured')) throw errors[0];
+    throw new GatewayError('Bad webhook signature', 'bad_signature', 400);
   }
 
   private log(msg: string, extra?: Record<string, unknown>) { this.cfg.log?.(msg, extra); }
 
   // ------------------------------------------------------------------ rider cards
-  async customerFor(userId: string): Promise<{ customer_id: string; default_payment_method_id: string | null }> {
-    const hit = (await this.db.query(`SELECT stripe_customer_id, default_payment_method_id FROM payment_customers WHERE user_id = $1`, [userId])).rows[0];
+  // A rider has one Stripe customer, with its saved cards, in each account (taxi / parcel). With one
+  // account, both services share it.
+  async customerFor(userId: string, account: StripeAccountKey = 'taxi'): Promise<{ customer_id: string; default_payment_method_id: string | null }> {
+    account = this.account(account);
+    const hit = (await this.db.query(
+      `SELECT stripe_customer_id, default_payment_method_id FROM payment_customers WHERE user_id = $1 AND stripe_account = $2`, [userId, account])).rows[0];
     if (hit) return { customer_id: hit.stripe_customer_id, default_payment_method_id: hit.default_payment_method_id };
     const u = (await this.db.query(`SELECT email, phone_e164, full_name FROM users WHERE id = $1`, [userId])).rows[0];
-    const id = await this.gateway.createCustomer({ user_id: userId, email: u?.email, phone: u?.phone_e164, name: u?.full_name });
-    await this.db.query(`INSERT INTO payment_customers (user_id, stripe_customer_id) VALUES ($1, $2) ON CONFLICT (user_id) DO NOTHING`, [userId, id]);
-    return this.customerFor(userId);
+    const id = await this.gatewayFor(account).createCustomer({ user_id: userId, email: u?.email, phone: u?.phone_e164, name: u?.full_name });
+    await this.db.query(
+      `INSERT INTO payment_customers (user_id, stripe_account, stripe_customer_id) VALUES ($1, $2, $3) ON CONFLICT (user_id, stripe_account) DO NOTHING`,
+      [userId, account, id]);
+    return this.customerFor(userId, account);
   }
 
-  async startCardSetup(userId: string) {
-    const c = await this.customerFor(userId);
-    const s = await this.gateway.startCardSetup(c.customer_id);
-    return { provider: this.gateway.name, publishable_key: this.gateway.publishableKey, customer_id: c.customer_id, ...s };
+  async startCardSetup(userId: string, account: StripeAccountKey = 'taxi') {
+    account = this.account(account);
+    const g = this.gatewayFor(account);
+    const c = await this.customerFor(userId, account);
+    const s = await g.startCardSetup(c.customer_id);
+    return { provider: g.name, publishable_key: g.publishableKey, stripe_account: account, customer_id: c.customer_id, ...s };
   }
 
-  async listCards(userId: string) {
-    const c = await this.customerFor(userId);
-    const cards = await this.gateway.listCards(c.customer_id);
+  async listCards(userId: string, account: StripeAccountKey = 'taxi') {
+    account = this.account(account);
+    const c = await this.customerFor(userId, account);
+    const cards = await this.gatewayFor(account).listCards(c.customer_id);
     // The default is the one picked last, else the most recently added card.
     const def = cards.find((x) => x.id === c.default_payment_method_id)?.id ?? cards.at(-1)?.id ?? null;
     return cards.map((x) => ({ ...x, is_default: x.id === def }));
   }
 
-  async setDefaultCard(userId: string, paymentMethodId: string) {
-    const cards = await this.listCards(userId);
+  async setDefaultCard(userId: string, paymentMethodId: string, account: StripeAccountKey = 'taxi') {
+    account = this.account(account);
+    const cards = await this.listCards(userId, account);
     if (!cards.some((c) => c.id === paymentMethodId)) throw new PaymentError('card_not_found', 404);
-    await this.db.query(`UPDATE payment_customers SET default_payment_method_id = $2 WHERE user_id = $1`, [userId, paymentMethodId]);
+    await this.db.query(`UPDATE payment_customers SET default_payment_method_id = $3 WHERE user_id = $1 AND stripe_account = $2`, [userId, account, paymentMethodId]);
   }
 
-  async removeCard(userId: string, paymentMethodId: string) {
-    const c = await this.customerFor(userId);
-    await this.gateway.removeCard(c.customer_id, paymentMethodId);
-    await this.db.query(`UPDATE payment_customers SET default_payment_method_id = NULL WHERE user_id = $1 AND default_payment_method_id = $2`, [userId, paymentMethodId]);
+  async removeCard(userId: string, paymentMethodId: string, account: StripeAccountKey = 'taxi') {
+    account = this.account(account);
+    const c = await this.customerFor(userId, account);
+    await this.gatewayFor(account).removeCard(c.customer_id, paymentMethodId);
+    await this.db.query(
+      `UPDATE payment_customers SET default_payment_method_id = NULL WHERE user_id = $1 AND stripe_account = $2 AND default_payment_method_id = $3`,
+      [userId, account, paymentMethodId]);
   }
 
-  /** The card a booking will be charged to; throws 402 no_payment_method when there is none. */
-  async defaultCard(userId: string): Promise<{ customer_id: string; payment_method_id: string }> {
-    const c = await this.customerFor(userId);
-    const def = (await this.listCards(userId)).find((x) => x.is_default);
-    if (!def) throw new PaymentError('no_payment_method', 402);
-    return { customer_id: c.customer_id, payment_method_id: def.id };
+  /**
+   * The card a booking will be charged to, in the account that takes the service; throws 402
+   * no_payment_method (with stripe_account, so the app opens the right card form) when there is none.
+   */
+  async defaultCard(userId: string, account: StripeAccountKey = 'taxi'): Promise<{ customer_id: string; payment_method_id: string; stripe_account: StripeAccountKey }> {
+    account = this.account(account);
+    const c = await this.customerFor(userId, account);
+    const def = (await this.listCards(userId, account)).find((x) => x.is_default);
+    if (!def) throw new PaymentError('no_payment_method', 402, { stripe_account: account });
+    return { customer_id: c.customer_id, payment_method_id: def.id, stripe_account: account };
   }
 
   // ------------------------------------------------------------------ booking hold
@@ -120,13 +219,15 @@ export class PaymentsService {
    * Holds the trip's upfront total on the rider's card. The rider is in the app, so 3-D Secure
    * can be asked for: the result then carries a client_secret and dispatch waits for confirmTrip.
    */
-  async authorizeTrip(tripId: string, card: { customer_id: string; payment_method_id: string }) {
+  async authorizeTrip(tripId: string, card: { customer_id: string; payment_method_id: string; stripe_account?: StripeAccountKey }) {
     const trip = await this.trip(tripId);
+    const account = this.accountFor(trip.service_type);
+    if (card.stripe_account && card.stripe_account !== account) throw new PaymentError('no_payment_method', 402, { stripe_account: account });
     const amount = holdCents(trip);
     const pay = (await this.db.query(
-      `INSERT INTO payments (trip_id, kind, authorized_cents) VALUES ($1, 'fare', $2)
-       ON CONFLICT (trip_id, kind) DO UPDATE SET updated_at = now() RETURNING id`, [tripId, amount])).rows[0];
-    const intent = await this.gateway.authorize({
+      `INSERT INTO payments (trip_id, kind, authorized_cents, stripe_account) VALUES ($1, 'fare', $2, $3)
+       ON CONFLICT (trip_id, kind) DO UPDATE SET updated_at = now() RETURNING id`, [tripId, amount, account])).rows[0];
+    const intent = await this.gatewayFor(account).authorize({
       customer_id: card.customer_id,
       payment_method_id: card.payment_method_id,
       amount_cents: amount,
@@ -136,16 +237,16 @@ export class PaymentsService {
       off_session: false,
     });
     await this.applyIntent(pay.id, intent);
-    return this.paymentView(intent);
+    return this.paymentView(intent, account);
   }
 
   /** After 3-D Secure in the app: re-reads the hold. Returns true when dispatch may start. */
   async confirmTrip(tripId: string) {
     const pay = await this.payment(tripId, 'fare');
     if (!pay?.stripe_payment_intent_id) throw new PaymentError('payment_not_found', 404);
-    const intent = await this.gateway.getIntent(pay.stripe_payment_intent_id);
+    const intent = await this.gatewayFor(pay.stripe_account).getIntent(pay.stripe_payment_intent_id);
     await this.applyIntent(pay.id, intent);
-    return this.paymentView(intent);
+    return this.paymentView(intent, pay.stripe_account);
   }
 
   /** Releases the hold when a trip is cancelled or nobody took it. Safe to call more than once. */
@@ -153,7 +254,7 @@ export class PaymentsService {
     const pay = await this.payment(tripId, 'fare');
     if (!pay?.stripe_payment_intent_id || !['authorized', 'requires_action', 'pending'].includes(pay.status)) return;
     try {
-      const intent = await this.gateway.cancel(pay.stripe_payment_intent_id, `cancel:${pay.id}`);
+      const intent = await this.gatewayFor(pay.stripe_account).cancel(pay.stripe_payment_intent_id, `cancel:${pay.id}`);
       await this.applyIntent(pay.id, intent);
     } catch (e) {
       this.log('payments: could not release hold', { trip_id: tripId, error: (e as Error).message });
@@ -181,12 +282,12 @@ export class PaymentsService {
         [tripId, { ...f.quote, fare_basis: f.basis }, f.amount_cents, f.quote.driver_payout.platform_fee_cents]);
       const amount = Math.min(f.amount_cents, pay.authorized_cents);
       try {
-        const intent = await this.gateway.capture(pay.stripe_payment_intent_id, amount, `capture:${pay.id}`);
+        const intent = await this.gatewayFor(pay.stripe_account).capture(pay.stripe_payment_intent_id, amount, `capture:${pay.id}`);
         await this.applyIntent(pay.id, intent);
       } catch (e) {
         this.log('payments: capture failed', { trip_id: tripId, error: (e as Error).message });
         // The hold may have expired (7 days) or been cancelled: re-sync, the admin queue shows it.
-        await this.applyIntent(pay.id, await this.gateway.getIntent(pay.stripe_payment_intent_id));
+        await this.applyIntent(pay.id, await this.gatewayFor(pay.stripe_account).getIntent(pay.stripe_payment_intent_id));
         return { status: 'capture_failed' as const };
       }
       trip = await this.trip(tripId);
@@ -196,7 +297,7 @@ export class PaymentsService {
 
     // Meter above the hold: charge the difference to the same card, off-session.
     const owedExtra = Math.max(0, (trip.charged_cents ?? 0) - fresh.captured_cents);
-    const extra = owedExtra > 0 ? await this.chargeExtra(trip, owedExtra) : null;
+    const extra = owedExtra > 0 ? await this.chargeExtra(trip, owedExtra, fresh.stripe_account) : null;
 
     await this.issueReceipt(tripId);
     if (trip.driver_id) {
@@ -223,17 +324,17 @@ export class PaymentsService {
   }
 
   /** The part of a metered fare above the card hold, charged once to the rider's default card. */
-  private async chargeExtra(trip: TripRow, amountCents: number) {
+  private async chargeExtra(trip: TripRow, amountCents: number, account: StripeAccountKey) {
     const existing = await this.payment(trip.id, 'fare_extra');
     if (existing && ['captured', 'pending'].includes(existing.status)) return existing;
     if (existing?.status === 'failed') return existing; // staff retry it from the portal; never charge twice on our own
     const pay = existing ?? (await this.db.query(
-      `INSERT INTO payments (trip_id, kind, authorized_cents) VALUES ($1, 'fare_extra', $2) ON CONFLICT (trip_id, kind) DO UPDATE SET updated_at = now() RETURNING *`,
-      [trip.id, amountCents])).rows[0];
+      `INSERT INTO payments (trip_id, kind, authorized_cents, stripe_account) VALUES ($1, 'fare_extra', $2, $3) ON CONFLICT (trip_id, kind) DO UPDATE SET updated_at = now() RETURNING *`,
+      [trip.id, amountCents, account])).rows[0];
     try {
-      const card = await this.defaultCard(trip.customer_id);
-      const intent = await this.gateway.authorize({
-        ...card, amount_cents: amountCents, capture: true, off_session: true,
+      const { customer_id, payment_method_id } = await this.defaultCard(trip.customer_id, account);
+      const intent = await this.gatewayFor(account).authorize({
+        customer_id, payment_method_id, amount_cents: amountCents, capture: true, off_session: true,
         description: `TransPo ride ${trip.id.slice(0, 8)} (meter above the hold)`,
         metadata: { trip_id: trip.id, payment_id: pay.id, kind: 'fare_extra' },
         idempotency_key: `fare_extra:${pay.id}`,
@@ -256,13 +357,15 @@ export class PaymentsService {
     // once the final meter fare is charged; a ride paid in cash has no in-app tip.
     const fare = await this.payment(tripId, 'fare');
     if (fare?.status !== 'captured') throw new PaymentError('tip_needs_card_payment', 409);
-    const card = await this.defaultCard(userId);
+    // The tip goes through the same Stripe account as the fare.
+    const account: StripeAccountKey = fare.stripe_account;
+    const { customer_id, payment_method_id } = await this.defaultCard(userId, account);
     const pay = (await this.db.query(
-      `INSERT INTO payments (trip_id, kind, authorized_cents) VALUES ($1, 'tip', $2) ON CONFLICT (trip_id, kind) DO NOTHING RETURNING id`,
-      [tripId, amountCents])).rows[0];
+      `INSERT INTO payments (trip_id, kind, authorized_cents, stripe_account) VALUES ($1, 'tip', $2, $3) ON CONFLICT (trip_id, kind) DO NOTHING RETURNING id`,
+      [tripId, amountCents, account])).rows[0];
     if (!pay) throw new PaymentError('already_tipped', 409);
-    const intent = await this.gateway.authorize({
-      ...card, amount_cents: amountCents, capture: true, off_session: false,
+    const intent = await this.gatewayFor(account).authorize({
+      customer_id, payment_method_id, amount_cents: amountCents, capture: true, off_session: false,
       description: `TransPo tip ${tripId.slice(0, 8)}`, metadata: { trip_id: tripId, payment_id: pay.id, kind: 'tip' },
       idempotency_key: `tip:${pay.id}`,
     });
@@ -271,7 +374,7 @@ export class PaymentsService {
       // Voluntary tips are not taxable and go to the driver in full.
       await this.queueTransfer(pay.id, tripId, trip.driver_id, amountCents, { net_cents: 0, tax_cents: 0, tip_cents: amountCents, amount_cents: amountCents });
     }
-    return this.paymentView(intent);
+    return this.paymentView(intent, account);
   }
 
   // ------------------------------------------------------------------ refunds (staff)
@@ -290,7 +393,7 @@ export class PaymentsService {
       [pay.id, input.trip_id, amount, reversal, input.reason, input.staff_user_id])).rows[0];
     let status: 'succeeded' | 'pending' | 'failed';
     try {
-      const r = await this.gateway.refund({
+      const r = await this.gatewayFor(pay.stripe_account).refund({
         payment_intent_id: pay.stripe_payment_intent_id, amount_cents: amount, reason: input.reason,
         metadata: { trip_id: input.trip_id, refund_id: row.id }, idempotency_key: `refund:${row.id}`,
       });
@@ -306,7 +409,7 @@ export class PaymentsService {
     if (status !== 'failed') await this.hook('afterRefund', () => this.cfg.afterRefund?.(input.trip_id, row.id));
     if (reversal > 0 && status !== 'failed') {
       if (tr.status === 'sent') {
-        await this.gateway.reverseTransfer({ transfer_id: tr.stripe_transfer_id, amount_cents: reversal, idempotency_key: `reversal:${row.id}` });
+        await this.gatewayFor(pay.stripe_account).reverseTransfer({ transfer_id: tr.stripe_transfer_id, amount_cents: reversal, idempotency_key: `reversal:${row.id}` });
       }
       // A held transfer is simply reduced before it is ever sent.
       await this.db.query(`UPDATE driver_transfers SET reversed_cents = reversed_cents + $2 WHERE id = $1`, [tr.id, reversal]);
@@ -315,13 +418,49 @@ export class PaymentsService {
   }
 
   // ------------------------------------------------------------------ driver payouts
-  async payoutStatus(driverId: string) {
-    const row = (await this.db.query(`SELECT * FROM driver_payout_accounts WHERE driver_id = $1`, [driverId])).rows[0];
-    const sums = (await this.db.query(
-      `SELECT status, COALESCE(SUM(amount_cents - reversed_cents), 0)::int AS cents, COUNT(*)::int AS n
-         FROM driver_transfers WHERE driver_id = $1 GROUP BY status`, [driverId])).rows;
-    const by = (s: string) => sums.find((r) => r.status === s) ?? { cents: 0, n: 0 };
+  // A driver has a payout (Connect) account on each Stripe account they earn through: rides are paid
+  // from the taxi account, deliveries from the parcel account (when there is one).
+
+  /** The accounts a driver earns through: rides (taxi drivers) and deliveries (everyone, when separate). */
+  async driverAccounts(driverId: string): Promise<StripeAccountKey[]> {
+    if (!this.gateways.has('parcel')) return ['taxi'];
+    const d = (await this.db.query(`SELECT driver_class FROM drivers WHERE id = $1`, [driverId])).rows[0];
+    const own = (await this.db.query(`SELECT DISTINCT stripe_account FROM driver_payout_accounts WHERE driver_id = $1`, [driverId])).rows.map((r) => r.stripe_account as StripeAccountKey);
+    const want = new Set<StripeAccountKey>(own);
+    if (d?.driver_class !== 'delivery_only') want.add('taxi');
+    want.add('parcel');
+    return this.accounts.filter((a) => want.has(a));
+  }
+
+  /**
+   * Payout status for one account (default: the driver's first one), plus `accounts`: the status of
+   * every account the driver earns through, for the driver app to show one setup per account.
+   */
+  async payoutStatus(driverId: string, account?: StripeAccountKey) {
+    const keys = await this.driverAccounts(driverId);
+    const all = await Promise.all(keys.map((k) => this.payoutStatusOf(driverId, k)));
+    const pick = account ? this.account(account) : keys[0]!;
+    const main = all.find((x) => x.stripe_account === pick) ?? await this.payoutStatusOf(driverId, pick);
     return {
+      ...main,
+      /** Who remits the GST/QST on this driver's fares: 'driver' = paid out to them, they remit it. */
+      ...(await this.driverTaxRemitter(driverId)),
+      accounts: all,
+    };
+  }
+
+  private async payoutStatusOf(driverId: string, account: StripeAccountKey) {
+    const row = (await this.db.query(`SELECT * FROM driver_payout_accounts WHERE driver_id = $1 AND stripe_account = $2`, [driverId, account])).rows[0];
+    const sums = (await this.db.query(
+      `SELECT t.status, COALESCE(SUM(t.amount_cents - t.reversed_cents), 0)::int AS cents, COUNT(*)::int AS n
+         FROM driver_transfers t JOIN payments p ON p.id = t.payment_id
+        WHERE t.driver_id = $1 AND p.stripe_account = $2 GROUP BY t.status`, [driverId, account])).rows;
+    const by = (s: string) => sums.find((r) => r.status === s) ?? { cents: 0, n: 0 };
+    const info = this.accountInfo().find((a) => a.key === account);
+    return {
+      stripe_account: account,
+      services: info?.services ?? ['taxi', 'parcel'],
+      label: info?.label ?? null,
       account: row ? {
         details_submitted: row.details_submitted, payouts_enabled: row.payouts_enabled, transfers_active: row.transfers_active,
         requirements_due: row.requirements_due,
@@ -329,50 +468,61 @@ export class PaymentsService {
       ready: !!row?.transfers_active && !!row?.payouts_enabled,
       held_cents: by('held').cents,
       sent_cents: by('sent').cents,
-      /** Who remits the GST/QST on this driver's fares: 'driver' = paid out to them, they remit it. */
-      ...(await this.driverTaxRemitter(driverId)),
     };
   }
 
-  /** Creates the driver's Stripe account if needed and returns a one-time onboarding link. */
-  async startOnboarding(driverId: string) {
-    let row = (await this.db.query(`SELECT stripe_account_id FROM driver_payout_accounts WHERE driver_id = $1`, [driverId])).rows[0];
+  /** Creates the driver's Stripe account (on the given platform account) if needed and returns a one-time onboarding link. */
+  async startOnboarding(driverId: string, account: StripeAccountKey = 'taxi') {
+    account = this.account(account);
+    const g = this.gatewayFor(account);
+    const find = async () => (await this.db.query(
+      `SELECT stripe_account_id FROM driver_payout_accounts WHERE driver_id = $1 AND stripe_account = $2`, [driverId, account])).rows[0];
+    let row = await find();
     if (!row) {
       const u = (await this.db.query(`SELECT u.email, u.phone_e164 FROM drivers d JOIN users u ON u.id = d.user_id WHERE d.id = $1`, [driverId])).rows[0];
-      const acct = await this.gateway.createPayoutAccount({ driver_id: driverId, email: u?.email, phone: u?.phone_e164 });
-      await this.db.query(`INSERT INTO driver_payout_accounts (driver_id, stripe_account_id) VALUES ($1, $2) ON CONFLICT (driver_id) DO NOTHING`, [driverId, acct.id]);
+      const acct = await g.createPayoutAccount({ driver_id: driverId, email: u?.email, phone: u?.phone_e164 });
+      await this.db.query(
+        `INSERT INTO driver_payout_accounts (driver_id, stripe_account, stripe_account_id) VALUES ($1, $2, $3) ON CONFLICT (driver_id, stripe_account) DO NOTHING`,
+        [driverId, account, acct.id]);
       await this.syncAccount(acct);
-      row = (await this.db.query(`SELECT stripe_account_id FROM driver_payout_accounts WHERE driver_id = $1`, [driverId])).rows[0];
+      row = await find();
     }
-    const url = await this.gateway.onboardingLink(row.stripe_account_id, { return_url: this.cfg.driverReturnUrl, refresh_url: this.cfg.driverRefreshUrl });
+    const url = await g.onboardingLink(row.stripe_account_id, { return_url: this.cfg.driverReturnUrl, refresh_url: this.cfg.driverRefreshUrl });
     return { url };
   }
 
   /** The driver came back from onboarding: refresh their status without waiting for the webhook. */
-  async refreshPayoutAccount(driverId: string) {
-    const row = (await this.db.query(`SELECT stripe_account_id FROM driver_payout_accounts WHERE driver_id = $1`, [driverId])).rows[0];
-    if (row) await this.syncAccount(await this.gateway.getPayoutAccount(row.stripe_account_id));
-    return this.payoutStatus(driverId);
+  async refreshPayoutAccount(driverId: string, account?: StripeAccountKey) {
+    const rows = (await this.db.query(
+      `SELECT stripe_account, stripe_account_id FROM driver_payout_accounts WHERE driver_id = $1 AND ($2::text IS NULL OR stripe_account = $2)`,
+      [driverId, account ? this.account(account) : null])).rows;
+    for (const r of rows) await this.syncAccount(await this.gatewayFor(r.stripe_account).getPayoutAccount(r.stripe_account_id));
+    return this.payoutStatus(driverId, account);
   }
 
-  async dashboardLink(driverId: string) {
-    const row = (await this.db.query(`SELECT stripe_account_id, details_submitted FROM driver_payout_accounts WHERE driver_id = $1`, [driverId])).rows[0];
+  async dashboardLink(driverId: string, account: StripeAccountKey = 'taxi') {
+    account = this.account(account);
+    const row = (await this.db.query(
+      `SELECT stripe_account_id, details_submitted FROM driver_payout_accounts WHERE driver_id = $1 AND stripe_account = $2`, [driverId, account])).rows[0];
     if (!row?.details_submitted) throw new PaymentError('payout_setup_not_finished', 409);
-    return { url: await this.gateway.dashboardLink(row.stripe_account_id) };
+    return { url: await this.gatewayFor(account).dashboardLink(row.stripe_account_id) };
   }
 
   async syncAccount(a: PayoutAccountStatus) {
     const upd = await this.db.query(
       `UPDATE driver_payout_accounts SET details_submitted = $2, payouts_enabled = $3, transfers_active = $4, requirements_due = $5, updated_at = now()
-        WHERE stripe_account_id = $1 RETURNING driver_id`,
+        WHERE stripe_account_id = $1 RETURNING driver_id, stripe_account`,
       [a.id, a.details_submitted, a.payouts_enabled, a.transfers_active, a.requirements_due]);
-    const driverId = upd.rows[0]?.driver_id;
-    if (driverId && a.transfers_active) await this.releaseHeld(driverId);
+    const r = upd.rows[0];
+    if (r && a.transfers_active) await this.releaseHeld(r.driver_id, r.stripe_account);
   }
 
-  /** Sends every held transfer for a driver whose account can now receive money. */
-  async releaseHeld(driverId: string) {
-    const held = (await this.db.query(`SELECT id FROM driver_transfers WHERE driver_id = $1 AND status = 'held' ORDER BY created_at`, [driverId])).rows;
+  /** Sends every held transfer for a driver whose account can now receive money (one platform account, or all). */
+  async releaseHeld(driverId: string, account?: StripeAccountKey) {
+    const held = (await this.db.query(
+      `SELECT t.id FROM driver_transfers t JOIN payments p ON p.id = t.payment_id
+        WHERE t.driver_id = $1 AND t.status = 'held' AND ($2::text IS NULL OR p.stripe_account = $2) ORDER BY t.created_at`,
+      [driverId, account ?? null])).rows;
     for (const h of held) await this.sendTransfer(h.id);
   }
 
@@ -386,9 +536,10 @@ export class PaymentsService {
 
   private async sendTransfer(transferRowId: string) {
     const t = (await this.db.query(
-      `SELECT t.*, a.stripe_account_id, a.transfers_active, p.stripe_charge_id
+      `SELECT t.*, a.stripe_account_id, a.transfers_active, p.stripe_charge_id, p.stripe_account
          FROM driver_transfers t JOIN payments p ON p.id = t.payment_id
-         LEFT JOIN driver_payout_accounts a ON a.driver_id = t.driver_id
+         -- The driver's payout account on the platform account the rider paid.
+         LEFT JOIN driver_payout_accounts a ON a.driver_id = t.driver_id AND a.stripe_account = p.stripe_account
         WHERE t.id = $1`, [transferRowId])).rows[0];
     if (!t || t.status === 'sent' || !t.transfers_active) return;
     const amount = t.amount_cents - t.reversed_cents;
@@ -397,7 +548,7 @@ export class PaymentsService {
       return;
     }
     try {
-      const r = await this.gateway.transfer({
+      const r = await this.gatewayFor(t.stripe_account).transfer({
         account_id: t.stripe_account_id, amount_cents: amount, source_charge_id: t.stripe_charge_id,
         transfer_group: `trip_${t.trip_id}`, metadata: { trip_id: t.trip_id, driver_id: t.driver_id },
         idempotency_key: `transfer:${t.id}:${amount}`,
@@ -544,7 +695,7 @@ export class PaymentsService {
 
   async paymentSummary(tripId: string) {
     const rows = (await this.db.query(
-      `SELECT kind, status, authorized_cents, captured_cents, refunded_cents, failure_code, disputed FROM payments WHERE trip_id = $1 ORDER BY kind`, [tripId])).rows;
+      `SELECT kind, status, authorized_cents, captured_cents, refunded_cents, failure_code, disputed, stripe_account FROM payments WHERE trip_id = $1 ORDER BY kind`, [tripId])).rows;
     const transfers = (await this.db.query(
       `SELECT t.status, t.amount_cents, t.reversed_cents, t.breakdown, p.kind FROM driver_transfers t JOIN payments p ON p.id = t.payment_id WHERE t.trip_id = $1`, [tripId])).rows;
     const refunds = (await this.db.query(`SELECT id, amount_cents, reversal_cents, reason, status, created_at FROM refunds WHERE trip_id = $1 ORDER BY created_at`, [tripId])).rows;
@@ -566,11 +717,13 @@ export class PaymentsService {
       [paymentId, i.id, i.status, i.amount_cents, i.captured_cents, i.charge_id, i.failure_code]);
   }
 
-  private paymentView(i: IntentResult) {
+  private paymentView(i: IntentResult, account: StripeAccountKey = 'taxi') {
     return {
       status: i.status,
       amount_cents: i.amount_cents,
-      ...(i.status === 'requires_action' ? { client_secret: i.client_secret } : {}),
+      stripe_account: account,
+      // 3-D Secure runs with the publishable key of the account that holds the payment.
+      ...(i.status === 'requires_action' ? { client_secret: i.client_secret, publishable_key: this.gatewayFor(account).publishableKey } : {}),
       ...(i.failure_code ? { failure_code: i.failure_code } : {}),
     };
   }

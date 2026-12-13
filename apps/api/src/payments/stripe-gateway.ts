@@ -174,6 +174,16 @@ export class StripeGateway implements PaymentGateway {
     });
   }
 
+  async describeAccount() {
+    const a = await this.stripe.accounts.retrieveCurrent();
+    return {
+      id: a.id,
+      name: a.business_profile?.name ?? a.settings?.dashboard?.display_name ?? null,
+      email: a.email ?? null,
+      livemode: this.cfg.secretKey.startsWith('sk_live_') || this.cfg.secretKey.startsWith('rk_live_'),
+    };
+  }
+
   parseWebhook(rawBody: Buffer, signature: string | undefined): GatewayEvent {
     if (!this.cfg.webhookSecret) throw new GatewayError('STRIPE_WEBHOOK_SECRET is not set', 'webhook_not_configured', 500);
     let ev: Stripe.Event | null = null;
