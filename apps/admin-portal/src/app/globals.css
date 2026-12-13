@@ -31,7 +31,7 @@ input[type=number] { padding: 8px 10px; border: 1.5px solid var(--line); border-
 .review input[type=date], .review textarea { width: 100%; padding: 8px 10px; border: 1.5px solid var(--line); border-radius: 10px; font: inherit; }
 .review .field { margin-bottom: 14px; }
 tr.selected td { background: var(--brand-soft); }
-@media (max-width: 800px) { .review { grid-template-columns: 1fr; } }
+@media (max-width: 800px) { .review { grid-template-columns: minmax(0, 1fr); } }
 .field input[type=text], .field input:not([type]), .field select, .field textarea, td select { padding: 8px 10px; border: 1.5px solid var(--line); border-radius: 10px; font: inherit; background: #fff; }
 .field input[type=text], .field input:not([type]), .field textarea { width: 100%; }
 .field { margin-bottom: 12px; }
@@ -98,7 +98,7 @@ tr.selected td { background: var(--brand-soft); }
 .public-top .lang-pill button.on { background: #fff; color: var(--navy); }
 .public-main { max-width: 1100px; margin: 0 auto; padding: 28px; }
 @media (max-width: 900px) {
-  .shell { grid-template-columns: 1fr; }
+  .shell { grid-template-columns: minmax(0, 1fr); }
   .side { position: fixed; z-index: 20; left: 0; width: 260px; transform: translateX(-100%); transition: transform .2s; }
   .shell.open .side { transform: none; }
   .shell.open .scrim { display: block; position: fixed; inset: 0; background: rgba(15,23,42,.4); z-index: 10; }
@@ -125,7 +125,7 @@ a.kpi:hover { border-color: #BFDBFE; }
 .kpi.dark { background: var(--navy); color: #fff; border-color: var(--navy); }
 .kpi.dark .label, .kpi.dark .hint { color: rgba(255,255,255,.7); }
 .two { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(280px, 1fr); gap: 18px; align-items: start; }
-@media (max-width: 1000px) { .two { grid-template-columns: 1fr; } }
+@media (max-width: 1000px) { .two { grid-template-columns: minmax(0, 1fr); } }
 .card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .card-head h2 { margin: 0; font-size: 17px; }
 .todo { list-style: none; margin: 0; padding: 0; }
@@ -183,7 +183,7 @@ a.kpi:hover { border-color: #BFDBFE; }
 .pick-list li.empty { cursor: default; color: var(--muted); }
 .pick-list .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; }
 .pick-list .grow { flex: 1; min-width: 0; }
-@media (max-width: 1000px) { .live { grid-template-columns: 1fr; } .live-map .map { height: 60vh; } .live-side { max-height: none; } }
+@media (max-width: 1000px) { .live { grid-template-columns: minmax(0, 1fr); } .live-map .map { height: 60vh; } .live-side { max-height: none; } }
 
 /* Plain inputs anywhere (period fields, search boxes) */
 input[type=text], input:not([type]), input[type=date], input[type=email], input[inputmode], select, textarea { padding: 8px 10px; border: 1.5px solid var(--line); border-radius: 10px; font: inherit; background: #fff; color: var(--ink); }
@@ -202,4 +202,14 @@ input:focus, select:focus, textarea:focus { outline: 2px solid #93C5FD; outline-
   .card.statement { border: 0; box-shadow: none; }
   .kpi.dark { background: #fff; color: #000; border-color: #000; }
   .kpi.dark .label, .kpi.dark .hint { color: #333; }
+}
+
+/* Phones and narrow windows: wide lists scroll sideways inside their own box instead of pushing
+   the whole page off the screen (which made the top bar and FR | EN slide away). */
+@media (max-width: 760px) {
+  main table:not(.keep) { display: block; max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  main table:not(.keep) th, main table:not(.keep) td { white-space: nowrap; }
+  .card-head { flex-wrap: wrap; gap: 6px 12px; }
+  .legal-page table { display: table; }
+  .legal-page table td, .legal-page td:last-child { white-space: normal; }
 }

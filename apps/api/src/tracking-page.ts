@@ -211,7 +211,7 @@ export const TRACKING_PAGE_JS = String.raw`(function () {
     else logo.textContent = b.name.split(/\s+/).map(function (w) { return w[0]; }).join('').slice(0, 2).toUpperCase();
     var powered = lang === 'en' ? b.powered_by_en : b.powered_by_fr;
     var langBtn = function (code, label) {
-      return h('button', { type: 'button', 'aria-pressed': String(lang === code), onclick: function () { lang = code; try { localStorage.setItem('transpo.lang', code); } catch (e) {} render(); } }, [label]);
+      return h('button', { type: 'button', 'aria-pressed': String(lang === code), onclick: function () { lang = code; try { localStorage.setItem('transpo.lang', code); var u = new URL(location.href); u.searchParams.set('lang', code); history.replaceState(null, '', u); } catch (e) {} render(); } }, [label]);
     };
     var kids = [
       h('header', { class: 'brand' }, [logo, h('div', null, [h('div', { class: 'brand-name' }, [b.name]), powered ? h('div', { class: 'powered' }, [powered]) : null]),

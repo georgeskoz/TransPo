@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
-import { CONTENT } from "../content";
-import { Site } from "../site";
+import { CONTENT } from "../../content";
+import { Site } from "../../site";
 
 export const metadata: Metadata = {
   title: CONTENT.en.title,

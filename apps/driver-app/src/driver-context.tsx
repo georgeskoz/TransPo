@@ -1,10 +1,10 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { ApiError, createClient, deviceLocale, t, type Account, type DriverProfile, type Locale, type Strings, type TransPoClient } from '@transpo/client';
+import { ApiError, createClient, t, type Account, type DriverProfile, type Locale, type Strings, type TransPoClient } from '@transpo/client';
 import { router } from 'expo-router';
-import { deviceStore } from './session-store';
+import { deviceStore, localeStore } from './session-store';
 import { usePush, type PushState } from './push';
 import { stopTracking } from './background-location';
-import { useAccountSetup, type AccountSetup } from '@transpo/ui';
+import { useAccountSetup, useLocaleChoice, type AccountSetup } from '@transpo/ui';
 
 /** The driver's market, for which legal documents apply (CA-QC: Pro Taxi documents and driver contract). */
 export const MARKET = process.env.EXPO_PUBLIC_MARKET || 'CA-QC';
@@ -31,7 +31,6 @@ interface Ctx {
 const DriverContext = createContext<Ctx | null>(null);
 
 export function DriverProvider({ children }: { children: React.ReactNode }) {
-  const [locale, setLocale] = useState<Locale>(deviceLocale); // the phone's language until the account has one
   const [account, setAccount] = useState<Account | null>();
   const [driver, setDriver] = useState<DriverProfile | null>();
   const api = useMemo(() => createClient({
@@ -40,20 +39,23 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
     store: deviceStore('transpo.driver.session'),
     onSignedOut: () => { setAccount(null); setDriver(undefined); },
   }), []);
+  const langStore = useMemo(() => localeStore('transpo.driver.lang'), []);
+  const { locale, choose: setLocale, syncAccount } = useLocaleChoice(api, langStore, setAccount);
 
   /** Loads the session, then the driver profile (null if the driver has not created one). */
   const refresh = useCallback(async () => {
     const session = await api.auth.restore();
     setAccount(session?.user ?? null);
     if (!session) return;
-    if (session.user.locale) setLocale(session.user.locale === 'en-CA' ? 'en' : 'fr');
+    const user = await syncAccount(session.user); // the language picked on this phone wins
+    if (user) setAccount(user);
     try {
       setDriver(await api.getDriver());
     } catch (e) {
       if (e instanceof ApiError && e.code === 'driver_not_found') setDriver(null);
       else throw e;
     }
-  }, [api]);
+  }, [api, syncAccount]);
   useEffect(() => { refresh().catch(() => undefined); }, [refresh]);
   const setup = useAccountSetup(api, account, 'driver', MARKET);
 

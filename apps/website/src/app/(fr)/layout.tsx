@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
-import "./globals.css";
-import { CONTENT } from "./content";
+import "../globals.css";
+import { CONTENT } from "../content";
 
 export const metadata: Metadata = {
   metadataBase: new URL("https://www.transpo.site"),
@@ -9,7 +9,9 @@ export const metadata: Metadata = {
   alternates: { canonical: "/", languages: { "fr-CA": "/", "en-CA": "/en" } },
 };
 
-// French first (Quebec launch). The English page sets its own lang on its content.
+// French site (/). The English site (/en) has its own root layout, so each page tells the browser
+// its real language: with one shared <html lang="fr-CA">, browsers took /en for a French page
+// (offering to translate it, reading it with a French voice).
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="fr-CA">
