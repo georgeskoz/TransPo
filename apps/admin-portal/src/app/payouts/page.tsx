@@ -50,13 +50,15 @@ export default function PayoutsPage() {
     const cell = (v: string | number) => { const s = String(v ?? ""); return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
     const m = (n: number) => (n / 100).toFixed(2);
     const rows = [
-      [c.driver, c.trips, c.earned, c.tips, c.tax, c.fee, c.sent, c.held, c.failed, c.setup],
-      ...report.drivers.map((r) => [r.full_name ?? r.phone ?? r.driver_id, r.trips, m(r.earned_cents), m(r.tips_cents), m(r.tax_cents), m(r.fee_cents), m(r.sent_cents), m(r.held_cents), m(r.failed_cents), r.payouts_ready ? x.ready : x.notReady]),
+      [c.driver, c.account, c.trips, c.earned, c.tips, c.tax, c.fee, c.sent, c.held, c.failed, c.setup],
+      ...report.drivers.map((r) => [r.full_name ?? r.phone ?? r.driver_id, x.accounts[r.stripe_account ?? "taxi"] ?? "", r.trips, m(r.earned_cents), m(r.tips_cents), m(r.tax_cents), m(r.fee_cents), m(r.sent_cents), m(r.held_cents), m(r.failed_cents), r.payouts_ready ? x.ready : x.notReady]),
     ];
     download(`payouts-${from}.csv`, "﻿" + rows.map((r) => r.map(cell).join(",")).join("\r\n") + "\r\n");
   }
 
   const thisWeek = ymd(monday(new Date())) === from;
+  // Rides and deliveries paid from two separate Stripe accounts: one row per driver and account.
+  const split = (report?.accounts?.length ?? 0) > 1;
   const tot = report?.totals;
   return (
     <>
@@ -87,13 +89,14 @@ export default function PayoutsPage() {
         <div className="table-wrap">
           <table>
             <thead><tr>
-              <th>{x.cols.driver}</th><th>{x.cols.trips}</th><th>{x.cols.earned}</th><th>{x.cols.tips}</th><th>{x.cols.tax}</th><th>{x.cols.fee}</th>
+              <th>{x.cols.driver}</th>{split ? <th>{x.cols.account}</th> : null}<th>{x.cols.trips}</th><th>{x.cols.earned}</th><th>{x.cols.tips}</th><th>{x.cols.tax}</th><th>{x.cols.fee}</th>
               <th>{x.cols.sent}</th><th>{x.cols.held}</th><th>{x.cols.failed}</th><th>{x.cols.setup}</th>
             </tr></thead>
             <tbody>
               {report?.drivers.map((r) => (
-                <tr key={r.driver_id}>
+                <tr key={`${r.driver_id}:${r.stripe_account ?? "taxi"}`}>
                   <td><Link href={`/driver?id=${r.driver_id}`}>{r.full_name ?? r.phone ?? r.driver_id.slice(0, 8)}</Link></td>
+                  {split ? <td>{x.accounts[r.stripe_account ?? "taxi"]}</td> : null}
                   <td>{r.trips}</td><td><strong>{$(r.earned_cents)}</strong></td><td>{$(r.tips_cents)}</td><td>{$(r.tax_cents)}</td><td>{$(r.fee_cents)}</td>
                   <td>{$(r.sent_cents)}</td><td>{r.held_cents ? <strong>{$(r.held_cents)}</strong> : $(0)}</td>
                   <td style={r.failed_cents ? { color: "var(--danger)", fontWeight: 700 } : undefined}>{$(r.failed_cents)}</td>
@@ -102,7 +105,7 @@ export default function PayoutsPage() {
               ))}
               {tot && report?.drivers.length ? (
                 <tr style={{ fontWeight: 700 }}>
-                  <td>{x.total}</td><td>{tot.trips}</td><td>{$(tot.earned_cents)}</td><td>{$(tot.tips_cents)}</td><td>{$(tot.tax_cents)}</td><td>{$(tot.fee_cents)}</td>
+                  <td>{x.total}</td>{split ? <td /> : null}<td>{tot.trips}</td><td>{$(tot.earned_cents)}</td><td>{$(tot.tips_cents)}</td><td>{$(tot.tax_cents)}</td><td>{$(tot.fee_cents)}</td>
                   <td>{$(tot.sent_cents)}</td><td>{$(tot.held_cents)}</td><td>{$(tot.failed_cents)}</td><td />
                 </tr>
               ) : null}

@@ -7,6 +7,10 @@ import { GatewayError } from './gateway';
 import { PaymentError, type PaymentsService } from './service';
 
 const uuid = z.string().uuid();
+/** ?account=taxi|parcel (or { account } in a body): which Stripe account. Omitted = the main (taxi) one. */
+const AccountQ = z.object({ account: z.enum(['taxi', 'parcel']).optional() });
+const accountOf = (req: { query: unknown; body?: unknown }) =>
+  AccountQ.parse({ ...(req.body && typeof req.body === 'object' ? req.body : {}), ...(req.query as object) }).account;
 const TaxNumbers = z.object({
   // CRA business number + program: 123456789RT0001
   gst_hst_number: z.string().regex(/^\d{9}\s?RT\s?\d{4}$/i).nullable().optional(),
@@ -22,6 +26,14 @@ export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; paym
     enabled: !!deps.payments,
     provider: deps.payments?.gateway.name ?? null,
     publishable_key: deps.payments?.gateway.publishableKey ?? null,
+    /** One entry per Stripe account: taxi rides and parcel deliveries can be paid through separate accounts. */
+    accounts: deps.payments?.accountInfo() ?? [],
+  }));
+
+  /** Staff (admin Paramètres): which Stripe account takes which service, and whether its webhooks are set. Never a key. */
+  app.get('/v1/admin/payments/accounts', async () => ({
+    enabled: !!deps.payments,
+    accounts: deps.payments ? await deps.payments.accountsForStaff() : [],
   }));
 
   // Everything below needs payments switched on.
@@ -38,43 +50,47 @@ export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; paym
   app.post('/v1/payments/setup', async (req, reply) => {
     const me = requireRole(req, reply, 'rider');
     if (!me) return reply;
-    return svc().startCardSetup(me.userId);
+    return svc().startCardSetup(me.userId, accountOf(req));
   });
 
   app.get('/v1/payments/methods', async (req, reply) => {
     const me = requireRole(req, reply, 'rider');
     if (!me) return reply;
-    return svc().listCards(me.userId);
+    return svc().listCards(me.userId, accountOf(req));
   });
 
   app.post('/v1/payments/methods/:id/default', async (req, reply) => {
     const me = requireRole(req, reply, 'rider');
     if (!me) return reply;
     const { id } = z.object({ id: z.string().min(3).max(100) }).parse(req.params);
-    await svc().setDefaultCard(me.userId, id);
-    return svc().listCards(me.userId);
+    const account = accountOf(req);
+    await svc().setDefaultCard(me.userId, id, account);
+    return svc().listCards(me.userId, account);
   });
 
   app.delete('/v1/payments/methods/:id', async (req, reply) => {
     const me = requireRole(req, reply, 'rider');
     if (!me) return reply;
     const { id } = z.object({ id: z.string().min(3).max(100) }).parse(req.params);
-    await svc().removeCard(me.userId, id);
-    return svc().listCards(me.userId);
+    const account = accountOf(req);
+    await svc().removeCard(me.userId, id, account);
+    return svc().listCards(me.userId, account);
   });
 
   /** Development only (PAYMENTS_PROVIDER=fake): adds a test card without the native card form. */
   app.post('/v1/payments/methods/test-card', async (req, reply) => {
     const me = requireRole(req, reply, 'rider');
     if (!me) return reply;
-    const g = svc().gateway;
-    if (!(g instanceof FakeGateway)) return reply.status(404).send({ error: 'not_found' });
-    const { payment_method } = z.object({
+    const { payment_method, account: asked } = z.object({
       payment_method: z.enum(['pm_card_visa', 'pm_card_mastercard', 'pm_card_chargeDeclined', 'pm_card_threeDSecure2Required']).default('pm_card_visa'),
+      account: z.enum(['taxi', 'parcel']).optional(),
     }).parse(req.body ?? {});
-    const c = await svc().customerFor(me.userId);
+    const account = svc().account(asked ?? accountOf(req));
+    const g = svc().gatewayFor(account);
+    if (!(g instanceof FakeGateway)) return reply.status(404).send({ error: 'not_found' });
+    const c = await svc().customerFor(me.userId, account);
     g.addCard(c.customer_id, payment_method);
-    return reply.status(201).send(await svc().listCards(me.userId));
+    return reply.status(201).send(await svc().listCards(me.userId, account));
   });
 
   // ------------------------------------------------------------------ trip payment
@@ -135,26 +151,26 @@ export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; paym
   app.get('/v1/drivers/me/payouts', async (req, reply) => {
     const me = await requireDriver(req, reply, db);
     if (!me) return reply;
-    return svc().payoutStatus(me.driverId);
+    return svc().payoutStatus(me.driverId, accountOf(req));
   });
 
   /** Returns a one-time Stripe link where the driver adds their bank account and identity. */
   app.post('/v1/drivers/me/payouts/onboarding', async (req, reply) => {
     const me = await requireDriver(req, reply, db);
     if (!me) return reply;
-    return svc().startOnboarding(me.driverId);
+    return svc().startOnboarding(me.driverId, accountOf(req));
   });
 
   app.post('/v1/drivers/me/payouts/refresh', async (req, reply) => {
     const me = await requireDriver(req, reply, db);
     if (!me) return reply;
-    return svc().refreshPayoutAccount(me.driverId);
+    return svc().refreshPayoutAccount(me.driverId, accountOf(req));
   });
 
   app.post('/v1/drivers/me/payouts/dashboard', async (req, reply) => {
     const me = await requireDriver(req, reply, db);
     if (!me) return reply;
-    return svc().dashboardLink(me.driverId);
+    return svc().dashboardLink(me.driverId, accountOf(req));
   });
 
   /** GST/HST and QST numbers printed on the driver's receipts. Not behind the payments switch. */
@@ -203,7 +219,8 @@ export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; paym
     scope.post('/v1/payments/webhook', async (req, reply) => {
       if (!deps.payments) return reply.status(503).send({ error: 'payments_disabled' });
       const sig = req.headers['stripe-signature'];
-      const ev = deps.payments.gateway.parseWebhook(req.body as Buffer, typeof sig === 'string' ? sig : undefined);
+      // Both Stripe accounts (taxi, parcel) may send here: the signing secret that verifies tells which.
+      const { event: ev } = deps.payments.parseWebhook(req.body as Buffer, typeof sig === 'string' ? sig : undefined);
       const r = await deps.payments.handleEvent(ev);
       if (r.start_dispatch) {
         const t = (await db.query(`SELECT status FROM trips WHERE id = $1`, [r.start_dispatch])).rows[0];
