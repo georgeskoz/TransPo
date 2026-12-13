@@ -16,8 +16,10 @@ export * from './errors';
 export * from './format';
 export * from './live';
 export * from './legal';
+export * from './cancel-reasons';
 import { connectLive, type LiveConnection, type LiveHandlers, type LiveTrip, type LocationFix } from './live';
 import { DemoLive } from './demo-live';
+import { driverCancelEndsTrip, type CancelReason, type DriverCancelReason, type RiderCancelReason } from './cancel-reasons';
 
 export type { LatLng } from '@transpo/geo';
 
@@ -424,6 +426,8 @@ export interface AdminTripRow {
   disputed: boolean;
   refunded_cents: number;
   payment_status: string | null;
+  /** Why it was cancelled (the rider's or driver's reason), when it was. */
+  cancel_reason?: CancelReason | null; cancel_reason_by?: 'rider' | 'driver' | null;
 }
 export type TripStatusName = 'requested' | 'matched' | 'arrived' | 'in_progress' | 'picked_up' | 'completed' | 'cancelled' | 'unfulfilled';
 
@@ -437,6 +441,13 @@ export interface AdminTripDetail extends AdminTripRow {
   trail: { points: number; first_at: string | null; last_at: string | null };
   /** Manual dispatch by staff (assign, re-dispatch, cancel), oldest first. */
   staff_actions: { action: 'assign' | 'redispatch' | 'cancel'; reason: string | null; created_at: string; staff_name: string | null; from_driver_name: string | null; to_driver_name: string | null }[];
+  /** Rider and driver cancels with their reason, oldest first. A driver's cancel can send the trip to another driver. */
+  cancellations?: TripCancellation[];
+}
+
+export interface TripCancellation {
+  cancelled_by: 'rider' | 'driver'; reason: CancelReason; note: string | null; trip_status: TripStatusName;
+  outcome: 'cancelled' | 'redispatched'; created_at: string; driver_id?: string | null; driver_name?: string | null; trip_id?: string;
 }
 
 /** A driver online that staff could give a trip to; blocked = why not (an error code), null = can take it. */
@@ -481,12 +492,15 @@ export interface AdminDriverProfile {
     completed: number; completed_30d: number; cancelled_30d: number; charged_30d_cents: number; fee_30d_cents: number; last_trip_at: string | null;
     cancelled_by_rider_30d?: number; cancelled_by_staff_30d?: number; taxi_completed?: number; parcel_completed?: number;
     tips_30d_cents?: number; distance_30d_m?: number; first_trip_at?: string | null; cancellation_rate?: number | null;
+    cancelled_by_driver_30d?: number;
   };
+  /** Cancels by reason: by this driver, and by riders on this driver's trips (30 days), plus the latest ones. */
+  cancellations?: { by_driver_30d: Record<string, number>; by_rider_30d: Record<string, number>; by_driver_all: Record<string, number>; recent: TripCancellation[] };
   /** Trips offered over 30 days and the driver's answers. */
   offers?: { offered: number; accepted: number; declined: number; missed: number; acceptance_rate: number | null };
   rating?: { average: number | null; count: number; average_30d: number | null; count_30d: number; by_stars: Record<string, number>; comments: { trip_id: string; stars: number; comment: string; created_at: string }[] };
   online?: { online_7d_s: number; online_30d_s: number; shifts_30d: number; last_shift_at: string | null; on_shift: boolean | null };
-  trips?: { id: string; service_type: 'taxi' | 'parcel'; status: TripStatusName; requested_at: string; completed_at: string | null; pickup_address: string | null; dropoff_address: string | null; distance_m: number; amount_cents: number | null; fee_cents: number; tip_cents: number; cancelled_by: 'rider' | 'staff' | 'system' | null; stars: number | null; rider_name: string | null }[];
+  trips?: { id: string; service_type: 'taxi' | 'parcel'; status: TripStatusName; requested_at: string; completed_at: string | null; pickup_address: string | null; dropoff_address: string | null; distance_m: number; amount_cents: number | null; fee_cents: number; tip_cents: number; cancelled_by: 'rider' | 'driver' | 'staff' | 'system' | null; stars: number | null; rider_name: string | null; cancel_reason?: CancelReason | null }[];
   /** null for dispatch staff (no money). */
   payouts: { paid_30d_cents: number; held_cents: number; failed: number; paid_all_cents?: number } | null;
   /** Driver's share by month (12 months, newest first), from in-app payments. */
@@ -1042,9 +1056,21 @@ export function createClient(opts: ClientOptions = {}) {
       return demo ? Promise.resolve({ trip_id: id, stars, comment: comment ?? null, created_at: new Date().toISOString() })
         : call(`/v1/trips/${id}/rating`, { method: 'POST', body: JSON.stringify(comment ? { stars, comment } : { stars }) });
     },
-    /** Rider: cancel before pickup. */
-    cancelTrip(id: string): Promise<LiveTrip> {
-      return demo ? Promise.resolve(demoLive!.cancel(id)) : call(`/v1/trips/${id}/cancel`, { method: 'POST', body: '{}' });
+    /** Rider: cancel before pickup, with a reason ("other" needs a note). No fee. */
+    cancelTrip(id: string, reason?: RiderCancelReason, note?: string): Promise<LiveTrip> {
+      return demo ? Promise.resolve(demoLive!.cancel(id))
+        : call(`/v1/trips/${id}/cancel`, { method: 'POST', body: JSON.stringify(reason ? { reason, ...(note ? { note } : {}) } : {}) });
+    },
+    /**
+     * Driver: cancel before pickup, with a reason. outcome 'cancelled' (no-show, rider asked, unsafe) ends
+     * the trip; 'redispatched' sends it to another driver. Either way it leaves this driver's list.
+     */
+    driverCancelTrip(id: string, reason: DriverCancelReason, note?: string): Promise<LiveTrip & { outcome: 'cancelled' | 'redispatched' }> {
+      if (demo) {
+        try { return Promise.resolve({ ...demoLive!.cancel(id), outcome: driverCancelEndsTrip(reason) ? 'cancelled' : 'redispatched' }); }
+        catch (e) { return Promise.reject(new ApiError(409, (e as Error).message)); }
+      }
+      return call(`/v1/trips/${id}/driver-cancel`, { method: 'POST', body: JSON.stringify({ reason, ...(note ? { note } : {}) }) });
     },
     /**
      * Driver: arrived -> in_progress / picked_up -> completed. Parcels need proof to complete:

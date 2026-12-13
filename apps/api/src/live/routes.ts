@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import websocket from '@fastify/websocket';
 import type pg from 'pg';
 import { z } from 'zod';
-import { canTransition, type EtaProvider, type TripStatus } from '@transpo/dispatch';
+import { canTransition, checkDriverCancel, checkRiderCancel, driverCancelOutcome, type DriverCancelReason, type EtaProvider, type TripStatus } from '@transpo/dispatch';
 import { checkMeter, type CheckedMeter, type MeterReading } from '@transpo/pricing';
 import type { Repo } from '../repo';
 import { LiveHub } from './hub';
@@ -385,11 +385,21 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     return payment ? { ...toLiveTrip(next, 'driver'), payment } : toLiveTrip(next, 'driver');
   });
 
-  // Rider cancels before the passenger is aboard / the parcel is collected.
+  const CancelBody = z.object({ reason: z.string().trim().max(40).optional(), note: z.string().trim().max(500).optional() });
+  const logCancel = (c: pg.PoolClient | pg.Pool, tripId: string, by: 'rider' | 'driver', driverId: string | null, status: string, reason: string, note: string | undefined, outcome: 'cancelled' | 'redispatched') =>
+    c.query(`INSERT INTO trip_cancellations (trip_id, cancelled_by, driver_id, trip_status, reason, note, outcome) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+      [tripId, by, driverId, status, reason, note || null, outcome]);
+
+  // Rider cancels before the passenger is aboard / the parcel is collected, with a reason
+  // (driver late, low rating, already left, ...; "other" needs a note). No fee in any case.
   app.post('/v1/trips/:id/cancel', async (req, reply) => {
     const me = requireRole(req, reply, 'rider');
     if (!me) return reply;
     const { id } = z.object({ id: uuid }).parse(req.params);
+    const body = CancelBody.safeParse(req.body ?? {});
+    if (!body.success) return reply.status(400).send({ error: 'cancel_reason_invalid' });
+    const bad = checkRiderCancel(body.data.reason, body.data.note);
+    if (bad) return reply.status(400).send({ error: bad });
     const row = await dispatcher.trip(id);
     if (!row || row.customer_id !== me.userId) return reply.status(404).send({ error: 'trip_not_found' });
     if (!canTransition(row.service_type, row.status, 'cancelled', 'rider')) {
@@ -398,14 +408,69 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     const upd = await db.query(
       `UPDATE trips SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'rider' WHERE id = $1 AND status = $2 RETURNING id`, [id, row.status]);
     if (!upd.rowCount) return reply.status(409).send({ error: 'trip_changed' });
+    // Older app builds send no reason: kept as "not_given" so staff still see the cancel.
+    await logCancel(db, id, 'rider', row.driver_id, row.status, body.data.reason || 'not_given', body.data.note, 'cancelled');
     await hub.cancelTrip(id);
     if (row.driver_id) await hub.detachTrip(row.driver_id, id);
     await hub.clearNearby(id);
-    // Cancellation fees are not charged yet: the whole hold is released.
+    // Cancellation fees are not charged: the whole hold is released.
     await deps.payments?.releaseTrip(id);
     const next = (await dispatcher.trip(id))!;
     await dispatcher.publish(next);
     return dispatcher.riderTrip(next);
+  });
+
+  /**
+   * Driver cancels before pickup, with a reason. Rider no-show (only after "arrived"), rider asked to
+   * cancel and unsafe end the trip; the other reasons (vehicle problem, emergency, can't reach the
+   * pickup, other) send it back to dispatch without this driver, so the rider gets someone else.
+   */
+  app.post('/v1/trips/:id/driver-cancel', async (req, reply) => {
+    const me = await requireDriver(req, reply, db);
+    if (!me) return reply;
+    const driverId = me.driverId;
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const body = CancelBody.safeParse(req.body ?? {});
+    if (!body.success) return reply.status(400).send({ error: 'cancel_reason_invalid' });
+    const row = await dispatcher.trip(id);
+    if (!row || row.driver_id !== driverId) return reply.status(404).send({ error: 'trip_not_found' });
+    if (row.status !== 'matched' && row.status !== 'arrived') {
+      return reply.status(409).send({ error: 'invalid_transition', from: row.status, to: 'cancelled' });
+    }
+    const bad = checkDriverCancel(row.status, body.data.reason, body.data.note);
+    if (bad) return reply.status(400).send({ error: bad });
+    const reason = body.data.reason as DriverCancelReason;
+    const outcome = driverCancelOutcome(reason);
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const upd = outcome === 'cancelled'
+        ? await client.query(
+          `UPDATE trips SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'driver' WHERE id = $1 AND status = $2 AND driver_id = $3 RETURNING id`, [id, row.status, driverId])
+        : await client.query(
+          `UPDATE trips SET status = 'requested', driver_id = NULL WHERE id = $1 AND status = $2 AND driver_id = $3 RETURNING id`, [id, row.status, driverId]);
+      if (!upd.rowCount) { await client.query('ROLLBACK'); return reply.status(409).send({ error: 'trip_changed' }); }
+      await logCancel(client, id, 'driver', driverId, row.status, reason, body.data.note, outcome);
+      await client.query('COMMIT');
+    } catch (e) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw e;
+    } finally {
+      client.release();
+    }
+    await hub.detachTrip(driverId, id);
+    await hub.clearNearby(id);
+    const next = (await dispatcher.trip(id))!;
+    if (outcome === 'cancelled') {
+      await deps.payments?.releaseTrip(id);
+      await dispatcher.publish(next);
+    } else {
+      notifier?.driverDropped(next);
+      await dispatcher.publish(next);
+      dispatcher.start(id, [driverId]);
+    }
+    // The driver's copy: the trip is over for them either way.
+    return { ...toLiveTrip({ ...next, driver_id: driverId, status: 'cancelled' }, 'driver'), outcome };
   });
 
   return { hub, dispatcher, notifier, settleTrail };
