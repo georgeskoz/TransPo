@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { LINKS, type Content } from "./content";
+import { MeterDemo, ParcelQuote } from "./demo";
 
 /** The whole one-page site, rendered once in French (/) and once in English (/en). */
 export function Site({ t }: { t: Content }) {
@@ -21,6 +22,7 @@ export function Site({ t }: { t: Content }) {
             <a href="#companies">{t.nav.companies}</a>
           </nav>
           <div className="nav-actions">
+            <a href="#apps" className="btn taxi small nav-cta">{t.hero.ctaRide}</a>
             <Link href={t.nav.switchHref} className="lang" hrefLang={t.lang === "fr" ? "en-CA" : "fr-CA"}>{t.nav.switchTo}</Link>
           </div>
         </div>
@@ -36,11 +38,26 @@ export function Site({ t }: { t: Content }) {
               <a href="#apps" className="btn taxi">{t.hero.ctaRide}</a>
               <a href="#drivers" className="btn ghost">{t.hero.ctaDriver}</a>
             </div>
+            <dl className="stats">
+              {t.stats.map(([n, l]) => <div key={l}><dt>{n}</dt><dd>{l}</dd></div>)}
+            </dl>
           </div>
           <div className="operator-card" aria-label="Pro Taxi">
             <div className="taxi-sign">PRO TAXI</div>
             <p className="operator-sub">{t.hero.operator}</p>
             <p className="powered"><img src="/transpo-mark.png" alt="" width={18} height={18} />{t.hero.powered}</p>
+          </div>
+        </div>
+      </section>
+
+      <section id="demo" className="section demo">
+        <div className="wrap">
+          <p className="kicker">{t.meter.kicker}</p>
+          <h2>{t.meter.title}</h2>
+          <p className="lead dark">{t.meter.lead}</p>
+          <div className="demo-grid">
+            <MeterDemo t={t} />
+            <ParcelQuote t={t} />
           </div>
         </div>
       </section>
@@ -98,6 +115,7 @@ export function Site({ t }: { t: Content }) {
 
       <section id="apps" className="section">
         <div className="wrap">
+          <p className="kicker">{t.apps.kicker}</p>
           <h2>{t.apps.title}</h2>
           <p className="lead dark">{t.apps.lead}</p>
           <div className="apps">
