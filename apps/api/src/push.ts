@@ -117,6 +117,12 @@ export const PUSH_TEXT = {
   riderCancelled: (l: Lang, kind: TripKind): Text => (l === 'fr'
     ? { title: kind === 'taxi' ? 'Course annulée' : 'Livraison annulée', body: 'Le client a annulé. Vous êtes de nouveau disponible.' }
     : { title: kind === 'taxi' ? 'Ride cancelled' : 'Delivery cancelled', body: 'The customer cancelled. You are available again.' }),
+  driverCancelled: (l: Lang, kind: TripKind): Text => (l === 'fr'
+    ? { title: kind === 'taxi' ? 'Course annulée' : 'Livraison annulée', body: kind === 'taxi' ? 'Le chauffeur a annulé la course. Aucuns frais ne vous sont facturés.' : 'Le coursier a annulé la livraison. Aucuns frais ne vous sont facturés.' }
+    : { title: kind === 'taxi' ? 'Ride cancelled' : 'Delivery cancelled', body: kind === 'taxi' ? 'The driver cancelled the ride. You are not charged.' : 'The courier cancelled the delivery. You are not charged.' }),
+  newDriverSearch: (l: Lang, kind: TripKind): Text => (l === 'fr'
+    ? { title: kind === 'taxi' ? 'Nouveau chauffeur en recherche' : 'Nouveau coursier en recherche', body: kind === 'taxi' ? 'Votre chauffeur a dû annuler. Nous cherchons un autre chauffeur.' : 'Votre coursier a dû annuler. Nous cherchons un autre coursier.' }
+    : { title: kind === 'taxi' ? 'Finding you a new driver' : 'Finding you a new courier', body: kind === 'taxi' ? 'Your driver had to cancel. We are finding another one.' : 'Your courier had to cancel. We are finding another one.' }),
   matched: (l: Lang, kind: TripKind, mins: number | null): Text => (l === 'fr'
     ? { title: kind === 'taxi' ? 'Chauffeur en route' : 'Coursier en route', body: mins != null ? `Arrivée dans environ ${mins} min.` : 'Suivez son arrivée en direct.' }
     : { title: kind === 'taxi' ? 'Driver on the way' : 'Courier on the way', body: mins != null ? `Arriving in about ${mins} min.` : 'Follow them live on the map.' }),
@@ -245,7 +251,7 @@ export class Notifier {
   }
 
   /** Rider (and the driver, when the rider cancels): a trip status change. */
-  tripStatus(trip: TripRef & { status: string }, opts: { etaSec?: number | null } = {}) {
+  tripStatus(trip: TripRef & { status: string; cancelled_by?: string | null }, opts: { etaSec?: number | null } = {}) {
     this.safe((async () => {
       const k = trip.service_type;
       const data = { type: 'trip', trip_id: trip.id, status: trip.status };
@@ -267,6 +273,8 @@ export class Notifier {
         }
         case 'unfulfilled': await rider((l) => PUSH_TEXT.unfulfilled(l, k)); break;
         case 'cancelled': {
+          // The driver cancelled (rider no-show, rider asked, unsafe): tell the rider.
+          if (trip.cancelled_by === 'driver') { await rider((l) => PUSH_TEXT.driverCancelled(l, k), true); break; }
           // The rider cancelled it themselves; tell the driver who was on the way.
           const user = trip.driver_id ? await this.driverUser(trip.driver_id) : null;
           if (user) await this.toUser(user, 'driver', (l) => PUSH_TEXT.riderCancelled(l, k), { data, priority: 'high', channelId: 'trips', collapseId: `trip-${trip.id}` });
@@ -275,6 +283,13 @@ export class Notifier {
         default: break; // in_progress: the rider is in the car
       }
     })());
+  }
+
+  /** The driver dropped the trip and dispatch is looking for another one: tell the rider. */
+  driverDropped(trip: TripRef) {
+    this.safe(this.toUser(trip.customer_id, 'rider', (l) => PUSH_TEXT.newDriverSearch(l, trip.service_type), {
+      data: { type: 'trip', trip_id: trip.id, status: 'requested' }, priority: 'high', channelId: 'trips', collapseId: `trip-${trip.id}`,
+    }));
   }
 
   /** Rider: the driver is about two minutes from the pickup. */

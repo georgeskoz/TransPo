@@ -6,3 +6,4 @@ export * from './border';
 export * from './offers';
 export * from './trip-status';
 export * from './supply';
+export * from './cancel-reasons';

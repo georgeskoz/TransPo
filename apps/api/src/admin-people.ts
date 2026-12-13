@@ -59,7 +59,7 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool })
     const seesDocuments = !['finance', 'dispatcher'].includes(req.auth?.staffRole ?? '');
     const seesMoney = req.auth?.staffRole !== 'dispatcher';
 
-    const [docs, car, stats, money, offers, rating, hours, trips, months, transfers, account, events] = await Promise.all([
+    const [docs, car, stats, money, offers, rating, hours, trips, months, transfers, account, events, cancels] = await Promise.all([
       seesDocuments ? db.query(
         `SELECT p.id, j.code AS jurisdiction_code, p.permit_type, p.verified_status AS status,
                 to_char(p.issued_at, 'YYYY-MM-DD') AS issued_at, to_char(p.expires_at, 'YYYY-MM-DD') AS expires_at,
@@ -112,8 +112,9 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool })
       db.query(
         `SELECT t.id, t.service_type, t.status, t.requested_at, t.completed_at, t.pickup_address, t.dropoff_address, t.distance_m,
                 coalesce(t.charged_cents, t.total_cents) AS amount_cents, t.platform_fee_cents AS fee_cents, t.tip_cents, t.cancelled_by,
-                r.stars, u.full_name AS rider_name
+                r.stars, u.full_name AS rider_name, cx.reason AS cancel_reason
            FROM trips t JOIN users u ON u.id = t.customer_id LEFT JOIN trip_ratings r ON r.trip_id = t.id
+           LEFT JOIN LATERAL (SELECT c.reason FROM trip_cancellations c WHERE c.trip_id = t.id AND c.outcome = 'cancelled' ORDER BY c.created_at DESC LIMIT 1) cx ON t.status = 'cancelled'
           WHERE t.driver_id = $1 ORDER BY t.requested_at DESC LIMIT 25`, [id]),
       seesMoney ? db.query(
         `SELECT to_char(date_trunc('month', t.created_at AT TIME ZONE 'America/Toronto'), 'YYYY-MM') AS month,
@@ -142,11 +143,28 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool })
            FROM trip_staff_actions a LEFT JOIN users u ON u.id = a.staff_user_id LEFT JOIN staff_members s ON s.user_id = a.staff_user_id
           WHERE a.from_driver_id = $1 OR a.to_driver_id = $1
           ORDER BY created_at DESC LIMIT 200`, [id]),
+      // Cancels by this driver (also the trips that went to another driver after) and by riders on this
+      // driver's trips, by reason, so staff can spot patterns (often late, low rating, many no-shows...).
+      db.query(
+        `SELECT
+           (SELECT coalesce(jsonb_object_agg(reason, n), '{}') FROM (SELECT reason, count(*)::int AS n FROM trip_cancellations
+              WHERE driver_id = $1 AND cancelled_by = 'driver' AND created_at > now() - interval '30 days' GROUP BY reason) x) AS by_driver_30d,
+           (SELECT coalesce(jsonb_object_agg(reason, n), '{}') FROM (SELECT reason, count(*)::int AS n FROM trip_cancellations
+              WHERE driver_id = $1 AND cancelled_by = 'rider' AND created_at > now() - interval '30 days' GROUP BY reason) x) AS by_rider_30d,
+           (SELECT coalesce(jsonb_object_agg(reason, n), '{}') FROM (SELECT reason, count(*)::int AS n FROM trip_cancellations
+              WHERE driver_id = $1 AND cancelled_by = 'driver' GROUP BY reason) x) AS by_driver_all,
+           (SELECT count(*)::int FROM trip_cancellations WHERE driver_id = $1 AND cancelled_by = 'driver' AND outcome = 'redispatched'
+              AND created_at > now() - interval '30 days') AS redispatched_30d,
+           (SELECT coalesce(jsonb_agg(c ORDER BY c.created_at DESC), '[]') FROM (
+              SELECT trip_id, cancelled_by, reason, note, trip_status, outcome, created_at FROM trip_cancellations
+               WHERE driver_id = $1 ORDER BY created_at DESC LIMIT 15) c) AS recent`, [id]),
     ]);
     const { current_vehicle_id: _v, ...driver } = d;
     const o = offers.rows[0];
     const s = stats.rows[0];
-    const ended = s.completed_30d + s.cancelled_30d;
+    const cx = cancels.rows[0];
+    // Trips this driver dropped and that went to someone else are no longer theirs, but still count here.
+    const ended = s.completed_30d + s.cancelled_30d + cx.redispatched_30d;
     const allEvents = events.rows;
     const statusHistory = [
       ...allEvents.filter((e) => e.kind === 'status' || e.kind === 'account_disabled' || e.kind === 'account_enabled'),
@@ -159,9 +177,11 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool })
       vehicle: car?.rows[0] ? { ...vehicleView(car.rows[0]).vehicle, conditions_verified_at: car.rows[0].conditions_verified_at, created_at: car.rows[0].created_at } : null,
       stats: {
         ...s,
-        /** Share of trips assigned in 30 days that ended cancelled (rider or staff: drivers can't cancel). */
-        cancellation_rate: ended ? s.cancelled_30d / ended : null,
+        cancelled_by_driver_30d: Object.values(cx.by_driver_30d as Record<string, number>).reduce((a, b) => a + b, 0),
+        /** Share of trips assigned in 30 days that ended cancelled (by the rider, the driver or staff) or that the driver dropped. */
+        cancellation_rate: ended ? (s.cancelled_30d + cx.redispatched_30d) / ended : null,
       },
+      cancellations: { by_driver_30d: cx.by_driver_30d, by_rider_30d: cx.by_rider_30d, by_driver_all: cx.by_driver_all, recent: cx.recent },
       offers: { ...o, acceptance_rate: o.offered ? o.accepted / o.offered : null },
       rating: rating.rows[0],
       online: hours.rows[0],

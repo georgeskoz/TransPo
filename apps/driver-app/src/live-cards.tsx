@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Image, Platform, Text, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
-import { Banner, Button, Card, Field, Row, colors } from '@transpo/ui';
-import { ApiError, errorText, money, nextStep, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
+import { Banner, Button, CancelReasonPicker, Card, Field, Row, colors } from '@transpo/ui';
+import { ApiError, driverCancelEndsTrip, driverReasonsFor, errorText, money, nextStep, type DriverCancelReason, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
 import { TaxiMeter } from './taxi-meter';
 import type { LiveOffer } from './use-live-dispatch';
 
@@ -54,10 +54,12 @@ function Notes({ label, text }: { label: string; text?: string | null }) {
   );
 }
 
-export function ActiveTripCard({ trip, s, locale, api, onAdvance }: {
+export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel }: {
   trip: LiveTrip; s: Strings; locale: Locale; api: TransPoClient;
   onAdvance: (t: LiveTrip, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', proof?: { pin?: string; photo_key?: string }) => Promise<void>;
+  onCancel: (t: LiveTrip, reason: DriverCancelReason, note?: string) => Promise<void>;
 }) {
+  const [cancelling, setCancelling] = useState(false);
   const [pin, setPin] = useState('');
   const [photo, setPhoto] = useState<{ key: string; uri: string }>();
   const [busy, setBusy] = useState(false);
@@ -92,6 +94,11 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance }: {
       const { storage_key } = await api.uploadProofPhoto(trip.id, { uri: a.uri, content_type: a.mimeType ?? 'image/jpeg' });
       setPhoto({ key: storage_key, uri: a.uri });
     } catch (e) { setError(explain(e)); } finally { setBusy(false); }
+  }
+
+  async function cancel(reason: DriverCancelReason, note?: string) {
+    setBusy(true); setError(undefined);
+    try { await onCancel(trip, reason, note); } catch (e) { setError(explain(e)); setBusy(false); }
   }
 
   async function go() {
@@ -131,8 +138,25 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance }: {
           <Button variant={photo ? 'secondary' : rule === 'photo' ? 'primary' : 'secondary'} title={photo ? s.retakeDoorPhoto : s.takeDoorPhoto} onPress={takePhoto} disabled={busy} />
         </View>
       ) : null}
-      {error ? <Banner tone="danger" text={error} /> : null}
-      {step ? <Button title={label} onPress={go} loading={busy} disabled={delivering && !hasProof} /> : null}
+      {beforePickup && cancelling ? (
+        // Before pickup the driver can drop the trip, with a reason. No-show only once arrived.
+        <CancelReasonPicker
+          title={s.driverCancelWhy}
+          reasons={driverReasonsFor(trip.status).map((code) => ({ code, label: s.cancelReasons.driver[code] }))}
+          hint={(code) => (code ? (driverCancelEndsTrip(code) ? s.driverCancelEnds : s.driverCancelRedispatch) : undefined)}
+          noteLabel={s.cancelNote} noteOptionalLabel={s.cancelNoteOptional} confirmLabel={s.driverCancel} keepLabel={s.keepTrip}
+          pickReasonText={s.cancelPickReason} noteNeededText={s.cancelNoteNeeded}
+          busy={busy} error={error}
+          onConfirm={(code, note) => { void cancel(code, note); }}
+          onKeep={() => { setCancelling(false); setError(undefined); }}
+        />
+      ) : (
+        <>
+          {error ? <Banner tone="danger" text={error} /> : null}
+          {step ? <Button title={label} onPress={go} loading={busy} disabled={delivering && !hasProof} /> : null}
+          {beforePickup ? <Button variant="secondary" title={s.driverCancel} onPress={() => { setError(undefined); setCancelling(true); }} disabled={busy} /> : null}
+        </>
+      )}
     </Card>
   );
 }

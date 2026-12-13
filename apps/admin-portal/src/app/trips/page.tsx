@@ -96,7 +96,8 @@ function TripsSearch() {
                 <td>{t.pickup_address ?? "—"}<br /><span className="sub">→ {t.dropoff_address ?? "—"}</span></td>
                 <td>{t.charged_cents != null ? $(t.charged_cents) : <span className="sub">{x.est} {$(t.estimate_cents)}</span>}
                   {t.refunded_cents ? <><br /><span className="sub">{x.refundedShort} {$(t.refunded_cents)}</span></> : null}</td>
-                <td><span className={`status ${t.status}`}>{STATUS[t.status] ?? t.status}</span>{t.disputed ? <span className="pill" style={{ marginLeft: 6, background: "#fde2e1" }}>{x.disputed}</span> : null}</td>
+                <td><span className={`status ${t.status}`}>{STATUS[t.status] ?? t.status}</span>
+                  {t.cancel_reason ? <><br /><span className="sub">{tt.cancel.reasons[t.cancel_reason] ?? t.cancel_reason}</span></> : null}{t.disputed ? <span className="pill" style={{ marginLeft: 6, background: "#fde2e1" }}>{x.disputed}</span> : null}</td>
               </tr>
             ))}
             {rows && rows.length === 0 ? <tr><td colSpan={7}>{x.empty}</td></tr> : null}
@@ -152,6 +153,21 @@ function TripPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
           {t.receipt_number ? x.receipt(t.receipt_number) : ""}</p>
         <p><Link href={`/payments?trip=${t.id}`}>{x.paymentLink}</Link></p>
       </div>
+      {t.cancellations?.length ? (
+        <div className="card">
+          <h2>{tt.cancel.title}</h2>
+          <ul className="todo">
+            {t.cancellations.map((c, i) => (
+              <li key={i} style={{ padding: "8px 0", borderBottom: "1px solid var(--line)" }}>
+                <strong>{tt.cancel.who[c.cancelled_by]} · {tt.cancel.reasons[c.reason] ?? c.reason}</strong>
+                {" · "}{when(c.created_at)} · {tt.cancel.at(STATUS[c.trip_status] ?? c.trip_status)} · {tt.cancel.outcome[c.outcome]}
+                {c.driver_name ? <> · {c.driver_id ? <Link href={`/driver?id=${c.driver_id}`}>{tt.cancel.driverName(c.driver_name)}</Link> : tt.cancel.driverName(c.driver_name)}</> : null}
+                {c.note ? <><br /><span className="sub">{c.note}</span></> : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
       <DispatchCard trip={t} onChanged={() => { setVersion((v) => v + 1); onChanged(); }} />
     </div>
   );

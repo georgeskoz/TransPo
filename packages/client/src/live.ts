@@ -17,6 +17,8 @@ export interface LiveTrip {
   dropoff_address: string | null;
   total_cents: number;
   payout_cents?: number;
+  /** Who cancelled, once the trip is cancelled. */
+  cancelled_by?: 'rider' | 'driver' | 'staff' | 'system' | null;
   parcel?: {
     /** Tier the parcel is priced and carried at (weight can raise the size the sender picked). */
     size: 'small' | 'medium' | 'large';

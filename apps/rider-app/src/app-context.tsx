@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { applyTripMessage, createClient, demoBrand, mergeTrail, t, type Account, type Brand, type LiveTrip, type Locale, type Strings, type Trip, type TransPoClient } from '@transpo/client';
+import { applyTripMessage, createClient, demoBrand, mergeTrail, t, type Account, type Brand, type LiveTrip, type Locale, type RiderCancelReason, type Strings, type Trip, type TransPoClient } from '@transpo/client';
 import { router } from 'expo-router';
 import { deviceStore, localeStore } from './session-store';
 import { usePush, type PushState } from './push';
@@ -28,7 +28,7 @@ interface Ctx {
   /** Live status of trips by id, fed by the websocket (simulated in demo mode). */
   live: Record<string, LiveTrip & { eta_sec?: number | null }>;
   liveConnected: boolean;
-  cancelTrip: (id: string) => Promise<void>;
+  cancelTrip: (id: string, reason: RiderCancelReason, note?: string) => Promise<void>;
   /** Load the driver's path so far (after opening the app mid-trip). */
   loadTrail: (id: string) => Promise<void>;
   pushState: PushState | undefined;
@@ -118,8 +118,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setLive((prev) => (prev[id] ? { ...prev, [id]: { ...prev[id]!, driver_trail: mergeTrail(points, prev[id]!.driver_trail) } } : prev));
   }, [api]);
 
-  const cancelTrip = useCallback(async (id: string) => {
-    const tr = await api.cancelTrip(id);
+  const cancelTrip = useCallback(async (id: string, reason: RiderCancelReason, note?: string) => {
+    const tr = await api.cancelTrip(id, reason, note);
     setLive((prev) => ({ ...prev, [id]: { ...prev[id], ...tr } }));
     setTrips((prev) => prev.map((x) => (x.id === id ? { ...x, status: tr.status } : x)));
   }, [api]);
