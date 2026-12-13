@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { LINKS, type Content } from "./content";
+import { MeterDemo, ParcelDemo } from "./demo";
 
 /** The whole one-page site, rendered once in French (/) and once in English (/en). */
 export function Site({ t }: { t: Content }) {
@@ -21,6 +22,7 @@ export function Site({ t }: { t: Content }) {
             <a href="#companies">{t.nav.companies}</a>
           </nav>
           <div className="nav-actions">
+            <a href="#apps" className="btn taxi small nav-cta">{t.hero.ctaRide}</a>
             <Link href={t.nav.switchHref} className="lang" hrefLang={t.lang === "fr" ? "en-CA" : "fr-CA"}>{t.nav.switchTo}</Link>
           </div>
         </div>
@@ -36,6 +38,9 @@ export function Site({ t }: { t: Content }) {
               <a href="#apps" className="btn taxi">{t.hero.ctaRide}</a>
               <a href="#drivers" className="btn ghost">{t.hero.ctaDriver}</a>
             </div>
+            <dl className="stats">
+              {t.stats.map(([n, l]) => <div key={l}><dt>{n}</dt><dd>{l}</dd></div>)}
+            </dl>
           </div>
           <div className="operator-card" aria-label="Pro Taxi">
             <div className="taxi-sign">PRO TAXI</div>
@@ -45,26 +50,30 @@ export function Site({ t }: { t: Content }) {
         </div>
       </section>
 
-      <section id="riders" className="section">
+      <section id="riders" className="section demo">
         <div className="wrap">
-          <p className="kicker">{t.riders.kicker}</p>
+          <p className="kicker">{t.riders.kicker} · {t.meter.kicker}</p>
           <h2>{t.riders.title}</h2>
-          <div className="cards three">
-            {t.riders.points.map(([h, p]) => (
-              <div className="card" key={h}><h3>{h}</h3><p>{p}</p></div>
-            ))}
+          <p className="lead dark">{t.meter.lead}</p>
+          <div className="demo-grid">
+            <MeterDemo t={t} />
+            <ul className="side-points">
+              {t.riders.points.map(([h, p]) => <li key={h}><strong>{h}</strong><span>{p}</span></li>)}
+            </ul>
           </div>
         </div>
       </section>
 
       <section id="parcels" className="section alt">
         <div className="wrap">
-          <p className="kicker green">{t.parcels.kicker}</p>
-          <h2>{t.parcels.title}</h2>
-          <div className="cards">
-            {t.parcels.points.map(([h, p]) => (
-              <div className="card" key={h}><h3>{h}</h3><p>{p}</p></div>
-            ))}
+          <p className="kicker green">{t.parcels.kicker} · {t.quote.kicker}</p>
+          <h2>{t.quote.title}</h2>
+          <p className="lead dark">{t.quote.lead}</p>
+          <div className="demo-grid">
+            <ParcelDemo t={t} />
+            <ul className="side-points green">
+              {t.parcels.points.map(([h, p]) => <li key={h}><strong>{h}</strong><span>{p}</span></li>)}
+            </ul>
           </div>
         </div>
       </section>
@@ -98,6 +107,7 @@ export function Site({ t }: { t: Content }) {
 
       <section id="apps" className="section">
         <div className="wrap">
+          <p className="kicker">{t.apps.kicker}</p>
           <h2>{t.apps.title}</h2>
           <p className="lead dark">{t.apps.lead}</p>
           <div className="apps">

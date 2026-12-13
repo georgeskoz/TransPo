@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "../globals.css";
+import { jakarta } from "../fonts";
 import { CONTENT } from "../content";
 
 export const metadata: Metadata = {
@@ -15,7 +16,7 @@ export const metadata: Metadata = {
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="fr-CA">
-      <body>{children}</body>
+      <body className={jakarta.className}>{children}</body>
     </html>
   );
 }

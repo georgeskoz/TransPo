@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import "../globals.css";
+import { jakarta } from "../fonts";
 
 export const metadata: Metadata = { metadataBase: new URL("https://www.transpo.site") };
 
@@ -7,7 +8,7 @@ export const metadata: Metadata = { metadataBase: new URL("https://www.transpo.s
 export default function EnglishLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en-CA">
-      <body>{children}</body>
+      <body className={jakarta.className}>{children}</body>
     </html>
   );
 }
