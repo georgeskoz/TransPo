@@ -69,6 +69,8 @@ export interface DriverStateStore {
    * by the position scan.
    */
   driversEndingInCells?(cells: string[]): Promise<string[]>;
+  /** Trip chaining without a distance limit: every driver with one taxi passenger aboard and nothing queued. */
+  chainableDrivers?(): Promise<string[]>;
 }
 
 export type OfferResult = 'accepted' | 'declined' | 'timeout';
@@ -98,20 +100,23 @@ export interface DispatchConfig {
   /** Penalty for drivers who only qualify through `alternative_permits`, so local drivers go first. */
   alternative_permit_penalty_sec: number;
   /**
-   * Trip chaining (taxis): a driver whose passenger is aboard may be offered the next ride when
-   * its pickup is within `chain_radius_m` of their drop-off and they are at most
-   * `chain_max_remaining_sec` from that drop-off. Their ETA = to the drop-off + `chain_dropoff_sec`
-   * (passenger out, payment) + drop-off to the new pickup, ranked against free drivers.
+   * Trip chaining (taxis): a driver whose passenger is aboard may be offered the next ride. Their ETA
+   * = to the drop-off + `chain_dropoff_sec` (passenger out, payment) + drop-off to the new pickup,
+   * ranked against free drivers, so the offer goes to whoever reaches the pickup soonest. No distance
+   * limit by default (Mr. Kozah 2026-12-14: the driver decides); a market may still set
+   * `chain_radius_m` (drop-off to pickup) or code may set `chain_max_remaining_sec`. null = no limit.
    */
   chain_enabled: boolean;
-  chain_radius_m: number;
-  chain_max_remaining_sec: number;
+  chain_radius_m: number | null;
+  chain_max_remaining_sec: number | null;
   chain_dropoff_sec: number;
 }
 
 /** Limits staff can set per market in Paramètres (API check and portal form). */
 export const OFFER_TIMEOUT_MIN = 10, OFFER_TIMEOUT_MAX = 60;
-export const CHAIN_RADIUS_MIN = 200, CHAIN_RADIUS_MAX = 5000;
+export const CHAIN_RADIUS_MIN = 200, CHAIN_RADIUS_MAX = 50_000;
+/** Out-of-city dispatch charge: at most $100 (a typo guard; the amount itself is staff's). */
+export const OUT_OF_CITY_MAX_CENTS = 10_000;
 
 export const DEFAULT_CONFIG: DispatchConfig = {
   h3_resolution: 8,
@@ -125,7 +130,7 @@ export const DEFAULT_CONFIG: DispatchConfig = {
   batch_bonus_sec: 30,
   alternative_permit_penalty_sec: 600,
   chain_enabled: true,
-  chain_radius_m: 1500,
-  chain_max_remaining_sec: 600,
+  chain_radius_m: null,
+  chain_max_remaining_sec: null,
   chain_dropoff_sec: 60,
 };

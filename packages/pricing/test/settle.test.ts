@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { driverShare, feeTaxCents, finalCharge, mergeTaxRules, meterEstimateRange, meterHoldCents, quote, reversalFor } from '../src/index';
+import { driverShare, feeTaxCents, finalCharge, mergeTaxRules, meterEstimateRange, meterHoldCents, quote, reversalFor, withDispatchCharge, lineLabel } from '../src/index';
 import { CTQ_DAY, OTTAWA_TAXI, PARCEL_V1_DAY, QC_TAX, ON_TAX, OTTAWA_TAX } from '../src/presets';
 
 const ottawaRules = mergeTaxRules([OTTAWA_TAX, ON_TAX]);
@@ -92,5 +92,31 @@ describe('reversalFor', () => {
   it('never reverses more than is left', () => {
     expect(reversalFor(4000, 4000, 3000, 2500)).toBe(500);
     expect(reversalFor(100, 0, 3000, 0)).toBe(0);
+  });
+});
+
+describe('out-of-city dispatch charge', () => {
+  const qcRules = mergeTaxRules([QC_TAX]);
+  const meter = (charge?: { code: string; label: string; amount_cents: number } | null) => {
+    const { tariff, conditions } = withDispatchCharge(CTQ_DAY, [], charge);
+    return quote(tariff, qcRules, { service_type: 'taxi', operator_type: 'taxi', distance_m: 6_000, wait_seconds: 60, conditions, platform_fee_rate: 0.25 });
+  };
+
+  it('changes nothing when no amount is set', () => {
+    expect(meter(null)).toEqual(meter(undefined));
+    expect(meter({ code: 'OUT_OF_CITY_DISPATCH', label: 'x', amount_cents: 0 }).surcharges).toEqual([]);
+  });
+
+  it('adds one line to the meter, taxed like the CTQ meter (tax included), for the driver, with no platform fee on it', () => {
+    const none = meter(null);
+    const q = meter({ code: 'OUT_OF_CITY_DISPATCH', label: 'Out-of-city dispatch charge', amount_cents: 500 });
+    expect(q.surcharges).toHaveLength(1);
+    expect(q.surcharges[0]!.code).toBe('OUT_OF_CITY_DISPATCH');
+    // $5.00 tax included: the rider pays exactly $5 more, the line shows it before tax.
+    expect(q.total_before_tip_cents - none.total_before_tip_cents).toBe(500);
+    expect(q.surcharges[0]!.amount_cents).toBeLessThan(500);
+    expect(q.driver_payout.platform_fee_cents).toBe(none.driver_payout.platform_fee_cents);
+    expect(q.driver_payout.net_to_driver_cents - none.driver_payout.net_to_driver_cents).toBe(q.surcharges[0]!.amount_cents);
+    expect(lineLabel('OUT_OF_CITY_DISPATCH', 'x', 'fr')).toBe('Frais de déplacement hors ville');
   });
 });

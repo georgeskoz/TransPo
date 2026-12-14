@@ -110,6 +110,8 @@ export interface QuoteResponse {
   estimate: Quote;
   pricing: TripPricing;
   parcel_tier?: ParcelTierInfo;
+  /** Taxi: the market's out-of-city dispatch charge, added if the driver comes from another city. Absent = none. */
+  out_of_city_charge_cents?: number;
 }
 
 /** PIN: hand it over. Photo: leave at the door. pin_or_photo: PIN if someone answers, photo otherwise. */
@@ -381,7 +383,8 @@ export interface MarketPatch {
   dispatch?: Partial<DispatchSettings>;
   reason?: string;
 }
-export interface DispatchSettings { offer_timeout_sec: number; chain_enabled: boolean; chain_radius_m: number }
+/** chain_radius_m null = no distance limit; out_of_city_cents null = no out-of-city charge. */
+export interface DispatchSettings { offer_timeout_sec: number; chain_enabled: boolean; chain_radius_m: number | null; out_of_city_cents: number | null }
 export interface TariffPatch {
   base_fare_cents: number; per_km_cents: number; per_min_wait_cents: number; min_fare_cents: number;
   multiplier: number; max_surge_multiplier: number; reason?: string;

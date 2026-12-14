@@ -46,6 +46,8 @@ export interface LiveTrip {
    * can't mark "arrived" until that drop-off is done; the rider is told the driver is finishing a trip.
    */
   queued?: boolean;
+  /** Out-of-city dispatch charge added to the fare (before tax as the meter), once matched; absent = none. */
+  dispatch_charge_cents?: number;
   /** Rider messages only, once a driver is assigned. */
   driver_location?: { lat: number; lng: number } | null;
   /** Rider, once completed: what was charged (taxi: the meter), and whether an in-app tip can be added (fare paid by card, no tip yet). */

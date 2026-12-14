@@ -18,6 +18,7 @@ const STATE_TTL_MS = 6 * 3600_000;
  *   {prefix}cell:{h3}   set of driver ids in that H3 cell
  *   {prefix}end:{h3}    set of drivers with a taxi passenger aboard whose drop-off is in that
  *                       cell (trip chaining); the hash keeps the cell in field `end`
+ *   {prefix}chainable   all of those drivers (chaining with no distance limit)
  *   {prefix}lock:{id}   offer lock, SET NX PX, released by compare-and-delete
  */
 export class KvDriverStore implements DriverStateStore {
@@ -26,13 +27,14 @@ export class KvDriverStore implements DriverStateStore {
   private k(id: string) { return `${this.prefix}d:${id}`; }
   private cellKey(c: string) { return `${this.prefix}cell:${c}`; }
   private endKey(c: string) { return `${this.prefix}end:${c}`; }
+  private get chainKey() { return `${this.prefix}chainable`; }
 
   /** Keep the drop-off index in step with the driver's load. */
   private async writeEnd(id: string, load: Load, prevEnd?: string) {
     const drop = chainDropoff({ ...load } as DriverState);
     const cell = drop ? latLngToCell(drop.lat, drop.lng, this.resolution) : '';
     if (prevEnd && prevEnd !== cell) await this.kv.srem(this.endKey(prevEnd), id);
-    if (cell) await this.kv.sadd(this.endKey(cell), id);
+    if (cell) { await this.kv.sadd(this.endKey(cell), id); await this.kv.sadd(this.chainKey, id); } else if (prevEnd) await this.kv.srem(this.chainKey, id);
     if ((prevEnd ?? '') !== cell) await this.kv.hset(this.k(id), { end: cell });
   }
 
@@ -98,7 +100,7 @@ export class KvDriverStore implements DriverStateStore {
   async remove(id: string) {
     const h = await this.kv.hgetall(this.k(id));
     if (h.pos) await this.kv.srem(this.cellKey((JSON.parse(h.pos) as Pos).cell), id);
-    if (h.end) await this.kv.srem(this.endKey(h.end), id);
+    if (h.end) { await this.kv.srem(this.endKey(h.end), id); await this.kv.srem(this.chainKey, id); }
     await this.kv.del(this.k(id));
   }
 
@@ -138,6 +140,22 @@ export class KvDriverStore implements DriverStateStore {
       if (!h.pos || !h.end || !cells.includes(h.end)) { if (!h.pos) for (const c of cells) await this.kv.srem(this.endKey(c), id); continue; }
       if (this.staleAfterMs && now - (JSON.parse(h.pos) as Pos).seen > this.staleAfterMs) continue;
       out.push(id);
+    }
+    return out;
+  }
+
+  /** Trip chaining with no distance limit: every driver with a taxi passenger aboard (fresh GPS only). */
+  async chainableDrivers() {
+    const ids = await this.kv.sunion([this.chainKey]);
+    if (!ids.length) return [];
+    const hashes = await this.kv.hgetallMany(ids.map((id) => this.k(id)));
+    const now = this.now();
+    const out: string[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      const h = hashes[i]!;
+      if (!h.pos || !h.end) { await this.kv.srem(this.chainKey, ids[i]!); continue; }
+      if (this.staleAfterMs && now - (JSON.parse(h.pos) as Pos).seen > this.staleAfterMs) continue;
+      out.push(ids[i]!);
     }
     return out;
   }

@@ -68,6 +68,9 @@ export class MemoryDriverStore implements DriverStateStore {
       })
       .map((d) => d.driver_id);
   }
+  async chainableDrivers() {
+    return [...this.states.values()].filter((d) => chainDropoff(d) && this.fresh(d.driver_id)).map((d) => d.driver_id);
+  }
   async isLocked(id: string) { return this.locks.has(id); }
   async tryLock(id: string, tripId: string) {
     if (this.locks.has(id)) return false;

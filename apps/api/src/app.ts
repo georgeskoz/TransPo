@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import pg from 'pg';
 import { z } from 'zod';
-import { blendTariff, expressSurcharge, feeRuleFor, mergeTaxRules, poweredByLine, type MarketSettings, meterByPeriod, meterEstimateRange, meterHoldCents, partsByTime, periodKeyAt, quote, selectTariff, tariffAt, type TariffProfile } from '@transpo/pricing';
+import { blendTariff, expressSurcharge, feeRuleFor, mergeTaxRules, poweredByLine, type MarketSettings, meterByPeriod, meterEstimateRange, meterHoldCents, partsByTime, periodKeyAt, quote, selectTariff, tariffAt, withDispatchCharge, type TariffProfile } from '@transpo/pricing';
 import { availableCouriers, taxiLicensingFromEnv, taxiPermitRules, type LatLng } from '@transpo/dispatch';
 import { demandSurge, parcelTier, MAX_PARCEL_KG, type DemandSnapshot } from '@transpo/pricing';
 import { checkTrackingBaseUrl, registerParcels, textSenderFromEnv, type TextSender } from './parcels';
@@ -272,20 +272,29 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     return blendTariff(start, parts, (id) => tariffs.find((x) => x.id === id));
   }
 
+  async function outOfCityCents(marketId: string | null): Promise<number | null> {
+    if (!marketId) return null;
+    const v = (await opts.db.query(`SELECT (dispatch->>'out_of_city_cents')::int AS c FROM market_settings WHERE id = $1`, [marketId])).rows[0]?.c;
+    return Number.isInteger(v) && v > 0 ? v : null;
+  }
   async function tripPricing(trip: PaymentTripRow, meter: MeterReading | null) {
     const t = (await opts.db.query(
-      `SELECT t.tariff_id, t.operator_type, t.conditions, t.requested_at, t.started_at, t.completed_at,
+      `SELECT t.tariff_id, t.operator_type, t.conditions, t.requested_at, t.started_at, t.completed_at, t.dispatch_charge,
               ST_Y(t.pickup_point::geometry) AS lat, ST_X(t.pickup_point::geometry) AS lng
          FROM trips t WHERE t.id = $1`, [trip.id])).rows[0];
     const chain = await repo.jurisdictionChain(t.lat, t.lng);
     const tax = mergeTaxRules((await repo.taxRulesForChain(chain, t.requested_at)).rules);
     if (!meter) return { rules: tax, metered: null };
-    const tariff = trip.service_type === 'taxi'
+    const base = trip.service_type === 'taxi'
       ? await meterTariff(trip.id, t, chain)
       : (await repo.tariffById(t.tariff_id))!;
+    // Out-of-city dispatch charge set at matching (market Paramètres): one more line on the meter.
+    const { tariff, conditions } = trip.service_type === 'taxi'
+      ? withDispatchCharge(base, t.conditions ?? [], t.dispatch_charge)
+      : { tariff: base, conditions: t.conditions };
     const metered = quote(tariff, tax, {
       service_type: trip.service_type, operator_type: t.operator_type, distance_m: meter.distance_m, wait_seconds: meter.wait_seconds,
-      conditions: t.conditions,
+      conditions,
       // The fee rule the trip was booked with (older trips only stored the amount: derive the rate).
       platform_fee_rate: trip.quote.driver_payout.platform_fee_rate
         ?? (trip.quote.fare_cents ? trip.quote.driver_payout.platform_fee_cents / trip.quote.fare_cents : 0),
@@ -333,6 +342,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     const body = QuoteBody.parse(req.body);
     const p = await price(body);
     if ('error' in p && p.error) return reply.status(p.error.status).send(p.error.body);
+    const outOfCity = body.service_type === 'taxi' ? await outOfCityCents(p.market.id) : null;
     return {
       jurisdiction: p.chain.map((c) => c.code), route: p.route, estimate: p.q, tax_profile_ids: p.tax.ids,
       brand: publicBrand(p.market),
@@ -340,6 +350,8 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
       pricing: body.service_type === 'taxi'
         ? { basis: 'meter', range: meterEstimateRange(p.q), hold_cents: meterHoldCents(p.q) }
         : { basis: 'upfront', hold_cents: p.q.total_cents },
+      // Taxis: the market's out-of-city dispatch charge, when set, shown as "may apply" (known once matched).
+      ...(outOfCity ? { out_of_city_charge_cents: outOfCity } : {}),
       ...(p.tier ? { parcel_tier: { tier: p.tier.tier, heavy: p.tier.heavy, upgraded: p.tier.upgraded } } : {}),
     };
   });

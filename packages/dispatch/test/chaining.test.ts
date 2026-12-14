@@ -89,23 +89,31 @@ describe('taxi trip chaining', () => {
     store.upsert(onTrip('south', BANK_HERON, RIDEAU_CENTRE));
     const cfg = { ...DEFAULT_CONFIG, max_ring_k: 2 }; // the scan alone reaches ~1.6 km
     expect((await findCandidates(req, store, cfg)).map((d) => d.driver_id)).toEqual(['south']);
+    // Same through the drop-off index when the market sets a radius.
+    expect((await findCandidates(req, store, { ...cfg, chain_radius_m: 1500 })).map((d) => d.driver_id)).toEqual(['south']);
     const { ch, ids } = channel({ south: 'accepted' });
     expect(await dispatchTaxi(req, { store, eta, channel: ch }, cfg)).toMatchObject({ status: 'matched', driver_id: 'south', chained: true });
     expect(ids()).toEqual(['south']);
   });
 
-  it('skips drivers still too far from their own drop-off', async () => {
+  it('has no distance limit by default: a long ride ending anywhere can still get the offer, after anyone sooner', async () => {
     const store = new MemoryDriverStore();
-    store.upsert(onTrip('long-ride', ORLEANS, RIDEAU_CENTRE)); // ~15 km to go, > 10 min
+    store.upsert(onTrip('long-ride', ORLEANS, LANSDOWNE)); // ~15 km to go, drop-off 2.8 km from the pickup
+    store.upsert(driver('free', LANSDOWNE));
     const { ch, ids } = channel({ 'long-ride': 'accepted' });
-    expect((await dispatchTaxi(req, { store, eta, channel: ch })).status).toBe('no_drivers_nearby');
-    expect(ids()).toEqual([]);
+    expect(await dispatchTaxi(req, { store, eta, channel: ch })).toMatchObject({ status: 'matched', driver_id: 'long-ride', chained: true });
+    expect(ids()).toEqual(['free', 'long-ride']);
+    // Limits still work when a market or the code sets them.
+    const limited = channel({ 'long-ride': 'accepted' });
+    await dispatchTaxi({ ...req, trip_id: 't2' }, { store, eta, channel: limited.ch }, { ...DEFAULT_CONFIG, chain_max_remaining_sec: 600 });
+    expect(limited.ids()).toEqual(['free']);
   });
 
-  it('only chains within the radius, one ride ahead, with the pickup licence and in taxi mode', () => {
+  it('chains one ride ahead, with the pickup licence and in taxi mode, within a radius only when one is set', () => {
     const near = onTrip('d', RIDEAU_CENTRE, RIDEAU_CENTRE);
     expect(isChainable(near, req)).toBe(true);
-    expect(isChainable(onTrip('d', LANSDOWNE, LANSDOWNE), req)).toBe(false); // drop-off 2.8 km from the pickup
+    expect(isChainable(onTrip('d', ORLEANS, ORLEANS), req)).toBe(true); // drop-off 15 km away: no limit by default
+    expect(isChainable(onTrip('d', LANSDOWNE, LANSDOWNE), req, { ...DEFAULT_CONFIG, chain_radius_m: 1500 })).toBe(false); // 2.8 km
     expect(isChainable(onTrip('d', LANSDOWNE, LANSDOWNE), req, { ...DEFAULT_CONFIG, chain_radius_m: 3000 })).toBe(true);
     expect(isChainable(near, req, { ...DEFAULT_CONFIG, chain_enabled: false })).toBe(false);
     // Already has the next ride queued behind this one.

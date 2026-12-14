@@ -16,6 +16,7 @@ export const LINE_LABELS: Record<string, { fr: string; en: string }> = {
   QC_REDEVANCE: { fr: 'Redevance – transport rémunéré de personnes', en: 'Remunerated passenger transportation dues' },
   OTT_PTC_ACCESSIBILITY: { fr: "Frais d'accessibilité (Ottawa)", en: 'Accessibility fee (Ottawa)' },
   YOW_PICKUP: { fr: "Frais de prise en charge à l'aéroport d'Ottawa", en: 'Ottawa Airport pickup fee' },
+  OUT_OF_CITY_DISPATCH: { fr: 'Frais de déplacement hors ville', en: 'Out-of-city dispatch charge' },
   PARCEL_MEDIUM: { fr: 'Colis moyen', en: 'Medium parcel' },
   PARCEL_LARGE: { fr: 'Grand colis', en: 'Large parcel' },
   PARCEL_HEAVY: { fr: 'Colis lourd (plus de 30 kg)', en: 'Heavy parcel (over 30 kg)' },

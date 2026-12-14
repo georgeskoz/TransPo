@@ -475,7 +475,7 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
         ? await client.query(
           `UPDATE trips SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'driver' WHERE id = $1 AND status = $2 AND driver_id = $3 RETURNING id`, [id, row.status, driverId])
         : await client.query(
-          `UPDATE trips SET status = 'requested', driver_id = NULL WHERE id = $1 AND status = $2 AND driver_id = $3 RETURNING id`, [id, row.status, driverId]);
+          `UPDATE trips SET status = 'requested', driver_id = NULL, dispatch_charge = NULL WHERE id = $1 AND status = $2 AND driver_id = $3 RETURNING id`, [id, row.status, driverId]);
       if (!upd.rowCount) { await client.query('ROLLBACK'); return reply.status(409).send({ error: 'trip_changed' }); }
       await logCancel(client, id, 'driver', driverId, row.status, reason, body.data.note, outcome);
       await client.query('COMMIT');

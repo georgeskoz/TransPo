@@ -6,6 +6,7 @@ import WebSocket from 'ws';
 import { permitFieldKeys } from '@transpo/onboarding';
 import { buildApp, createPool, type RouteProvider } from '../src/app';
 import { bundledSchema } from '../src/schemas';
+import { outOfCity } from '../src/live/dispatcher';
 import { insertCertification, purgeInspections } from './inspection-helper';
 
 const url = process.env.DATABASE_URL;
@@ -15,6 +16,7 @@ const LAC_LEAMY = { lat: 45.4416, lng: -75.7314 }; // ride A pickup
 const HULL_CENTRE = { lat: 45.432, lng: -75.718 }; // ride A drop-off
 const MUSEUM_OF_HISTORY = { lat: 45.43, lng: -75.7092 }; // ride B pickup, ~730 m from A's drop-off
 const ON_THE_WAY = { lat: 45.437, lng: -75.725 }; // driver with A's passenger aboard, ~750 m from the drop-off
+const RIDEAU_CENTRE = { lat: 45.4255, lng: -75.6925 }; // Ottawa
 
 const RIDER_A = '10000000-0000-0000-0000-0000000000e7';
 const RIDER_B = '10000000-0000-0000-0000-0000000000e8';
@@ -192,6 +194,42 @@ describe.skipIf(!url)('taxi trip chaining (PostGIS + websockets)', () => {
       expect(await app.live.dispatcher.configFor(trip.id)).toMatchObject({ offer_timeout_sec: 35, chain_enabled: false, chain_radius_m: 800 });
     } finally {
       await db.query(`UPDATE trips SET market_setting_id = $2 WHERE id = $1`, [trip.id, trip.market_setting_id]);
+      await db.query(`DELETE FROM market_settings WHERE id = $1`, [v]);
+    }
+  });
+
+  it('applies the market’s out-of-city charge only when the driver comes from another city and the ride doesn’t end there', async () => {
+    // The rule itself: a different origin city, and not back to it. null = outside every city on file.
+    expect(outOfCity('CA-ON-OTTAWA', 'CA-QC-GATINEAU', 'CA-QC-GATINEAU')).toBe(true);
+    expect(outOfCity('CA-ON-OTTAWA', 'CA-QC-GATINEAU', null)).toBe(true);
+    expect(outOfCity('CA-ON-OTTAWA', 'CA-QC-GATINEAU', 'CA-ON-OTTAWA')).toBe(false);
+    expect(outOfCity('CA-QC-GATINEAU', 'CA-QC-GATINEAU', 'CA-ON-OTTAWA')).toBe(false);
+    expect(outOfCity(null, 'CA-QC-GATINEAU', 'CA-QC-GATINEAU')).toBe(true);
+
+    const trip = (await db.query(`SELECT id, market_setting_id FROM trips WHERE customer_id = $1 LIMIT 1`, [RIDER_B])).rows[0];
+    const row = (await app.live.dispatcher.trip(trip.id))!; // Museum of History -> Lac Leamy, both Gatineau
+    // Empty in Paramètres (the default): never a charge.
+    expect(await app.live.dispatcher.applyDispatchCharge(row, RIDEAU_CENTRE)).toBeNull();
+    const v = (await db.query(
+      `INSERT INTO market_settings (jurisdiction_id, version, effective_from, operator_code, brand, platform_fee, receipt, tax, dispatch)
+       SELECT jurisdiction_id, 90000 + floor(random() * 9000)::int, 'infinity', operator_code, brand, platform_fee, receipt, tax,
+              '{"offer_timeout_sec": 20, "chain_enabled": true, "chain_radius_m": null, "out_of_city_cents": 650}'
+         FROM market_settings WHERE id = $1 RETURNING id`, [trip.market_setting_id])).rows[0].id;
+    try {
+      await db.query(`UPDATE trips SET market_setting_id = $2 WHERE id = $1`, [trip.id, v]);
+      // Driver sets off from Ottawa to a Gatineau pickup and drop-off: charged, shown to both sides.
+      expect(await app.live.dispatcher.applyDispatchCharge(row, RIDEAU_CENTRE)).toMatchObject({
+        code: 'OUT_OF_CITY_DISPATCH', amount_cents: 650, origin_city: 'CA-ON-OTTAWA', pickup_city: 'CA-QC-GATINEAU', dropoff_city: 'CA-QC-GATINEAU',
+      });
+      const charged = (await app.live.dispatcher.trip(trip.id))!;
+      expect(charged.dispatch_charge?.amount_cents).toBe(650);
+      // Driver already in Gatineau: none (and the earlier one is cleared).
+      expect(await app.live.dispatcher.applyDispatchCharge(row, HULL_CENTRE)).toBeNull();
+      expect((await app.live.dispatcher.trip(trip.id))!.dispatch_charge).toBeNull();
+      // Parcels never.
+      expect(await app.live.dispatcher.applyDispatchCharge({ ...row, service_type: 'parcel' }, RIDEAU_CENTRE)).toBeNull();
+    } finally {
+      await db.query(`UPDATE trips SET market_setting_id = $2, dispatch_charge = NULL WHERE id = $1`, [trip.id, trip.market_setting_id]);
       await db.query(`DELETE FROM market_settings WHERE id = $1`, [v]);
     }
   });

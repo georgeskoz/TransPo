@@ -76,6 +76,7 @@ export function registerAdminDispatch(app: FastifyInstance, deps: { db: pg.Pool;
     if (!upd.rowCount) return reply.status(409).send({ error: 'trip_changed' });
     await hub.cancelTrip(id); // withdraw offers still out
     await release(row);
+    await dispatcher.applyDispatchCharge(row, await hub.location(body.driver_id));
     await hub.attachTrip(body.driver_id, {
       id, customer_id: row.customer_id, service_type: row.service_type, status: 'matched',
       pickup: { lat: row.pickup_lat, lng: row.pickup_lng }, dropoff: { lat: row.dropoff_lat, lng: row.dropoff_lng }, parcel_size: row.parcel_size,
@@ -96,7 +97,7 @@ export function registerAdminDispatch(app: FastifyInstance, deps: { db: pg.Pool;
     if (row.status === 'requested' && (await dispatcher.isRunning(id))) return reply.status(409).send({ error: 'dispatch_running' });
     if (row.status !== 'requested') {
       const upd = await db.query(
-        `UPDATE trips SET driver_id = NULL, status = 'requested' WHERE id = $1 AND status = $2 AND driver_id IS NOT DISTINCT FROM $3 RETURNING id`, [id, row.status, row.driver_id]);
+        `UPDATE trips SET driver_id = NULL, status = 'requested', dispatch_charge = NULL WHERE id = $1 AND status = $2 AND driver_id IS NOT DISTINCT FROM $3 RETURNING id`, [id, row.status, row.driver_id]);
       if (!upd.rowCount) return reply.status(409).send({ error: 'trip_changed' });
       await release(row);
     }

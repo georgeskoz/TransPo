@@ -156,6 +156,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel }: {
       ) : (
         <>
           {error ? <Banner tone="danger" text={error} /> : null}
+          {trip.dispatch_charge_cents ? <Row label={s.outOfCityCharge} value={`+ ${money(trip.dispatch_charge_cents, locale)}`} /> : null}
           {trip.queued ? <Banner tone="info" text={s.queuedTrip} /> : null}
           {step && !trip.queued ? <Button title={label} onPress={go} loading={busy} disabled={delivering && !hasProof} /> : null}
           {beforePickup ? <Button variant="secondary" title={s.driverCancel} onPress={() => { setError(undefined); setCancelling(true); }} disabled={busy} /> : null}
