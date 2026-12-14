@@ -8,10 +8,19 @@ import type { Strings, TransPoClient } from '@transpo/client';
 /** What the API puts in `data` (see apps/api/src/push.ts). */
 export type PushData = { type: 'trip'; trip_id: string; status: string; nearby?: boolean };
 
-// While the app is open the live socket already shows the trip on screen,
-// so notifications that arrive in the foreground stay silent.
+/** "Your driver is nearby" and "your driver is here": worth a banner and a sound even with the app open. */
+export function alertsInForeground(d: Partial<PushData> | undefined): boolean {
+  return d?.type === 'trip' && (d.nearby === true || d.status === 'arrived');
+}
+
+// While the app is open the live socket already shows the trip on screen, so most notifications
+// that arrive in the foreground stay silent. "Nearby" and "arrived" still show, so the rider
+// looking at another screen (or with the phone in a pocket) knows to head out.
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({ shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false, shouldSetBadge: false }),
+  handleNotification: async (n) => {
+    const show = alertsInForeground(n.request.content.data as Partial<PushData> | undefined);
+    return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: false };
+  },
 });
 
 /** EAS project id: app.json extra.eas.projectId (set by `eas init`) or EXPO_PUBLIC_EAS_PROJECT_ID. */

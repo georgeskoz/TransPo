@@ -104,6 +104,14 @@ export function pushSenderFromEnv(env: NodeJS.ProcessEnv = process.env, log?: (m
 
 export const isExpoPushToken = (t: string) => /^Expo(nent)?PushToken\[[A-Za-z0-9_\-]+\]$/.test(t);
 
+/**
+ * "Your driver is nearby": sent once per trip when the driver comes within this many metres
+ * (straight line) of the pickup. Per market in Paramètres (market_settings.rider_alerts.nearby_m).
+ */
+export const NEARBY_DEFAULT_M = 400;
+export const NEARBY_MIN_M = 100;
+export const NEARBY_MAX_M = 1500;
+
 // ---------------------------------------------------------------------------- texts
 type Lang = 'fr' | 'en';
 type Text = { title: string; body: string };
@@ -126,9 +134,9 @@ export const PUSH_TEXT = {
   matched: (l: Lang, kind: TripKind, mins: number | null): Text => (l === 'fr'
     ? { title: kind === 'taxi' ? 'Chauffeur en route' : 'Coursier en route', body: mins != null ? `Arrivée dans environ ${mins} min.` : 'Suivez son arrivée en direct.' }
     : { title: kind === 'taxi' ? 'Driver on the way' : 'Courier on the way', body: mins != null ? `Arriving in about ${mins} min.` : 'Follow them live on the map.' }),
-  nearby: (l: Lang, kind: TripKind): Text => (l === 'fr'
-    ? { title: kind === 'taxi' ? 'Votre chauffeur arrive' : 'Votre coursier arrive', body: 'Environ 2 minutes. Préparez-vous.' }
-    : { title: kind === 'taxi' ? 'Your driver is almost there' : 'Your courier is almost there', body: 'About 2 minutes away. Get ready.' }),
+  nearby: (l: Lang, kind: TripKind, metres: number = NEARBY_DEFAULT_M): Text => (l === 'fr'
+    ? { title: kind === 'taxi' ? 'Votre chauffeur arrive' : 'Votre coursier arrive', body: `${kind === 'taxi' ? 'Il' : 'Le coursier'} est à moins de ${metres} m. ${kind === 'taxi' ? 'Préparez-vous.' : 'Préparez le colis.'}` }
+    : { title: kind === 'taxi' ? 'Your driver is almost there' : 'Your courier is almost there', body: `Less than ${metres} m away. ${kind === 'taxi' ? 'Get ready.' : 'Have the parcel ready.'}` }),
   arrived: (l: Lang, kind: TripKind): Text => (l === 'fr'
     ? { title: kind === 'taxi' ? 'Votre chauffeur est arrivé' : 'Votre coursier est arrivé', body: kind === 'taxi' ? 'Il vous attend au point de prise en charge.' : 'Remettez-lui le colis.' }
     : { title: kind === 'taxi' ? 'Your driver is here' : 'Your courier is here', body: kind === 'taxi' ? 'They are waiting at the pickup point.' : 'Hand over the parcel.' }),
@@ -292,9 +300,9 @@ export class Notifier {
     }));
   }
 
-  /** Rider: the driver is about two minutes from the pickup. */
-  driverNearby(trip: TripRef) {
-    this.safe(this.toUser(trip.customer_id, 'rider', (l) => PUSH_TEXT.nearby(l, trip.service_type), {
+  /** Rider: the driver is within `metres` of the pickup (sent once per trip). */
+  driverNearby(trip: TripRef, metres: number = NEARBY_DEFAULT_M) {
+    this.safe(this.toUser(trip.customer_id, 'rider', (l) => PUSH_TEXT.nearby(l, trip.service_type, metres), {
       data: { type: 'trip', trip_id: trip.id, status: 'matched', nearby: true },
       priority: 'high', channelId: 'trips', collapseId: `trip-${trip.id}`, interruptionLevel: 'time-sensitive',
     }));

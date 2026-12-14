@@ -144,7 +144,10 @@ ignored). While a trip is on, a trail is kept in `trip_locations` (about one poi
 and served at `GET /v1/trips/:id/path` to the rider and that driver.
 
 Riders see the car move on the trip map, with heading and the path driven so far, and get one
-"almost there" push when the driver is about 2 minutes out.
+"driver nearby" push when the driver comes within 400 m of the pickup (straight line, GPS fixes
+better than 150 m only), then a "driver arrived" push when the driver taps Arrived. The distance is
+set per market in the portal (Paramètres, "Avis au client", 100 to 1,500 m;
+`market_settings.rider_alerts.nearby_m`, migration 0022).
 
 Push goes through Expo (`apps/api/src/push.ts`). Apps register their token at
 `POST /v1/push-tokens` after sign-in; a token belongs to that session, so signing out stops it,
@@ -157,7 +160,8 @@ and tokens Expo reports as `DeviceNotRegistered` are switched off.
 | Rider | Driver on the way (with ETA), almost there, arrived, parcel picked up, completed/delivered, no drivers available | `trips` |
 
 French or English follows the account's language. Notifications that arrive while the app is open
-stay silent, since the screen already shows the change.
+stay silent, since the screen already shows the change, except "driver nearby" and "driver arrived",
+which still show a banner and play a sound.
 
 To turn it on for real devices:
 
