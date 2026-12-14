@@ -121,7 +121,9 @@ Stripe, how GST/QST and the fee are invoiced, whether Pro Taxi must be on receip
 in production (`TAXI_CLOSED_AREAS=CA-ON-OTTAWA` in `deploy/.env.production`): the apps refuse taxi
 pickups in Ottawa with a clear message, while Gatineau taxis may still drop off in Ottawa and parcels
 work on both sides. The Ottawa section below is kept for later; to open Ottawa, get the broker
-licence, then empty `TAXI_CLOSED_AREAS` and restart the API.
+licence, then empty `TAXI_CLOSED_AREAS` and restart the API. Booked trips across the river (an Ottawa
+pickup going home to Gatineau, or the reverse) are a separate switch, `TAXI_RETURN_PICKUP`, off by
+default ([QUEBEC.md §6](QUEBEC.md#6-settings), question Q16).
 
 **To confirm with Pro Taxi before launch:** that its CTQ répartiteur registration covers ride
 requests received through an app (QUEBEC.md Q10); which certified sales-recording system (SEV) its

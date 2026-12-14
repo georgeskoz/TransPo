@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  DEFAULT_TAXI_LICENSING, MemoryDriverStore, StraightLineEta, dispatchTaxi, parcelPermitRules, taxiPermitRules,
+  DEFAULT_TAXI_LICENSING, MemoryDriverStore, taxiLicensingFromEnv, StraightLineEta, dispatchTaxi, parcelPermitRules, taxiPermitRules,
   type DriverState, type OfferChannel,
 } from '../src/index';
 
@@ -47,6 +47,14 @@ describe('taxi licensing across the Ottawa River', () => {
       { store, eta: new StraightLineEta(), channel: ch },
     );
     expect(ch.log).toEqual(['ottawa-cab-farther', 'gatineau-cab-closer']);
+  });
+
+  it('TAXI_RETURN_PICKUP turns return pickups on per pickup side, off by default', () => {
+    expect(taxiLicensingFromEnv({}).allow_return_pickup).toEqual({ 'CA-ON-OTTAWA': false, 'CA-QC': false });
+    const qc = taxiLicensingFromEnv({ TAXI_RETURN_PICKUP: ' ca-qc ' });
+    expect(qc.allow_return_pickup).toEqual({ 'CA-ON-OTTAWA': false, 'CA-QC': true });
+    expect(taxiPermitRules(GATINEAU, OTTAWA, qc)!.alternatives).toEqual([['CA-ON-OTTAWA:taxi']]);
+    expect(taxiPermitRules(OTTAWA, GATINEAU, qc)!.alternatives).toEqual([]);
   });
 
   it('the return rule never applies to trips that stay on the pickup side', () => {

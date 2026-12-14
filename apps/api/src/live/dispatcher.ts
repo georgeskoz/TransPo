@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import {
-  DEFAULT_CONFIG, dispatchParcel, dispatchTaxi, taxiPermitRules,
-  type DispatchConfig, type DispatchOutcome, type DriverStateStore,
+  DEFAULT_CONFIG, dispatchParcel, dispatchTaxi, taxiLicensingFromEnv, taxiPermitRules,
+  type DispatchConfig, type TaxiLicensingConfig, type DispatchOutcome, type DriverStateStore,
 } from '@transpo/dispatch';
 import { allPermitsVerified } from '@transpo/onboarding';
 import type { Repo } from '../repo';
@@ -21,6 +21,8 @@ export interface DispatcherOptions {
   retryDelayMs?: number;
   /** Called when nobody took the trip (e.g. to release the rider's card hold). */
   onUnfulfilled?: (tripId: string) => void;
+  /** Which sides allow booked return pickups by cross-border taxis. Default: TAXI_RETURN_PICKUP. */
+  licensing?: TaxiLicensingConfig;
 }
 
 export interface TripRow {
@@ -85,11 +87,13 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
 /** Database side of live dispatch: loads trips and drivers, runs matching rounds, records results. */
 export class Dispatcher {
   readonly cfg: DispatchConfig;
+  readonly licensing: TaxiLicensingConfig;
   private running = new Set<string>();
   private idle: Promise<unknown>[] = [];
 
   constructor(private db: pg.Pool, private repo: Repo, private hub: LiveHub, private opts: DispatcherOptions = {}) {
     this.cfg = { ...DEFAULT_CONFIG, ...opts.config };
+    this.licensing = opts.licensing ?? taxiLicensingFromEnv(process.env);
     hub.isDispatching = (id) => this.running.has(id);
     // An offer withdrawn because the rider cancelled is not the driver's answer: not kept.
     hub.onOfferResult = async (driverId, tripId, result, offeredAt) => {
@@ -223,7 +227,7 @@ export class Dispatcher {
     if (taxi ? others.length > 0 : others.some((t) => t.service_type === 'taxi')) return 'driver_busy';
     if (taxi) {
       const [pc, dc] = await Promise.all([this.repo.jurisdictionChain(row.pickup_lat, row.pickup_lng), this.repo.jurisdictionChain(row.dropoff_lat, row.dropoff_lng)]);
-      const rules = taxiPermitRules(pc.map((c) => c.code), dc.map((c) => c.code));
+      const rules = taxiPermitRules(pc.map((c) => c.code), dc.map((c) => c.code), this.licensing);
       const has = (set: string[]) => set.every((x) => p.permits.includes(x));
       if (!rules || !(has(rules.required) || rules.alternatives.some(has))) return 'driver_no_permit';
     }
@@ -239,9 +243,9 @@ export class Dispatcher {
     let alternatives: string[][] = [];
     if (row.service_type === 'taxi') {
       const [pc, dc] = await Promise.all([this.repo.jurisdictionChain(pickup.lat, pickup.lng), this.repo.jurisdictionChain(row.dropoff_lat, row.dropoff_lng)]);
-      // Taxis pick up only on their own side of a border (Ottawa by-law / Quebec);
-      // return-trip pickups only where the per-city switch allows them.
-      const rules = taxiPermitRules(pc.map((c) => c.code), dc.map((c) => c.code));
+      // Taxis pick up on their own side of a border; booked return pickups across it only
+      // where TAXI_RETURN_PICKUP allows them (see packages/dispatch/src/border.ts).
+      const rules = taxiPermitRules(pc.map((c) => c.code), dc.map((c) => c.code), this.licensing);
       if (!rules) return this.finishUnfulfilled(row);
       required = rules.required;
       alternatives = rules.alternatives;
