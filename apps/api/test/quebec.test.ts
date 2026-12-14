@@ -4,6 +4,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { permitFieldKeys } from '@transpo/onboarding';
+import { DEFAULT_TAXI_LICENSING } from '@transpo/dispatch';
 import { buildApp, createPool, quebecReportOptions, type RouteProvider } from '../src/app';
 import { bundledSchema } from '../src/schemas';
 import { FakeGateway } from '../src/payments/fake-gateway';
@@ -93,10 +94,11 @@ describe.skipIf(!url)('Quebec compliance (PostGIS + fake Stripe + fake MEV-WEB)'
   const mev = new FakeMevWeb();
   const quebec: QcBillingConfig = { recorder: mev, deviceId: 'TEST-SRV', ridesEnabled: true };
   const taxiClosedAreas: string[] = [];
+  const licensing = { ...DEFAULT_TAXI_LICENSING, allow_return_pickup: { 'CA-ON-OTTAWA': false, 'CA-QC': false } };
   const app = buildApp({
     db, routes: fixedRoute,
     auth: { secret: 'test-secret-test-secret-test-secret-1234', sender: { async send() {} }, exposeCodes: true },
-    live: { rounds: 1, retryDelayMs: 0, config: { offer_timeout_sec: 2 } },
+    live: { rounds: 1, retryDelayMs: 0, config: { offer_timeout_sec: 2 }, licensing },
     platformFeeRate: 0.2,
     payments: {
       gateway: new FakeGateway(), taxRemitter: 'driver', quebecTaxRemitter: 'agent',
@@ -328,6 +330,22 @@ describe.skipIf(!url)('Quebec compliance (PostGIS + fake Stripe + fake MEV-WEB)'
       expect(parcel.json().error).not.toBe('taxi_area_unavailable');
     } finally {
       taxiClosedAreas.length = 0;
+    }
+  });
+
+  it('with return pickups on in Ottawa, a booked Ottawa trip back to Gatineau opens, Ottawa-only trips stay closed', async () => {
+    const OTTAWA_DOWNTOWN = { lat: 45.4215, lng: -75.6972 };
+    const LANSDOWNE = { lat: 45.3980, lng: -75.6840 };
+    taxiClosedAreas.push('CA-ON-OTTAWA');
+    licensing.allow_return_pickup['CA-ON-OTTAWA'] = true;
+    try {
+      const home = await post('/v1/quotes', { service_type: 'taxi', pickup: OTTAWA_DOWNTOWN, dropoff: HULL }, h.rider);
+      expect(home.statusCode).toBe(200);
+      const local = await post('/v1/quotes', { service_type: 'taxi', pickup: OTTAWA_DOWNTOWN, dropoff: LANSDOWNE }, h.rider);
+      expect(local.json().error).toBe('taxi_area_unavailable');
+    } finally {
+      taxiClosedAreas.length = 0;
+      licensing.allow_return_pickup['CA-ON-OTTAWA'] = false;
     }
   });
 

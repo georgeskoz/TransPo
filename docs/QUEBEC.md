@@ -128,6 +128,7 @@ warnings for missing data (no licence file number, no car, no `CTQ_OPERATOR_ID`)
 | Q7 | Is a tip added after the ride a new transaction for MEV-WEB? We don't record one (tips are untaxed). | Revenu Québec | Billing completeness. |
 | Q8 | Which engines count as "low-emission" under s. 157? We count electric and plug-in hybrid. | CTQ | Register and target report. |
 | Q9 | As a répartiteur collecting fares by card, does TransPo need an agreement with Revenu Québec (then `QC_TAX_REMITTER=agent`), or do drivers keep filing their own GST/QST (`driver`, the default)? | Revenu Québec, accountant | Who gets the tax on each fare. |
+| Q16 | **Cross-border booked pickups.** May an Ottawa-licensed taxi pick up in Gatineau a rider who booked it (app or phone) to go back to Ottawa, without a Quebec authorization? Contrôle routier Québec said yes to CBC in 2014 ([CBC](https://www.cbc.ca/news/canada/ottawa/uber-drivers-not-welcome-in-gatineau-either-says-regulator-1.2794058)), Pro Taxi says it happens today, and we found no 2020-Act (T-11.2) text either way. Street hails by out-of-province cabs are never allowed. | CTQ | `TAXI_RETURN_PICKUP=CA-QC` (§6). |
 
 ## 6. Settings
 
@@ -139,6 +140,7 @@ warnings for missing data (no licence file number, no car, no `CTQ_OPERATOR_ID`)
 | `QC_TAX_REMITTER` | `driver` (default), `agent` or `platform`. Only the fallback now: the portal's **Paramètres** page sets it per market and per driver (§8). |
 | `CTQ_OPERATOR_ID` | Identifier the CTQ gives TransPo, on the trip report. |
 | `QC_QUICK_METHOD_GST`, `QC_QUICK_METHOD_QST` | Quick Method rates for drivers' statements. |
+| `TAXI_RETURN_PICKUP` | Pickup sides (`CA-QC`, `CA-ON-OTTAWA`, comma-separated) where a taxi licensed across the border may take a **booked** trip back to its own side. Local drivers are offered first; trips that stay on the pickup side never go to outside drivers. Empty (default) = every taxi stays on its own side. With `CA-ON-OTTAWA` listed, Ottawa pickups going to Gatineau open even while `TAXI_CLOSED_AREAS=CA-ON-OTTAWA` (Ottawa-only trips stay closed). |
 | `EXPO_PUBLIC_MARKET` (rider app) | Market shown before a pickup is chosen. Default `CA-QC` (Pro Taxi). |
 | Portal **Paramètres** | TransPo's fee, GST/QST mode, tariffs, brand and operator details, per market (database, not environment variables), with a change log (§8). |
 

@@ -5,7 +5,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import pg from 'pg';
 import { z } from 'zod';
 import { blendTariff, expressSurcharge, feeRuleFor, mergeTaxRules, poweredByLine, type MarketSettings, meterByPeriod, meterEstimateRange, meterHoldCents, partsByTime, periodKeyAt, quote, selectTariff, tariffAt, type TariffProfile } from '@transpo/pricing';
-import { availableCouriers, type LatLng } from '@transpo/dispatch';
+import { availableCouriers, taxiLicensingFromEnv, taxiPermitRules, type LatLng } from '@transpo/dispatch';
 import { demandSurge, parcelTier, MAX_PARCEL_KG, type DemandSnapshot } from '@transpo/pricing';
 import { checkTrackingBaseUrl, registerParcels, textSenderFromEnv, type TextSender } from './parcels';
 import { registerTrackingPage } from './tracking-page';
@@ -183,12 +183,22 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   // ---------------------------------------------------------------- quotes
   type QuoteInput = z.infer<typeof QuoteBody>;
   const taxiClosedAreas = opts.taxiClosedAreas ?? taxiClosedAreasFromEnv(process.env);
+  const taxiLicensing = opts.live?.licensing ?? taxiLicensingFromEnv(process.env);
+  /**
+   * A closed area has no local taxi service, but a booked trip from there back across the border
+   * stays open where TAXI_RETURN_PICKUP allows return pickups and the drop-off side is open.
+   */
+  async function returnPickupOpen(pickupChain: { code: string }[], dropoff: { lat: number; lng: number }) {
+    const dc = await repo.jurisdictionChain(dropoff.lat, dropoff.lng);
+    if (dc.some((c) => taxiClosedAreas.includes(c.code))) return false;
+    return !!taxiPermitRules(pickupChain.map((c) => c.code), dc.map((c) => c.code), taxiLicensing)?.alternatives.length;
+  }
   /** Resolves jurisdiction, tariff and taxes for a trip and prices it. */
   async function price(body: QuoteInput) {
     const at = body.requested_at ? new Date(body.requested_at) : new Date();
     const chain = await repo.jurisdictionChain(body.pickup.lat, body.pickup.lng);
     if (chain.length === 0) return { error: { status: 422, body: { error: 'outside_service_area' } } } as const;
-    if (body.service_type === 'taxi' && chain.some((c) => taxiClosedAreas.includes(c.code))) {
+    if (body.service_type === 'taxi' && chain.some((c) => taxiClosedAreas.includes(c.code)) && !(await returnPickupOpen(chain, body.dropoff))) {
       return { error: { status: 422, body: { error: 'taxi_area_unavailable', detail: 'Taxi pas encore offert dans cette ville. / Taxi rides from this city are not offered yet.' } } } as const;
     }
     const [tariffs, tax] = await Promise.all([repo.tariffsForChain(chain, at), repo.taxRulesForChain(chain, at)]);
@@ -357,7 +367,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     app.addHook('onClose', async () => clearInterval(timer));
   }
   const release = (id: string) => { payments?.releaseTrip(id).catch((e) => app.log.error(e)); };
-  const live = registerLive(app, { db: opts.db, repo, store, options: { eta, ...opts.live, kv, prefix: livePrefix, onUnfulfilled: release }, notifier, payments });
+  const live = registerLive(app, { db: opts.db, repo, store, options: { eta, ...opts.live, licensing: taxiLicensing, kv, prefix: livePrefix, onUnfulfilled: release }, notifier, payments });
   app.addHook('onClose', async () => { await live.hub.close(); if (!opts.live?.kv) await kv.close(); });
   const texts = opts.texts ?? textSenderFromEnv(process.env, (m) => app.log.info(m));
   registerV2(app, {

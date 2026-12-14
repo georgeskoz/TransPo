@@ -1,20 +1,25 @@
 /**
  * Who may pick up a taxi passenger where (Ottawa / Gatineau and future borders).
  *
- * Verified (2026-12-07):
- *  - Ottawa By-law 2016-272 s.1: "taxicab service" is transport "from a point in the City of
- *    Ottawa to any point within or beyond" it, and needs an Ottawa licence. So a Gatineau taxi
- *    may drop off in Ottawa but not pick up there, whatever the destination.
- *  - Quebec: taxi work needs a SAAQ-qualified driver; the province is the licensing level.
- * Not verified: any Quebec exemption letting an Ontario driver bring a passenger back from
- * Quebec. Keep `allow_return_pickup` off until a lawyer or the CTQ confirms it.
+ * TransPo never takes street hails: every taxi trip is booked in the app or by a dispatcher.
+ * A taxi picks up on its own licensing side. Across the border it may pick up only a booked
+ * trip that ends on its own side (a "return pickup"), and only where `allow_return_pickup`
+ * is on for the pickup side (TAXI_RETURN_PICKUP). Local drivers are always offered first.
+ *
+ * What we found (2026-12-14, not legal advice):
+ *  - Quebec: Contrôle routier Québec told CBC (2014) that an Ottawa cab may pick up in Quebec when
+ *    the passenger called its dispatch. Pro Taxi says Ottawa and Gatineau companies do this today.
+ *    The 2020 Act (T-11.2) has no exemption we could find either way. Ask the CTQ (QUEBEC.md Q16).
+ *  - Ottawa: By-law 2016-272 s.1 makes "taxicab service" any trip from a point in Ottawa, and
+ *    ss.13-14 need an Ottawa driver licence and plate, with no exception we found for booked
+ *    trips by out-of-town taxis. Pro Taxi says Gatineau taxis do it when called. Ask the City by-law office.
  */
 export interface TaxiLicensingConfig {
   /** Jurisdiction codes that issue taxi authorizations, e.g. ['CA-ON-OTTAWA', 'CA-QC']. */
   authorities: string[];
   /**
-   * Per pickup authority: may a driver licensed by another authority pick up here when the
-   * trip ends in that driver's own authority? Off unless confirmed with the regulator.
+   * Per pickup authority: may a driver licensed by another authority pick up a booked trip here
+   * when it ends in that driver's own authority? Off by default; TAXI_RETURN_PICKUP turns it on.
    */
   allow_return_pickup: Record<string, boolean>;
 }
@@ -23,6 +28,16 @@ export const DEFAULT_TAXI_LICENSING: TaxiLicensingConfig = {
   authorities: ['CA-ON-OTTAWA', 'CA-QC'],
   allow_return_pickup: { 'CA-ON-OTTAWA': false, 'CA-QC': false },
 };
+
+/**
+ * TAXI_RETURN_PICKUP=CA-QC,CA-ON-OTTAWA : pickup sides where taxis licensed across the border may
+ * take booked trips back to their own side. Empty (the default) keeps every taxi on its own side.
+ */
+export function taxiLicensingFromEnv(env: Record<string, string | undefined> = {}): TaxiLicensingConfig {
+  const on = (env.TAXI_RETURN_PICKUP ?? '').split(',').map((s) => s.trim().toUpperCase()).filter(Boolean);
+  const allow = Object.fromEntries(DEFAULT_TAXI_LICENSING.authorities.map((a) => [a, on.includes(a)]));
+  return { ...DEFAULT_TAXI_LICENSING, allow_return_pickup: allow };
+}
 
 /** The authority licensing taxis for a jurisdiction chain (most specific code first). */
 export function taxiAuthority(chain: string[], cfg: TaxiLicensingConfig = DEFAULT_TAXI_LICENSING): string | null {
