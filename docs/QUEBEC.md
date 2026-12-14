@@ -140,7 +140,7 @@ warnings for missing data (no licence file number, no car, no `CTQ_OPERATOR_ID`)
 | `QC_TAX_REMITTER` | `driver` (default), `agent` or `platform`. Only the fallback now: the portal's **Paramètres** page sets it per market and per driver (§8). |
 | `CTQ_OPERATOR_ID` | Identifier the CTQ gives TransPo, on the trip report. |
 | `QC_QUICK_METHOD_GST`, `QC_QUICK_METHOD_QST` | Quick Method rates for drivers' statements. |
-| `TAXI_RETURN_PICKUP` | Pickup sides (`CA-QC`, `CA-ON-OTTAWA`, comma-separated) where a taxi licensed across the border may take a **booked** trip back to its own side. Local drivers are offered first; trips that stay on the pickup side never go to outside drivers. Empty (default) = every taxi stays on its own side. With `CA-ON-OTTAWA` listed, Ottawa pickups going to Gatineau open even while `TAXI_CLOSED_AREAS=CA-ON-OTTAWA` (Ottawa-only trips stay closed). |
+| `TAXI_RETURN_PICKUP` | Pickup sides (`CA-QC`, `CA-ON-OTTAWA`, comma-separated) where a taxi licensed across the border may take a **booked** trip back to its own side. Local drivers are offered first; trips that stay on the pickup side never go to outside drivers. Empty (code default) = every taxi stays on its own side. **Decided 2026-12-14 by Mr. Kozah: both sides on** (`CA-QC,CA-ON-OTTAWA` in the deploy templates). With `CA-ON-OTTAWA` listed, Ottawa pickups going to Gatineau open even while `TAXI_CLOSED_AREAS=CA-ON-OTTAWA` (Ottawa-only trips stay closed). |
 | `EXPO_PUBLIC_MARKET` (rider app) | Market shown before a pickup is chosen. Default `CA-QC` (Pro Taxi). |
 | Portal **Paramètres** | TransPo's fee, GST/QST mode, tariffs, brand and operator details, per market (database, not environment variables), with a change log (§8). |
 
