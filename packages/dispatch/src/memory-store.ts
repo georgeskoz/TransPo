@@ -1,6 +1,6 @@
 import { latLngToCell } from 'h3-js';
 import type { DriverState, DriverStateStore, EtaProvider, LatLng } from './types';
-import { haversineM } from './dispatch';
+import { chainDropoff, haversineM } from './dispatch';
 
 /**
  * In-memory DriverStateStore for tests and local development. The Redis version keeps
@@ -57,6 +57,16 @@ export class MemoryDriverStore implements DriverStateStore {
   }
   async getStates(ids: string[]) {
     return ids.map((id) => this.states.get(id)).filter((d): d is DriverState => !!d);
+  }
+  /** Drivers with a taxi passenger aboard whose drop-off is in one of these cells (scan; fine for tests). */
+  async driversEndingInCells(cells: string[]) {
+    const want = new Set(cells);
+    return [...this.states.values()]
+      .filter((d) => {
+        const drop = chainDropoff(d);
+        return drop && this.fresh(d.driver_id) && want.has(latLngToCell(drop.lat, drop.lng, this.resolution));
+      })
+      .map((d) => d.driver_id);
   }
   async isLocked(id: string) { return this.locks.has(id); }
   async tryLock(id: string, tripId: string) {

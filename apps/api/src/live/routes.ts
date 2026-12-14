@@ -104,11 +104,11 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     if (!active.length) return;
     if (latest) {
       for (const t of active) {
-        const target = t.picked_up ? t.dropoff : t.pickup;
-        const eta = await hub.etaTo(driverId, target);
+        const eta = t.picked_up ? await hub.etaTo(driverId, t.dropoff) : await hub.pickupEta(driverId, t.trip_id, t.pickup);
         await hub.toRider(t.customer_id, { type: 'driver_location', trip_id: t.trip_id, lat: latest.lat, lng: latest.lng, heading: latest.heading ?? null, eta_sec: eta });
-        // "Your driver is nearby", once, when they come within the market's distance of the pickup.
-        if (notifier && !t.picked_up && (latest.accuracy_m == null || latest.accuracy_m <= NEARBY_MAX_ACCURACY_M)) {
+        // "Your driver is nearby", once, when they come within the market's distance of the pickup
+        // (not while a chained driver is still taking another passenger past it).
+        if (notifier && !t.picked_up && (latest.accuracy_m == null || latest.accuracy_m <= NEARBY_MAX_ACCURACY_M) && !(await hub.chainedBehind(driverId, t.trip_id))) {
           const d = haversineM(latest, t.pickup);
           if (d <= NEARBY_MAX_M) {
             const limit = await nearbyDistance(t.trip_id);
@@ -352,6 +352,8 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     if (!canTransition(row.service_type, row.status, body.status as TripStatus, 'driver')) {
       return reply.status(409).send({ error: 'invalid_transition', from: row.status, to: body.status });
     }
+    // Chained taxi ride: one passenger at a time, so the next ride starts after the current drop-off.
+    if (row.queued) return reply.status(409).send({ error: 'finish_current_trip' });
 
     const client = await db.connect();
     try {
@@ -403,6 +405,10 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     }
     const next = (await dispatcher.trip(id))!;
     await dispatcher.publish(next);
+    if (body.status === 'completed' && row.service_type === 'taxi') {
+      // A ride chained behind this one is now the driver's current pickup: tell both sides.
+      for (const t of await dispatcher.activeTripsFor('driver', driverId)) if (t.service_type === 'taxi' && t.status === 'matched') await dispatcher.publish(t);
+    }
     return payment ? { ...toLiveTrip(next, 'driver'), payment } : toLiveTrip(next, 'driver');
   });
 

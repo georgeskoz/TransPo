@@ -358,6 +358,8 @@ export interface AdminMarket {
   inspection?: { required: boolean; valid_hours: number };
   /** Rider push "your driver is nearby": sent once when the driver is this many metres from the pickup. */
   rider_alerts?: { nearby_m: number };
+  /** Live dispatch: seconds each driver has to accept before the next closest gets it; taxi trip chaining near a drop-off. */
+  dispatch?: DispatchSettings;
   /** Drivers in this market with their own GST/QST mode. */
   driver_tax_exceptions: number;
   operator: OperatorSettings | null;
@@ -376,15 +378,17 @@ export interface MarketPatch {
   parcel?: { express_rate: number };
   inspection?: { required: boolean; valid_hours: number };
   rider_alerts?: { nearby_m: number };
+  dispatch?: Partial<DispatchSettings>;
   reason?: string;
 }
+export interface DispatchSettings { offer_timeout_sec: number; chain_enabled: boolean; chain_radius_m: number }
 export interface TariffPatch {
   base_fare_cents: number; per_km_cents: number; per_min_wait_cents: number; min_fare_cents: number;
   multiplier: number; max_surge_multiplier: number; reason?: string;
 }
 export interface SettingsChange {
   id: string; changed_at: string; changed_by: string | null; changed_by_name: string | null;
-  area: 'market' | 'platform_fee' | 'brand' | 'receipt' | 'tax' | 'operator' | 'tariff' | 'driver_tax' | 'parcel' | 'inspection' | 'rider_alerts';
+  area: 'market' | 'platform_fee' | 'brand' | 'receipt' | 'tax' | 'operator' | 'tariff' | 'driver_tax' | 'parcel' | 'inspection' | 'rider_alerts' | 'dispatch';
   target: string; before: unknown; after: unknown; reason: string | null;
 }
 export interface PlatformFeeReport {

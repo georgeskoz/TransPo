@@ -41,6 +41,11 @@ export interface LiveTrip {
   driver_rating?: { average: number | null; count: number };
   /** Driver messages: the customer's average (one decimal; null until 3 ratings). Never sent to riders. */
   rider_rating?: { average: number | null; count: number };
+  /**
+   * Taxi trip chaining: matched to a driver who is still finishing another ride nearby. The driver
+   * can't mark "arrived" until that drop-off is done; the rider is told the driver is finishing a trip.
+   */
+  queued?: boolean;
   /** Rider messages only, once a driver is assigned. */
   driver_location?: { lat: number; lng: number } | null;
   /** Rider, once completed: what was charged (taxi: the meter), and whether an in-app tip can be added (fare paid by card, no tip yet). */
@@ -50,7 +55,8 @@ export interface LiveTrip {
 
 export type ServerMessage =
   | { type: 'hello'; role: 'driver' | 'rider'; trips: LiveTrip[] }
-  | { type: 'offer'; trip: LiveTrip; eta_sec: number; batched: boolean; expires_at: number; timeout_sec: number }
+  /** chained: the driver has a passenger aboard and would take this ride right after that drop-off. */
+  | { type: 'offer'; trip: LiveTrip; eta_sec: number; batched: boolean; chained?: boolean; expires_at: number; timeout_sec: number }
   | { type: 'offer_withdrawn'; trip_id: string; reason: 'timeout' | 'trip_cancelled' | 'disconnected' }
   | { type: 'trip'; trip: LiveTrip }
   | { type: 'driver_location'; trip_id: string; lat: number; lng: number; heading: number | null; eta_sec: number | null }

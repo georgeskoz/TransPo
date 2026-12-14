@@ -6,7 +6,8 @@ import { colors } from '@transpo/ui';
 import { setForegroundSink, startTracking, stopTracking, toFix, type TrackingState } from './background-location';
 import { clearTripMeter, feedTripMeter, setMeterRelay, startTripMeter, tripMeterReading } from './trip-meter';
 
-export interface LiveOffer { trip: LiveTrip; eta_sec: number; expires_at: number; timeout_sec: number }
+/** chained: the driver has a passenger aboard; this ride comes right after that drop-off. */
+export interface LiveOffer { trip: LiveTrip; eta_sec: number; expires_at: number; timeout_sec: number; chained?: boolean }
 
 /**
  * Driver side of live dispatch: keeps the socket open, streams GPS while online or on a trip
@@ -31,7 +32,7 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
         if (up && AppState.currentState !== 'active') conn.current?.send({ type: 'app_state', state: 'background' });
       },
       onMessage: (m: LiveServerMessage) => {
-        if (m.type === 'offer') { setNotice(undefined); show({ trip: m.trip, eta_sec: m.eta_sec, expires_at: m.expires_at, timeout_sec: m.timeout_sec }); }
+        if (m.type === 'offer') { setNotice(undefined); show({ trip: m.trip, eta_sec: m.eta_sec, expires_at: m.expires_at, timeout_sec: m.timeout_sec, chained: !!m.chained }); }
         else if (m.type === 'offer_withdrawn') {
           if (current.current?.trip.id !== m.trip_id) return;
           setNotice(m.reason === 'trip_cancelled' ? 'offerCancelled' : 'offerExpired');

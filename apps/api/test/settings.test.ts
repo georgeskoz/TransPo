@@ -219,6 +219,16 @@ describe.skipIf(!url)('admin settings (PostGIS)', () => {
     const near = await put(`/v1/admin/markets/${MARKET}`, { rider_alerts: { nearby_m: 300 }, reason: 'plus près' });
     expect(near.json()).toMatchObject({ changed: ['rider_alerts'], rider_alerts: { nearby_m: 300 } });
     expect((await db.query(`SELECT after FROM settings_changes WHERE area = 'rider_alerts' AND target = $1`, [MARKET])).rows[0].after).toEqual({ nearby_m: 300 });
+    // Live dispatch: 20 s per driver and chaining within 1500 m by default; 10-60 s and 200-5000 m; logged.
+    expect((await get('/v1/admin/markets')).json().markets.find((m: any) => m.market === MARKET).dispatch)
+      .toEqual({ offer_timeout_sec: 20, chain_enabled: true, chain_radius_m: 1500 });
+    expect((await put(`/v1/admin/markets/${MARKET}`, { dispatch: { offer_timeout_sec: 5 } })).statusCode).toBe(400);
+    expect((await put(`/v1/admin/markets/${MARKET}`, { dispatch: { chain_radius_m: 9000 } })).statusCode).toBe(400);
+    const disp = await put(`/v1/admin/markets/${MARKET}`, { dispatch: { offer_timeout_sec: 25, chain_radius_m: 1000 }, reason: 'plus de temps' });
+    expect(disp.json()).toMatchObject({ changed: ['dispatch'], dispatch: { offer_timeout_sec: 25, chain_enabled: true, chain_radius_m: 1000 } });
+    expect((await put(`/v1/admin/markets/${MARKET}`, { dispatch: { chain_enabled: false } })).json().dispatch).toEqual({ offer_timeout_sec: 25, chain_enabled: false, chain_radius_m: 1000 });
+    expect((await db.query(`SELECT after FROM settings_changes WHERE area = 'dispatch' AND target = $1 ORDER BY changed_at`, [MARKET])).rows[0].after)
+      .toEqual({ offer_timeout_sec: 25, chain_enabled: true, chain_radius_m: 1000 });
     // The older fees endpoint still works and is logged too.
     expect((await put(`/v1/admin/markets/${MARKET}/fees`, { taxi: { rate: 0.2, flat_cents: 0 }, parcel: { rate: 0.2, flat_cents: 100 } })).statusCode).toBe(200);
   });

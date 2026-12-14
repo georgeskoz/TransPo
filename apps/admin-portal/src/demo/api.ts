@@ -581,6 +581,7 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
       if (patch.parcel) mk.parcel = patch.parcel as typeof mk.parcel;
       if (patch.inspection) mk.inspection = patch.inspection as typeof mk.inspection;
       if (patch.rider_alerts) mk.rider_alerts = patch.rider_alerts as typeof mk.rider_alerts;
+      if (patch.dispatch) mk.dispatch = { offer_timeout_sec: 20, chain_enabled: true, chain_radius_m: 1500, ...mk.dispatch, ...(patch.dispatch as object) };
       if (patch.tax) { const r = (patch.tax as { remitter: typeof mk.tax.remitter }).remitter; mk.tax = { ...mk.tax, remitter: r, in_force: r ?? mk.tax.default_remitter }; }
     }
     mk.version++;

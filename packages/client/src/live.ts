@@ -39,6 +39,8 @@ export interface LiveTrip {
   driver_rating?: { average: number | null; count: number };
   /** Driver messages: the customer's average (one decimal; null until 3 ratings). Never sent to riders. */
   rider_rating?: { average: number | null; count: number };
+  /** Taxi trip chaining: the driver is finishing another ride nearby and comes right after that drop-off. */
+  queued?: boolean;
   driver_location?: LatLng | null;
   /** Degrees clockwise from north, when the driver's phone reports it. */
   driver_heading?: number | null;
@@ -59,7 +61,8 @@ export interface LocationFix extends LatLng { heading?: number | null; speed_kmh
 
 export type LiveServerMessage =
   | { type: 'hello'; role: 'driver' | 'rider'; trips: LiveTrip[] }
-  | { type: 'offer'; trip: LiveTrip; eta_sec: number; batched: boolean; expires_at: number; timeout_sec: number }
+  /** chained: the driver has a passenger aboard and would take this ride right after that drop-off. */
+  | { type: 'offer'; trip: LiveTrip; eta_sec: number; batched: boolean; chained?: boolean; expires_at: number; timeout_sec: number }
   | { type: 'offer_withdrawn'; trip_id: string; reason: 'timeout' | 'trip_cancelled' | 'disconnected' }
   | { type: 'trip'; trip: LiveTrip }
   | { type: 'driver_location'; trip_id: string; lat: number; lng: number; heading?: number | null; eta_sec: number | null }
@@ -162,7 +165,8 @@ export function applyTripMessage(trips: LiveTrip[], msg: LiveServerMessage): Liv
     return [...msg.trips.map((t) => ({ ...t, driver_trail: prev.get(t.id)?.driver_trail })), ...trips.filter((t) => !ids.has(t.id))];
   }
   if (msg.type === 'trip') {
-    return trips.some((t) => t.id === msg.trip.id) ? trips.map((t) => (t.id === msg.trip.id ? { ...t, ...msg.trip } : t)) : [msg.trip, ...trips];
+    // queued is only sent while true: a message without it means the chained ride is now the current one.
+    return trips.some((t) => t.id === msg.trip.id) ? trips.map((t) => (t.id === msg.trip.id ? { ...t, ...msg.trip, queued: msg.trip.queued } : t)) : [msg.trip, ...trips];
   }
   if (msg.type === 'driver_location') {
     const at = { lat: msg.lat, lng: msg.lng };

@@ -63,11 +63,21 @@ export interface DriverStateStore {
   /** Delete the lock only if it is still held by this trip (compare-and-delete in Lua). */
   unlock(driverId: string, tripId: string): Promise<void>;
   setActiveTrip(driverId: string, type: 'none' | 'taxi' | 'parcel'): Promise<void>;
+  /**
+   * Trip chaining: drivers carrying a taxi passenger whose drop-off is in one of these cells
+   * (same H3 resolution as positions). Optional: stores without it only chain drivers found
+   * by the position scan.
+   */
+  driversEndingInCells?(cells: string[]): Promise<string[]>;
 }
 
 export type OfferResult = 'accepted' | 'declined' | 'timeout';
 
-export interface OfferPayload { trip_id: string; eta_sec: number; batched?: boolean }
+export interface OfferPayload {
+  trip_id: string; eta_sec: number; batched?: boolean;
+  /** Trip chaining: the driver takes this one after dropping off the passenger aboard. */
+  chained?: boolean;
+}
 
 export interface OfferChannel {
   offer(driverId: string, payload: OfferPayload, timeoutSec: number): Promise<OfferResult>;
@@ -87,17 +97,35 @@ export interface DispatchConfig {
   batch_bonus_sec: number;
   /** Penalty for drivers who only qualify through `alternative_permits`, so local drivers go first. */
   alternative_permit_penalty_sec: number;
+  /**
+   * Trip chaining (taxis): a driver whose passenger is aboard may be offered the next ride when
+   * its pickup is within `chain_radius_m` of their drop-off and they are at most
+   * `chain_max_remaining_sec` from that drop-off. Their ETA = to the drop-off + `chain_dropoff_sec`
+   * (passenger out, payment) + drop-off to the new pickup, ranked against free drivers.
+   */
+  chain_enabled: boolean;
+  chain_radius_m: number;
+  chain_max_remaining_sec: number;
+  chain_dropoff_sec: number;
 }
+
+/** Limits staff can set per market in Paramètres (API check and portal form). */
+export const OFFER_TIMEOUT_MIN = 10, OFFER_TIMEOUT_MAX = 60;
+export const CHAIN_RADIUS_MIN = 200, CHAIN_RADIUS_MAX = 5000;
 
 export const DEFAULT_CONFIG: DispatchConfig = {
   h3_resolution: 8,
   max_ring_k: 5, // res 8 average edge ~0.46 km, so k=5 reaches roughly 4 km
   top_n_for_matrix: 12,
-  offer_timeout_sec: 15,
+  offer_timeout_sec: 20, // Mr. Kozah 2026-12-14: 20 s per driver, then the next closest
   acceptance_weight_sec: 10,
   max_offers: 5,
   max_batch_detour_sec: 480,
   max_existing_stop_delay_sec: 600,
   batch_bonus_sec: 30,
   alternative_permit_penalty_sec: 600,
+  chain_enabled: true,
+  chain_radius_m: 1500,
+  chain_max_remaining_sec: 600,
+  chain_dropoff_sec: 60,
 };
