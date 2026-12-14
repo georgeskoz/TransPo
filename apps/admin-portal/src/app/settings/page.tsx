@@ -39,6 +39,7 @@ function useDescribe() {
     if ("express_rate" in o) return x.describeExpress(pct(Number(o.express_rate)));
     if ("valid_hours" in o) return x.describeInspection(!!o.required, Number(o.valid_hours));
     if ("nearby_m" in o) return x.describeNearby(Number(o.nearby_m));
+    if ("offer_timeout_sec" in o) return x.describeDispatch(Number(o.offer_timeout_sec), o.chain_enabled !== false, Number(o.chain_radius_m));
     if ("remitter" in o || "tax_remitter" in o || Object.keys(o).length === 0) {
       const m = (o.remitter ?? o.tax_remitter) as TaxRemitterMode | null | undefined;
       return m ? TAX[m].title : x.serverDefault;
@@ -105,6 +106,7 @@ export default function SettingsPage() {
           <ExpressCard m={market} onSaved={done} onError={fail} />
           <InspectionCard m={market} onSaved={done} onError={fail} />
           <RiderAlertsCard m={market} onSaved={done} onError={fail} />
+          <DispatchCard m={market} onSaved={done} onError={fail} />
           <BrandCard m={market} onSaved={done} onError={fail} />
           {market.operator ? <OperatorCard m={market} onSaved={done} onError={fail} /> : null}
         </div>
@@ -327,6 +329,54 @@ function RiderAlertsCard({ m, onSaved, onError }: CardProps) {
         <>
           <Reason value={reason} onChange={setReason} />
           <div className="row"><button onClick={save} disabled={busy || !ok}>{t.common.save}</button><button className="secondary" onClick={() => setV(init)}>{t.common.cancel}</button></div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+/** Same limits and defaults as the API (packages/dispatch/src/types.ts). */
+const OFFER_TIMEOUT_MIN = 10, OFFER_TIMEOUT_MAX = 60, CHAIN_RADIUS_MIN = 200, CHAIN_RADIUS_MAX = 5000;
+const DISPATCH_DEFAULTS = { offer_timeout_sec: 20, chain_enabled: true, chain_radius_m: 1500 };
+
+function DispatchCard({ m, onSaved, onError }: CardProps) {
+  const { t, x } = useFmt();
+  const cur = { ...DISPATCH_DEFAULTS, ...m.dispatch };
+  const init = { sec: String(cur.offer_timeout_sec), chain: cur.chain_enabled, radius: String(cur.chain_radius_m) };
+  const [v, setV] = useState(init);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const sec = Number(v.sec), radius = Number(v.radius);
+  const secOk = Number.isInteger(sec) && sec >= OFFER_TIMEOUT_MIN && sec <= OFFER_TIMEOUT_MAX;
+  const radiusOk = Number.isInteger(radius) && radius >= CHAIN_RADIUS_MIN && radius <= CHAIN_RADIUS_MAX;
+  async function save() {
+    setBusy(true);
+    try {
+      await patch(m, { dispatch: { offer_timeout_sec: sec, chain_enabled: v.chain, chain_radius_m: radius }, reason: reason || undefined });
+      await onSaved(x.dispatchSaved(m.market));
+    } catch (e) { onError(e); } finally { setBusy(false); }
+  }
+  return (
+    <div className="card">
+      <h2>{x.dispatchTitle}</h2>
+      <p className="sub" style={{ marginBottom: 12 }}>{x.dispatchIntro}</p>
+      <div className="field"><label htmlFor={`${m.market}-offer-sec`}>{x.dispatchTimeout}</label>
+        <input id={`${m.market}-offer-sec`} inputMode="numeric" value={v.sec} onChange={(e) => setV({ ...v, sec: e.target.value })} /></div>
+      {secOk ? null : <p className="err">{x.dispatchTimeoutRange(OFFER_TIMEOUT_MIN, OFFER_TIMEOUT_MAX)}</p>}
+      <label className="row" style={{ gap: 8, marginBottom: 12 }}>
+        <input type="checkbox" checked={v.chain} onChange={(e) => setV({ ...v, chain: e.target.checked })} /> {x.dispatchChain}
+      </label>
+      {v.chain ? (
+        <>
+          <div className="field"><label htmlFor={`${m.market}-chain-m`}>{x.dispatchRadius}</label>
+            <input id={`${m.market}-chain-m`} inputMode="numeric" value={v.radius} onChange={(e) => setV({ ...v, radius: e.target.value })} /></div>
+          {radiusOk ? null : <p className="err">{x.dispatchRadiusRange(CHAIN_RADIUS_MIN, CHAIN_RADIUS_MAX)}</p>}
+        </>
+      ) : null}
+      {JSON.stringify(v) !== JSON.stringify(init) ? (
+        <>
+          <Reason value={reason} onChange={setReason} />
+          <div className="row"><button onClick={save} disabled={busy || !secOk || !radiusOk}>{t.common.save}</button><button className="secondary" onClick={() => setV(init)}>{t.common.cancel}</button></div>
         </>
       ) : null}
     </div>

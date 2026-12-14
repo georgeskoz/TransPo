@@ -92,6 +92,7 @@ const fr = {
   // Trips and dispatch
   trip_not_found: 'Course introuvable.',
   trip_changed: 'La course a changé entre-temps. Actualisez.',
+  finish_current_trip: 'Déposez d’abord votre client actuel : cette course commence juste après.',
   trip_not_completed: 'La course n’est pas encore terminée.',
   invalid_transition: 'Cette étape n’est plus possible pour cette course.',
   cancel_reason_required: 'Choisissez la raison de l’annulation.',
@@ -255,6 +256,7 @@ const en: typeof fr = {
   vehicle_already_registered: 'Another driver already registered this car.',
   trip_not_found: 'Trip not found.',
   trip_changed: 'The trip changed in the meantime. Refresh.',
+  finish_current_trip: 'Drop off your current customer first: this ride starts right after.',
   trip_not_completed: 'The trip is not finished yet.',
   invalid_transition: 'This step is no longer possible for this trip.',
   cancel_reason_required: 'Choose why you are cancelling.',

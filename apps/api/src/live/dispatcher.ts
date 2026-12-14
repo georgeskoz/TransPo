@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import {
-  DEFAULT_CONFIG, dispatchParcel, dispatchTaxi, taxiLicensingFromEnv, taxiPermitRules,
+  CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, DEFAULT_CONFIG, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, dispatchParcel, dispatchTaxi, taxiLicensingFromEnv, taxiPermitRules,
   type DispatchConfig, type TaxiLicensingConfig, type DispatchOutcome, type DriverStateStore,
 } from '@transpo/dispatch';
 import { allPermitsVerified } from '@transpo/onboarding';
@@ -9,7 +9,7 @@ import { bundledSchema } from '../schemas';
 import { SIZE_UNITS, VEHICLE_CAPACITY, type DriverProfileState, type LiveHub } from './hub';
 
 /** Longest a dispatch can run (rounds x offers); the shared lease expires after it if an instance dies. */
-const DISPATCH_LEASE_MS = 15 * 60_000;
+const DISPATCH_LEASE_MS = 20 * 60_000;
 import type { LiveTrip } from './protocol';
 import { driverRatingSql, publicRating, riderRatingSql } from '../ratings';
 
@@ -37,6 +37,8 @@ export interface TripRow {
   driver_rating?: { average: number | string | null; count: number | string } | null;
   rider_rating?: { average: number | string | null; count: number | string } | null;
   cancelled_by?: 'rider' | 'driver' | 'staff' | 'system' | null;
+  /** Taxi chaining: matched while the driver still has another passenger aboard. */
+  queued?: boolean;
 }
 
 const TRIP_SQL = `
@@ -51,7 +53,9 @@ const TRIP_SQL = `
          (SELECT status FROM payments WHERE trip_id = t.id AND kind = 'fare') AS fare_status,
          EXISTS (SELECT 1 FROM payments WHERE trip_id = t.id AND kind = 'tip') AS has_tip,
          CASE WHEN t.driver_id IS NOT NULL THEN ${driverRatingSql('t.driver_id')} END AS driver_rating,
-         ${riderRatingSql('t.customer_id')} AS rider_rating
+         ${riderRatingSql('t.customer_id')} AS rider_rating,
+         (t.service_type = 'taxi' AND t.status = 'matched' AND EXISTS (
+            SELECT 1 FROM trips o WHERE o.driver_id = t.driver_id AND o.id <> t.id AND o.service_type = 'taxi' AND o.status = 'in_progress')) AS queued
     FROM trips t LEFT JOIN parcels p ON p.trip_id = t.id`;
 
 export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocation?: { lat: number; lng: number } | null): LiveTrip {
@@ -75,6 +79,7 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
   if (audience === 'driver' && r.rider_rating != null) t.rider_rating = publicRating(r.rider_rating);
   if (audience === 'rider' && r.driver_id && r.driver_rating != null) t.driver_rating = publicRating(r.driver_rating);
   if (r.status === 'cancelled' && r.cancelled_by) t.cancelled_by = r.cancelled_by;
+  if (r.queued) t.queued = true;
   if (audience === 'rider' && r.driver_id && driverLocation !== undefined) t.driver_location = driverLocation;
   if (audience === 'rider' && r.status === 'completed') {
     // Tips come after the ride, on the card that paid the fare; rides paid outside the app get none.
@@ -256,6 +261,7 @@ export class Dispatcher {
     const tried = new Set<string>(exclude);
     const store = scopedStore(this.hub.store, tried);
     const deps = { store, eta: this.hub.eta, channel: this.hub.channel };
+    const cfg = await this.configFor(tripId);
     const rounds = this.opts.rounds ?? 3;
 
     for (let round = 0; round < rounds; round++) {
@@ -265,11 +271,11 @@ export class Dispatcher {
         if (!now || now.status !== 'requested') return null;
       }
       const outcome = row.service_type === 'taxi'
-        ? await dispatchTaxi({ trip_id: tripId, service_type: 'taxi', pickup, required_permits: required, alternative_permits: alternatives }, deps, this.cfg)
+        ? await dispatchTaxi({ trip_id: tripId, service_type: 'taxi', pickup, required_permits: required, alternative_permits: alternatives }, deps, cfg)
         : await dispatchParcel({
           trip_id: tripId, service_type: 'parcel', pickup, required_permits: [], parcel_id: tripId,
           dropoff: { lat: row.dropoff_lat, lng: row.dropoff_lng }, size_units: SIZE_UNITS[row.parcel_size ?? 'small'], is_express: !!row.is_express,
-        }, deps, this.cfg);
+        }, deps, cfg);
 
       if (outcome.status === 'matched') {
         await this.hub.store.unlock(outcome.driver_id, tripId);
@@ -294,6 +300,22 @@ export class Dispatcher {
     return this.finishUnfulfilled(row);
   }
 
+  /**
+   * Matching settings for a trip: the defaults (or test options), with the offer time and trip
+   * chaining that staff set per market in Paramètres (market_settings.dispatch, migration 0023).
+   */
+  async configFor(tripId: string): Promise<DispatchConfig> {
+    const d = (await this.db.query(
+      `SELECT m.dispatch FROM trips t JOIN market_settings m ON m.id = t.market_setting_id WHERE t.id = $1`, [tripId])).rows[0]?.dispatch;
+    if (!d) return this.cfg;
+    const cfg = { ...this.cfg };
+    const fixed = this.opts.config ?? {}; // set in code (tests): wins over the market
+    if (fixed.offer_timeout_sec == null && Number.isInteger(d.offer_timeout_sec) && d.offer_timeout_sec >= OFFER_TIMEOUT_MIN && d.offer_timeout_sec <= OFFER_TIMEOUT_MAX) cfg.offer_timeout_sec = d.offer_timeout_sec;
+    if (fixed.chain_enabled == null && typeof d.chain_enabled === 'boolean') cfg.chain_enabled = d.chain_enabled;
+    if (fixed.chain_radius_m == null && Number.isInteger(d.chain_radius_m) && d.chain_radius_m >= CHAIN_RADIUS_MIN && d.chain_radius_m <= CHAIN_RADIUS_MAX) cfg.chain_radius_m = d.chain_radius_m;
+    return cfg;
+  }
+
   private async finishUnfulfilled(row: TripRow) {
     const { rows } = await this.db.query(`UPDATE trips SET status = 'unfulfilled' WHERE id = $1 AND status = 'requested' RETURNING id`, [row.id]);
     if (rows.length) {
@@ -307,7 +329,7 @@ export class Dispatcher {
   async publish(row: TripRow) {
     // Push for the moments that matter when the app is closed (matched, arrived, delivered...).
     // Queued before the socket messages, so it is on its way by the time the apps hear about it.
-    const etaSec = row.status === 'matched' && row.driver_id ? await this.hub.etaTo(row.driver_id, { lat: row.pickup_lat, lng: row.pickup_lng }) : null;
+    const etaSec = row.status === 'matched' && row.driver_id ? await this.hub.pickupEta(row.driver_id, row.id, { lat: row.pickup_lat, lng: row.pickup_lng }) : null;
     this.hub.notifier?.tripStatus(row, { etaSec });
     await this.hub.toRider(row.customer_id, { type: 'trip', trip: await this.riderTrip(row) });
     if (row.driver_id) await this.hub.toDriver(row.driver_id, { type: 'trip', trip: toLiveTrip(row, 'driver') });

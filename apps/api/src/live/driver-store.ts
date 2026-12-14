@@ -1,5 +1,5 @@
 import { latLngToCell } from 'h3-js';
-import type { DriverState, DriverStateStore } from '@transpo/dispatch';
+import { chainDropoff, type DriverState, type DriverStateStore } from '@transpo/dispatch';
 import type { LiveKV } from './kv';
 
 type Pos = { lat: number; lng: number; cell: string; seen: number };
@@ -16,6 +16,8 @@ const STATE_TTL_MS = 6 * 3600_000;
  *   {prefix}d:{id}      hash: pos, prof, load (JSON each, written separately so a GPS fix on one
  *                       instance never overwrites a load change made by another)
  *   {prefix}cell:{h3}   set of driver ids in that H3 cell
+ *   {prefix}end:{h3}    set of drivers with a taxi passenger aboard whose drop-off is in that
+ *                       cell (trip chaining); the hash keeps the cell in field `end`
  *   {prefix}lock:{id}   offer lock, SET NX PX, released by compare-and-delete
  */
 export class KvDriverStore implements DriverStateStore {
@@ -23,6 +25,16 @@ export class KvDriverStore implements DriverStateStore {
 
   private k(id: string) { return `${this.prefix}d:${id}`; }
   private cellKey(c: string) { return `${this.prefix}cell:${c}`; }
+  private endKey(c: string) { return `${this.prefix}end:${c}`; }
+
+  /** Keep the drop-off index in step with the driver's load. */
+  private async writeEnd(id: string, load: Load, prevEnd?: string) {
+    const drop = chainDropoff({ ...load } as DriverState);
+    const cell = drop ? latLngToCell(drop.lat, drop.lng, this.resolution) : '';
+    if (prevEnd && prevEnd !== cell) await this.kv.srem(this.endKey(prevEnd), id);
+    if (cell) await this.kv.sadd(this.endKey(cell), id);
+    if ((prevEnd ?? '') !== cell) await this.kv.hset(this.k(id), { end: cell });
+  }
 
   private parse(h: Record<string, string>, id: string): (DriverState & { seen: number }) | undefined {
     if (!h.pos || !h.prof) return undefined;
@@ -48,6 +60,7 @@ export class KvDriverStore implements DriverStateStore {
       prof: JSON.stringify({ ...prof, driver_id }),
       load: JSON.stringify({ active_trip_type, load_units, waypoints }),
     });
+    await this.writeEnd(driver_id, { active_trip_type, load_units, waypoints }, prev.end || undefined);
     await this.kv.pexpire(this.k(driver_id), STATE_TTL_MS);
   }
 
@@ -72,9 +85,11 @@ export class KvDriverStore implements DriverStateStore {
       if ((LOAD_KEYS as readonly string[]).includes(key)) (load as Record<string, unknown>)[key] = v;
       else (prof as Record<string, unknown>)[key] = v;
     }
-    if (Object.keys(load).length) write.load = JSON.stringify({ ...(h.load ? JSON.parse(h.load) : EMPTY_LOAD), ...load });
+    const nextLoad: Load | null = Object.keys(load).length ? { ...(h.load ? JSON.parse(h.load) : EMPTY_LOAD), ...load } : null;
+    if (nextLoad) write.load = JSON.stringify(nextLoad);
     if (Object.keys(prof).length) write.prof = JSON.stringify({ ...JSON.parse(h.prof), ...prof });
     await this.kv.hset(this.k(id), write);
+    if (nextLoad) await this.writeEnd(id, nextLoad, h.end || undefined);
     await this.kv.pexpire(this.k(id), STATE_TTL_MS);
     return this.get(id);
   }
@@ -83,6 +98,7 @@ export class KvDriverStore implements DriverStateStore {
   async remove(id: string) {
     const h = await this.kv.hgetall(this.k(id));
     if (h.pos) await this.kv.srem(this.cellKey((JSON.parse(h.pos) as Pos).cell), id);
+    if (h.end) await this.kv.srem(this.endKey(h.end), id);
     await this.kv.del(this.k(id));
   }
 
@@ -103,6 +119,24 @@ export class KvDriverStore implements DriverStateStore {
       if (!pos) { for (const c of cells) await this.kv.srem(this.cellKey(c), id); continue; }
       if (!cells.includes(pos.cell)) continue;
       if (this.staleAfterMs && now - pos.seen > this.staleAfterMs) continue;
+      out.push(id);
+    }
+    return out;
+  }
+
+  /** Trip chaining: drivers whose current taxi drop-off is in one of these cells (fresh GPS only). */
+  async driversEndingInCells(cells: string[]) {
+    const ids = await this.kv.sunion(cells.map((c) => this.endKey(c)));
+    if (!ids.length) return [];
+    const hashes = await this.kv.hgetallMany(ids.map((id) => this.k(id)));
+    const now = this.now();
+    const out: string[] = [];
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i]!;
+      const h = hashes[i]!;
+      // Expired hash or trip finished since: tidy up the index.
+      if (!h.pos || !h.end || !cells.includes(h.end)) { if (!h.pos) for (const c of cells) await this.kv.srem(this.endKey(c), id); continue; }
+      if (this.staleAfterMs && now - (JSON.parse(h.pos) as Pos).seen > this.staleAfterMs) continue;
       out.push(id);
     }
     return out;

@@ -1,6 +1,6 @@
 import { gridDisk, gridRingUnsafe, latLngToCell } from 'h3-js';
 import type {
-  DispatchConfig, DispatchRequest, DriverState, DriverStateStore, EtaProvider, OfferChannel, ParcelRequest,
+  DispatchConfig, DispatchRequest, DriverState, DriverStateStore, EtaProvider, LatLng, OfferChannel, ParcelRequest,
 } from './types';
 import { DEFAULT_CONFIG } from './types';
 import { scoreParcelCandidate } from './batching';
@@ -25,6 +25,25 @@ export function isEligible(d: DriverState, req: DispatchRequest): boolean {
   return d.can_deliver_parcel && (d.active_mode === 'parcel' || d.active_mode === 'both') && d.active_trip_type !== 'taxi';
 }
 
+/** The drop-off a chainable driver is heading to: one taxi passenger aboard, nothing queued after. */
+export function chainDropoff(d: DriverState): LatLng | null {
+  if (d.active_trip_type !== 'taxi' || d.waypoints.length !== 1) return null;
+  const w = d.waypoints[0]!;
+  return w.kind === 'dropoff' ? { lat: w.lat, lng: w.lng } : null;
+}
+
+/**
+ * Trip chaining: a taxi driver with a passenger aboard whose drop-off is within the chaining radius
+ * of this pickup, with the same permit and mode rules as a free driver. Taxi requests only.
+ */
+export function isChainable(d: DriverState, req: DispatchRequest, cfg: DispatchConfig = DEFAULT_CONFIG): boolean {
+  if (!cfg.chain_enabled || req.service_type !== 'taxi') return false;
+  const drop = chainDropoff(d);
+  if (!drop || haversineM(drop, req.pickup) > cfg.chain_radius_m) return false;
+  if (!d.can_drive_taxi || (d.active_mode !== 'taxi' && d.active_mode !== 'both')) return false;
+  return isLocal(d, req) || (req.alternative_permits ?? []).some((set) => hasPermits(d, set));
+}
+
 /** H3 cells at exactly ring distance k (falls back to a disk difference near pentagons). */
 function ringCells(origin: string, k: number): string[] {
   if (k === 0) return [origin];
@@ -36,51 +55,83 @@ function ringCells(origin: string, k: number): string[] {
   }
 }
 
-/** Expanding-ring scan: no fixed zones, stop once enough eligible drivers are found. */
+/**
+ * Expanding-ring scan: no fixed zones, stop once enough eligible drivers are found. For taxis,
+ * drivers finishing a ride near the pickup (trip chaining) are added from the drop-off index,
+ * wherever they are now.
+ */
 export async function findCandidates(
   req: DispatchRequest, store: DriverStateStore, cfg: DispatchConfig = DEFAULT_CONFIG,
 ): Promise<DriverState[]> {
   const origin = latLngToCell(req.pickup.lat, req.pickup.lng, cfg.h3_resolution);
   const found = new Map<string, DriverState>();
-  for (let k = 0; k <= cfg.max_ring_k; k++) {
-    const ids = await store.driversInCells(ringCells(origin, k));
-    const fresh = ids.filter((id) => !found.has(id));
-    if (fresh.length) {
-      for (const d of await store.getStates(fresh)) {
-        if (!isEligible(d, req)) continue;
-        if (await store.isLocked(d.driver_id)) continue;
-        found.set(d.driver_id, d);
-      }
+  const seen = new Set<string>();
+  const consider = async (ids: string[]) => {
+    const fresh = ids.filter((id) => !seen.has(id));
+    fresh.forEach((id) => seen.add(id));
+    if (!fresh.length) return;
+    for (const d of await store.getStates(fresh)) {
+      if (!isEligible(d, req) && !isChainable(d, req, cfg)) continue;
+      if (await store.isLocked(d.driver_id)) continue;
+      found.set(d.driver_id, d);
     }
+  };
+  for (let k = 0; k <= cfg.max_ring_k; k++) {
+    await consider(await store.driversInCells(ringCells(origin, k)));
     if (found.size >= cfg.top_n_for_matrix) break;
+  }
+  if (cfg.chain_enabled && req.service_type === 'taxi' && store.driversEndingInCells) {
+    // Neighbouring res-8 cell centres are ~0.8 km apart: this disk covers the radius, isChainable trims it.
+    const k = Math.min(10, Math.ceil(cfg.chain_radius_m / 700));
+    await consider(await store.driversEndingInCells(gridDisk(origin, k)));
   }
   return [...found.values()];
 }
 
-export interface Ranked { driver: DriverState; eta_sec: number; score: number; batched: boolean }
+export interface Ranked { driver: DriverState; eta_sec: number; score: number; batched: boolean; chained?: boolean }
 
-/** Rank taxi candidates by real road ETA (one matrix call), small acceptance-rate tie-breaker. */
+/**
+ * Rank taxi candidates by real road ETA to the pickup, small acceptance-rate tie-breaker. Free
+ * drivers: one matrix call. Chained drivers (passenger aboard): time to their drop-off, plus the
+ * drop-off itself, plus drop-off to this pickup; skipped while still too far from their drop-off.
+ * Both kinds compete on the same score, so the soonest car at the pickup gets the first offer.
+ */
 export async function rankTaxiCandidates(
   req: DispatchRequest, candidates: DriverState[], eta: EtaProvider, cfg: DispatchConfig = DEFAULT_CONFIG,
 ): Promise<Ranked[]> {
+  const via = (d: DriverState) => {
+    const drop = isEligible(d, req) ? null : chainDropoff(d);
+    return drop ? haversineM(d, drop) + haversineM(drop, req.pickup) : haversineM(d, req.pickup);
+  };
   // Pre-sort by straight-line distance so the matrix budget goes to the nearest drivers.
-  const pool = [...candidates]
-    .sort((a, b) => haversineM(a, req.pickup) - haversineM(b, req.pickup))
-    .slice(0, cfg.top_n_for_matrix);
+  const pool = [...candidates].sort((a, b) => via(a) - via(b)).slice(0, cfg.top_n_for_matrix);
   if (pool.length === 0) return [];
-  const m = await eta.matrix(pool, [req.pickup]);
-  return pool
-    .map((driver, i) => {
+  const free = pool.filter((d) => isEligible(d, req));
+  const chained = pool.filter((d) => !isEligible(d, req));
+  const out: Ranked[] = [];
+  const score = (driver: DriverState, e: number) =>
+    e + (isLocal(driver, req) ? 0 : cfg.alternative_permit_penalty_sec) - driver.acceptance_rate * cfg.acceptance_weight_sec;
+  if (free.length) {
+    const m = await eta.matrix(free, [req.pickup]);
+    free.forEach((driver, i) => {
       const e = m[i]?.[0] ?? Infinity;
-      const penalty = isLocal(driver, req) ? 0 : cfg.alternative_permit_penalty_sec;
-      return { driver, eta_sec: e, score: e + penalty - driver.acceptance_rate * cfg.acceptance_weight_sec, batched: false };
-    })
-    .filter((r) => Number.isFinite(r.eta_sec))
-    .sort((a, b) => a.score - b.score);
+      out.push({ driver, eta_sec: e, score: score(driver, e), batched: false });
+    });
+  }
+  for (const driver of chained) {
+    const drop = chainDropoff(driver)!;
+    // [driver -> drop-off, drop-off -> pickup] in one call.
+    const m = await eta.matrix([driver, drop], [drop, req.pickup]);
+    const toDrop = m[0]?.[0] ?? Infinity;
+    if (!(toDrop <= cfg.chain_max_remaining_sec)) continue;
+    const e = toDrop + cfg.chain_dropoff_sec + (m[1]?.[1] ?? Infinity);
+    out.push({ driver, eta_sec: e, score: score(driver, e), batched: false, chained: true });
+  }
+  return out.filter((r) => Number.isFinite(r.eta_sec)).sort((a, b) => a.score - b.score);
 }
 
 export type DispatchOutcome =
-  | { status: 'matched'; driver_id: string; eta_sec: number; batched: boolean }
+  | { status: 'matched'; driver_id: string; eta_sec: number; batched: boolean; chained?: boolean }
   | { status: 'no_drivers_nearby' }
   | { status: 'unfulfilled_retry'; offered: string[] };
 
@@ -99,10 +150,10 @@ export async function offerSequentially(
     const id = r.driver.driver_id;
     if (!(await store.tryLock(id, req.trip_id, cfg.offer_timeout_sec + 3))) continue;
     offered.push(id);
-    const result = await channel.offer(id, { trip_id: req.trip_id, eta_sec: r.eta_sec, batched: r.batched }, cfg.offer_timeout_sec);
+    const result = await channel.offer(id, { trip_id: req.trip_id, eta_sec: r.eta_sec, batched: r.batched, ...(r.chained ? { chained: true } : {}) }, cfg.offer_timeout_sec);
     if (result === 'accepted') {
       await store.setActiveTrip(id, req.service_type);
-      return { status: 'matched', driver_id: id, eta_sec: r.eta_sec, batched: r.batched };
+      return { status: 'matched', driver_id: id, eta_sec: r.eta_sec, batched: r.batched, ...(r.chained ? { chained: true } : {}) };
     }
     await store.unlock(id, req.trip_id);
   }

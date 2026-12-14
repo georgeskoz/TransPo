@@ -19,6 +19,13 @@ describe('applyTripMessage', () => {
     list = applyTripMessage(list, { type: 'driver_location', trip_id: 't1', lat: 1, lng: 2, eta_sec: 60 });
     expect(list).toEqual([expect.objectContaining({ status: 'matched', driver_id: 'd1', driver_location: { lat: 1, lng: 2 } })]);
   });
+
+  it('clears "queued" once the chained ride becomes the driver’s current one', () => {
+    let list = applyTripMessage([], { type: 'trip', trip: trip({ status: 'matched', driver_id: 'd1', queued: true }) });
+    expect(list[0]!.queued).toBe(true);
+    list = applyTripMessage(list, { type: 'trip', trip: trip({ status: 'matched', driver_id: 'd1' }) });
+    expect(list[0]!.queued).toBeUndefined();
+  });
 });
 
 describe('driver trail', () => {

@@ -89,7 +89,7 @@ const strings = {
     notificationsOffDriver: 'Notifications désactivées : vous ne recevrez pas les offres quand l’app est fermée.',
     notificationsOffRider: 'Activez les notifications pour savoir quand votre chauffeur arrive.',
     yourDriver: 'Votre chauffeur',
-    deliveryPin: 'NIP du destinataire', offerExpired: 'Offre expirée', offerCancelled: 'Le client a annulé', activeTrips: 'Courses en cours', pickupAt: 'Prise en charge',
+    deliveryPin: 'NIP du destinataire', offerExpired: 'Offre expirée', offerCancelled: 'Le client a annulé', activeTrips: 'Courses en cours', chainedOffer: 'Course suivante, juste après votre dépôt en cours', queuedTrip: 'Course suivante : déposez d’abord votre client actuel', driverFinishingTrip: 'Votre chauffeur termine une course tout près et vient vous chercher juste après.', pickupAt: 'Prise en charge',
     // package delivery
     pickupInstructions: 'Instructions de collecte', pickupInstructionsHint: 'Ex. : sonner au 204, demander Sam',
     dropoffInstructions: 'Instructions de livraison', dropoffInstructionsHint: 'Ex. : porte de côté, près du garage',
@@ -299,7 +299,7 @@ const strings = {
     notificationsOffDriver: 'Notifications are off: you will not get offers while the app is closed.',
     notificationsOffRider: 'Turn on notifications to know when your driver arrives.',
     yourDriver: 'Your driver',
-    deliveryPin: 'Recipient PIN', offerExpired: 'Offer expired', offerCancelled: 'The customer cancelled', activeTrips: 'Active trips', pickupAt: 'Pickup',
+    deliveryPin: 'Recipient PIN', offerExpired: 'Offer expired', offerCancelled: 'The customer cancelled', activeTrips: 'Active trips', chainedOffer: 'Next ride, right after your current drop-off', queuedTrip: 'Next ride: drop off your current customer first', driverFinishingTrip: 'Your driver is finishing a ride nearby and will pick you up right after.', pickupAt: 'Pickup',
     pickupInstructions: 'Pickup instructions', pickupInstructionsHint: 'E.g. buzz 204, ask for Sam',
     dropoffInstructions: 'Drop-off instructions', dropoffInstructionsHint: 'E.g. side door by the garage',
     proofTitle: 'Proof of delivery', proofPin: 'Hand over (PIN)', proofPinHint: 'Recipient gives their PIN',

@@ -24,7 +24,7 @@ const HEARTBEAT_MS = 10_000;
 const INSTANCE_TTL_MS = 30_000;
 const DAY_MS = 24 * 3600_000;
 
-type LiveOffer = { driver_id: string; trip_id: string; eta_sec: number; batched?: boolean; expires_at: number; timeout_sec: number };
+type LiveOffer = { driver_id: string; trip_id: string; eta_sec: number; batched?: boolean; chained?: boolean; expires_at: number; timeout_sec: number };
 
 /** Messages between API instances (Redis pub/sub; in-process with MemoryKV). */
 type BusMsg =
@@ -218,7 +218,7 @@ export class LiveHub {
   async setOfferTrip(trip: LiveTrip) { await this.kv.set(this.k(`offertrip:${trip.id}`), JSON.stringify(trip), { px: 30 * 60_000 }); }
   private offerTrip(tripId: string) { return this.getJson<LiveTrip>(`offertrip:${tripId}`); }
 
-  private async sendOffer(driverId: string, o: { trip_id: string; eta_sec: number; batched?: boolean; expires_at: number; timeout_sec: number }): Promise<boolean> {
+  private async sendOffer(driverId: string, o: { trip_id: string; eta_sec: number; batched?: boolean; chained?: boolean; expires_at: number; timeout_sec: number }): Promise<boolean> {
     const trip = await this.offerTrip(o.trip_id);
     if (!trip) return false;
     // Recorded for every instance: the driver may answer on any of them, or reopen the app later.
@@ -231,7 +231,7 @@ export class LiveHub {
     // still gets it on the socket, in case it is alive.
     const background = !!(await this.kv.get(this.k(`bg:${driverId}`)));
     const pushed = background && (await this.pushOffer(driverId, o.trip_id, o.eta_sec, o.expires_at));
-    const onSocket = await this.toDriver(driverId, { type: 'offer', trip, eta_sec: Math.round(o.eta_sec), batched: !!o.batched, expires_at: o.expires_at, timeout_sec: o.timeout_sec });
+    const onSocket = await this.toDriver(driverId, { type: 'offer', trip, eta_sec: Math.round(o.eta_sec), batched: !!o.batched, chained: !!o.chained, expires_at: o.expires_at, timeout_sec: o.timeout_sec });
     if (pushed || onSocket) return true;
     if (await this.pushOffer(driverId, o.trip_id, o.eta_sec, o.expires_at)) return true;
     await this.clearOffer(driverId, o.trip_id);
@@ -264,7 +264,7 @@ export class LiveHub {
     const out: ServerMessage[] = [];
     for (const o of await this.liveOffers(driverId)) {
       const trip = await this.offerTrip(o.trip_id);
-      if (trip) out.push({ type: 'offer', trip, eta_sec: Math.round(o.eta_sec), batched: !!o.batched, expires_at: o.expires_at, timeout_sec: o.timeout_sec });
+      if (trip) out.push({ type: 'offer', trip, eta_sec: Math.round(o.eta_sec), batched: !!o.batched, chained: !!o.chained, expires_at: o.expires_at, timeout_sec: o.timeout_sec });
     }
     return out;
   }
@@ -369,6 +369,26 @@ export class LiveHub {
     }
   }
 
+  /**
+   * Seconds until the driver can be at this trip's pickup. Normally the road ETA to it; for a
+   * chained trip (another taxi passenger still aboard) the time to that drop-off, the drop-off
+   * itself, then the straight-line estimate from there to the pickup.
+   */
+  async pickupEta(driverId: string, tripId: string, pickup: { lat: number; lng: number }): Promise<number | null> {
+    const ahead = await this.chainedBehind(driverId, tripId);
+    if (!ahead) return this.etaTo(driverId, pickup);
+    const toDrop = await this.etaTo(driverId, ahead.dropoff);
+    return toDrop == null ? null : toDrop + CHAIN_DROPOFF_SEC + straightSec(ahead.dropoff, pickup);
+  }
+
+  /** The taxi ride still aboard when this (not yet picked up) trip was chained behind it, if any. */
+  async chainedBehind(driverId: string, tripId: string): Promise<ActiveTrip | null> {
+    const list = await this.activeTrips(driverId);
+    const me = list.find((t) => t.trip_id === tripId);
+    if (!me || me.picked_up || me.service_type !== 'taxi') return null;
+    return list.find((t) => t.trip_id !== tripId && t.service_type === 'taxi' && t.picked_up) ?? null;
+  }
+
   /** Called once a trip is matched (or restored after a restart). */
   async attachTrip(driverId: string, t: { id: string; customer_id: string; service_type: 'taxi' | 'parcel'; status: string; pickup: { lat: number; lng: number }; dropoff: { lat: number; lng: number }; parcel_size?: keyof typeof SIZE_UNITS | null }, attachedAt = Date.now()) {
     const units = t.service_type === 'parcel' ? SIZE_UNITS[t.parcel_size ?? 'small'] : 0;
@@ -412,6 +432,9 @@ export class LiveHub {
     await this.store.patch(driverId, loadOf(await this.activeTrips(driverId)));
   }
 }
+
+/** Time to let a passenger out and pay, in chained-trip ETAs (same as DEFAULT_CONFIG.chain_dropoff_sec). */
+const CHAIN_DROPOFF_SEC = 60;
 
 /** Road ETAs are refreshed this often per driver and stop (Google Routes costs per call). */
 export const ETA_REFRESH_MS = 60_000;

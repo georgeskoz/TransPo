@@ -69,10 +69,10 @@ export class DemoLive {
         } : undefined,
       };
       this.trips.set(id, { ...trip, pin: parcel ? '1234' : undefined });
-      this.emit({ type: 'offer', trip, eta_sec: 240, batched: false, expires_at: Date.now() + 15_000, timeout_sec: 15 });
+      this.emit({ type: 'offer', trip, eta_sec: 240, batched: false, expires_at: Date.now() + 20_000, timeout_sec: 20 });
       this.offerTimer = setTimeout(() => {
         if (this.trips.get(id)?.status === 'requested') { this.trips.delete(id); this.emit({ type: 'offer_withdrawn', trip_id: id, reason: 'timeout' }); }
-      }, 15_000);
+      }, 20_000);
     }, 3000 / this.speedup);
   }
 

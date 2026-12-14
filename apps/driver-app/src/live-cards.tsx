@@ -19,6 +19,7 @@ export function OfferCard({ offer, s, locale, onRespond }: { offer: LiveOffer; s
         <Text style={{ fontSize: 20, fontWeight: '800' }}>{taxi ? `🚕 ${s.taxi}` : `📦 ${s.parcel}`}</Text>
         <Text style={{ fontSize: 20, fontWeight: '800', color: left <= 5 ? colors.danger : colors.ink }}>{left}s</Text>
       </View>
+      {offer.chained ? <Banner tone="info" text={s.chainedOffer} /> : null}
       <Row label={s.from} value={offer.trip.pickup_address ?? fmt(offer.trip.pickup)} />
       <Row label={s.to} value={offer.trip.dropoff_address ?? fmt(offer.trip.dropoff)} />
       <Row label={s.etaMinutes} value={`${Math.max(1, Math.round(offer.eta_sec / 60))} ${s.minutes}`} />
@@ -155,7 +156,8 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel }: {
       ) : (
         <>
           {error ? <Banner tone="danger" text={error} /> : null}
-          {step ? <Button title={label} onPress={go} loading={busy} disabled={delivering && !hasProof} /> : null}
+          {trip.queued ? <Banner tone="info" text={s.queuedTrip} /> : null}
+          {step && !trip.queued ? <Button title={label} onPress={go} loading={busy} disabled={delivering && !hasProof} /> : null}
           {beforePickup ? <Button variant="secondary" title={s.driverCancel} onPress={() => { setError(undefined); setCancelling(true); }} disabled={busy} /> : null}
         </>
       )}
