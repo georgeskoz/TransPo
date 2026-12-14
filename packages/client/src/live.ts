@@ -41,6 +41,8 @@ export interface LiveTrip {
   rider_rating?: { average: number | null; count: number };
   /** Taxi trip chaining: the driver is finishing another ride nearby and comes right after that drop-off. */
   queued?: boolean;
+  /** Out-of-city dispatch charge added to this ride (the driver comes from another city). Absent = none. */
+  dispatch_charge_cents?: number;
   driver_location?: LatLng | null;
   /** Degrees clockwise from north, when the driver's phone reports it. */
   driver_heading?: number | null;
@@ -165,8 +167,8 @@ export function applyTripMessage(trips: LiveTrip[], msg: LiveServerMessage): Liv
     return [...msg.trips.map((t) => ({ ...t, driver_trail: prev.get(t.id)?.driver_trail })), ...trips.filter((t) => !ids.has(t.id))];
   }
   if (msg.type === 'trip') {
-    // queued is only sent while true: a message without it means the chained ride is now the current one.
-    return trips.some((t) => t.id === msg.trip.id) ? trips.map((t) => (t.id === msg.trip.id ? { ...t, ...msg.trip, queued: msg.trip.queued } : t)) : [msg.trip, ...trips];
+    // queued and dispatch_charge_cents are only sent while they apply: a message without them clears them.
+    return trips.some((t) => t.id === msg.trip.id) ? trips.map((t) => (t.id === msg.trip.id ? { ...t, ...msg.trip, queued: msg.trip.queued, dispatch_charge_cents: msg.trip.dispatch_charge_cents } : t)) : [msg.trip, ...trips];
   }
   if (msg.type === 'driver_location') {
     const at = { lat: msg.lat, lng: msg.lng };

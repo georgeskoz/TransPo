@@ -39,7 +39,7 @@ export function chainDropoff(d: DriverState): LatLng | null {
 export function isChainable(d: DriverState, req: DispatchRequest, cfg: DispatchConfig = DEFAULT_CONFIG): boolean {
   if (!cfg.chain_enabled || req.service_type !== 'taxi') return false;
   const drop = chainDropoff(d);
-  if (!drop || haversineM(drop, req.pickup) > cfg.chain_radius_m) return false;
+  if (!drop || (cfg.chain_radius_m != null && haversineM(drop, req.pickup) > cfg.chain_radius_m)) return false;
   if (!d.can_drive_taxi || (d.active_mode !== 'taxi' && d.active_mode !== 'both')) return false;
   return isLocal(d, req) || (req.alternative_permits ?? []).some((set) => hasPermits(d, set));
 }
@@ -80,10 +80,14 @@ export async function findCandidates(
     await consider(await store.driversInCells(ringCells(origin, k)));
     if (found.size >= cfg.top_n_for_matrix) break;
   }
-  if (cfg.chain_enabled && req.service_type === 'taxi' && store.driversEndingInCells) {
-    // Neighbouring res-8 cell centres are ~0.8 km apart: this disk covers the radius, isChainable trims it.
-    const k = Math.min(10, Math.ceil(cfg.chain_radius_m / 700));
-    await consider(await store.driversEndingInCells(gridDisk(origin, k)));
+  if (cfg.chain_enabled && req.service_type === 'taxi') {
+    if (cfg.chain_radius_m == null) {
+      if (store.chainableDrivers) await consider(await store.chainableDrivers());
+    } else if (store.driversEndingInCells) {
+      // Neighbouring res-8 cell centres are ~0.8 km apart: this disk covers the radius, isChainable trims it.
+      const k = Math.min(10, Math.ceil(cfg.chain_radius_m / 700));
+      await consider(await store.driversEndingInCells(gridDisk(origin, k)));
+    }
   }
   return [...found.values()];
 }
@@ -123,7 +127,7 @@ export async function rankTaxiCandidates(
     // [driver -> drop-off, drop-off -> pickup] in one call.
     const m = await eta.matrix([driver, drop], [drop, req.pickup]);
     const toDrop = m[0]?.[0] ?? Infinity;
-    if (!(toDrop <= cfg.chain_max_remaining_sec)) continue;
+    if (!Number.isFinite(toDrop) || (cfg.chain_max_remaining_sec != null && toDrop > cfg.chain_max_remaining_sec)) continue;
     const e = toDrop + cfg.chain_dropoff_sec + (m[1]?.[1] ?? Infinity);
     out.push({ driver, eta_sec: e, score: score(driver, e), batched: false, chained: true });
   }

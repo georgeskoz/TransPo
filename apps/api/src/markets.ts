@@ -5,7 +5,7 @@ import type pg from 'pg';
 import { z } from 'zod';
 import { isAdminStaff, requireRole } from './auth';
 import { NEARBY_MAX_M, NEARBY_MIN_M } from './push';
-import { CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN } from '@transpo/dispatch';
+import { CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, OUT_OF_CITY_MAX_CENTS } from '@transpo/dispatch';
 import { parsePeriod, toCsv, type Report } from './quebec/reports';
 
 const TZ = 'America/Toronto';
@@ -42,7 +42,10 @@ const MarketPatch = z.object({
   dispatch: z.object({
     offer_timeout_sec: z.number().int().min(OFFER_TIMEOUT_MIN).max(OFFER_TIMEOUT_MAX),
     chain_enabled: z.boolean(),
-    chain_radius_m: z.number().int().min(CHAIN_RADIUS_MIN).max(CHAIN_RADIUS_MAX),
+    /** null = no distance limit (the default). */
+    chain_radius_m: z.number().int().min(CHAIN_RADIUS_MIN).max(CHAIN_RADIUS_MAX).nullable(),
+    /** Out-of-city dispatch charge, cents (tax treatment as the meter). null = none. */
+    out_of_city_cents: z.number().int().min(0).max(OUT_OF_CITY_MAX_CENTS).nullable(),
   }).partial().optional(),
   reason: Reason,
 });

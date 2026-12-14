@@ -1,5 +1,23 @@
 import { roundCents, taxOnTop } from './quote';
-import type { Quote, ServiceType, TaxRules } from './types';
+import type { Quote, ServiceType, TariffProfile, TaxRules } from './types';
+
+/** Condition key of the out-of-city dispatch charge on a metered taxi ride. */
+export const OUT_OF_CITY_CONDITION = 'out_of_city_dispatch';
+
+/**
+ * The tariff and conditions a metered taxi ride is priced with once an out-of-city dispatch charge
+ * was set at matching: one more surcharge line, taxed the way the meter is (tax-included CTQ tariffs
+ * back the tax out of it), part of the driver's fare. No charge = unchanged.
+ */
+export function withDispatchCharge(
+  tariff: TariffProfile, conditions: string[], charge: { code: string; label: string; amount_cents: number } | null | undefined,
+): { tariff: TariffProfile; conditions: string[] } {
+  if (!charge || !(charge.amount_cents > 0)) return { tariff, conditions };
+  return {
+    tariff: { ...tariff, surcharges: [...tariff.surcharges, { code: charge.code, label: charge.label, amount_cents: charge.amount_cents, applies_when: OUT_OF_CITY_CONDITION, taxable: true }] },
+    conditions: [...conditions, OUT_OF_CITY_CONDITION],
+  };
+}
 
 /**
  * Who files the sales tax collected on the fare.

@@ -1,12 +1,28 @@
 import type pg from 'pg';
 import {
-  CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, DEFAULT_CONFIG, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, dispatchParcel, dispatchTaxi, taxiLicensingFromEnv, taxiPermitRules,
+  CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, DEFAULT_CONFIG, chainDropoff, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, dispatchParcel, dispatchTaxi, taxiLicensingFromEnv, taxiPermitRules,
   type DispatchConfig, type TaxiLicensingConfig, type DispatchOutcome, type DriverStateStore,
 } from '@transpo/dispatch';
 import { allPermitsVerified } from '@transpo/onboarding';
 import type { Repo } from '../repo';
 import { bundledSchema } from '../schemas';
 import { SIZE_UNITS, VEHICLE_CAPACITY, type DriverProfileState, type LiveHub } from './hub';
+
+/** Price line code of the out-of-city dispatch charge (labels in packages/pricing/src/labels.ts). */
+export const OUT_OF_CITY_CODE = 'OUT_OF_CITY_DISPATCH';
+
+export interface DispatchCharge {
+  code: typeof OUT_OF_CITY_CODE; label: string; amount_cents: number;
+  origin_city: string | null; pickup_city: string | null; dropoff_city: string | null;
+}
+
+/**
+ * The out-of-city rule (as Mr. Kozah described the Quebec practice): dispatched from another city to the
+ * pickup, and the ride doesn't end back in the driver's city. null = outside every municipality on file.
+ */
+export function outOfCity(origin: string | null, pickup: string | null, dropoff: string | null): boolean {
+  return pickup !== origin && dropoff !== origin;
+}
 
 /** Longest a dispatch can run (rounds x offers); the shared lease expires after it if an instance dies. */
 const DISPATCH_LEASE_MS = 20 * 60_000;
@@ -39,6 +55,8 @@ export interface TripRow {
   cancelled_by?: 'rider' | 'driver' | 'staff' | 'system' | null;
   /** Taxi chaining: matched while the driver still has another passenger aboard. */
   queued?: boolean;
+  /** Out-of-city dispatch charge applied at matching, if any. */
+  dispatch_charge?: DispatchCharge | null;
 }
 
 const TRIP_SQL = `
@@ -49,7 +67,7 @@ const TRIP_SQL = `
          (t.quote->'driver_payout'->>'net_to_driver_cents')::int AS payout_cents,
          COALESCE(p.tier, p.size) AS parcel_size, p.is_express, p.recipient_name, p.instructions,
          p.pickup_instructions, p.proof_required, p.is_heavy, p.pod_method, p.delivered_at,
-         t.charged_cents, t.cancelled_by,
+         t.charged_cents, t.cancelled_by, t.dispatch_charge,
          (SELECT status FROM payments WHERE trip_id = t.id AND kind = 'fare') AS fare_status,
          EXISTS (SELECT 1 FROM payments WHERE trip_id = t.id AND kind = 'tip') AS has_tip,
          CASE WHEN t.driver_id IS NOT NULL THEN ${driverRatingSql('t.driver_id')} END AS driver_rating,
@@ -80,6 +98,7 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
   if (audience === 'rider' && r.driver_id && r.driver_rating != null) t.driver_rating = publicRating(r.driver_rating);
   if (r.status === 'cancelled' && r.cancelled_by) t.cancelled_by = r.cancelled_by;
   if (r.queued) t.queued = true;
+  if (r.dispatch_charge?.amount_cents) t.dispatch_charge_cents = r.dispatch_charge.amount_cents;
   if (audience === 'rider' && r.driver_id && driverLocation !== undefined) t.driver_location = driverLocation;
   if (audience === 'rider' && r.status === 'completed') {
     // Tips come after the ride, on the card that paid the fare; rides paid outside the app get none.
@@ -287,6 +306,10 @@ export class Dispatcher {
           await this.hub.toDriver(outcome.driver_id, { type: 'offer_withdrawn', trip_id: tripId, reason: 'trip_cancelled' });
           return null;
         }
+        // Where the driver sets off from: their position, or the drop-off they finish first (chained ride).
+        const st = await this.hub.store.get(outcome.driver_id);
+        const from = st ? (chainDropoff(st) && outcome.chained ? chainDropoff(st)! : { lat: st.lat, lng: st.lng }) : null;
+        await this.applyDispatchCharge(row, from);
         const matched = (await this.trip(tripId))!;
         await this.hub.attachTrip(outcome.driver_id, {
           id: tripId, customer_id: row.customer_id, service_type: row.service_type, status: 'matched', pickup,
@@ -301,6 +324,38 @@ export class Dispatcher {
   }
 
   /**
+   * Out-of-city dispatch charge (market_settings.dispatch.out_of_city_cents, empty = none). Taxis only.
+   * Applies when the driver sets off from another city than the pickup's, and the drop-off is not back
+   * in the driver's city (it is in the pickup's city or a third one). A city is the municipality the
+   * point falls in (e.g. CA-QC-GATINEAU); a point outside every municipality on file counts as its own
+   * "no city" area. Set (or cleared) at every match, so a re-dispatch recomputes it for the new driver.
+   * Returns the charge applied, if any.
+   */
+  async applyDispatchCharge(row: TripRow, from: { lat: number; lng: number } | null): Promise<DispatchCharge | null> {
+    let charge: DispatchCharge | null = null;
+    if (row.service_type === 'taxi' && from) {
+      const m = (await this.db.query(
+        `SELECT m.dispatch FROM trips t JOIN market_settings m ON m.id = t.market_setting_id WHERE t.id = $1`, [row.id])).rows[0]?.dispatch;
+      const cents = Number.isInteger(m?.out_of_city_cents) && m.out_of_city_cents > 0 ? m.out_of_city_cents as number : null;
+      if (cents) {
+        const [origin, pickup, dropoff] = await Promise.all([
+          this.cityAt(from), this.cityAt({ lat: row.pickup_lat, lng: row.pickup_lng }), this.cityAt({ lat: row.dropoff_lat, lng: row.dropoff_lng })]);
+        if (outOfCity(origin, pickup, dropoff)) {
+          charge = { code: OUT_OF_CITY_CODE, label: 'Out-of-city dispatch charge', amount_cents: cents, origin_city: origin, pickup_city: pickup, dropoff_city: dropoff };
+        }
+      }
+    }
+    await this.db.query(`UPDATE trips SET dispatch_charge = $2 WHERE id = $1`, [row.id, charge]);
+    return charge;
+  }
+
+  /** The municipality a point is in (deepest 'municipality' level of its chain), or null outside all of them. */
+  private async cityAt(p: { lat: number; lng: number }): Promise<string | null> {
+    const chain = await this.repo.jurisdictionChain(p.lat, p.lng);
+    return chain.find((c) => c.level === 'municipality')?.code ?? null;
+  }
+
+  /**
    * Matching settings for a trip: the defaults (or test options), with the offer time and trip
    * chaining that staff set per market in Paramètres (market_settings.dispatch, migration 0023).
    */
@@ -312,7 +367,8 @@ export class Dispatcher {
     const fixed = this.opts.config ?? {}; // set in code (tests): wins over the market
     if (fixed.offer_timeout_sec == null && Number.isInteger(d.offer_timeout_sec) && d.offer_timeout_sec >= OFFER_TIMEOUT_MIN && d.offer_timeout_sec <= OFFER_TIMEOUT_MAX) cfg.offer_timeout_sec = d.offer_timeout_sec;
     if (fixed.chain_enabled == null && typeof d.chain_enabled === 'boolean') cfg.chain_enabled = d.chain_enabled;
-    if (fixed.chain_radius_m == null && Number.isInteger(d.chain_radius_m) && d.chain_radius_m >= CHAIN_RADIUS_MIN && d.chain_radius_m <= CHAIN_RADIUS_MAX) cfg.chain_radius_m = d.chain_radius_m;
+    // null in the market = no distance limit.
+    if (!('chain_radius_m' in fixed) && (d.chain_radius_m === null || (Number.isInteger(d.chain_radius_m) && d.chain_radius_m >= CHAIN_RADIUS_MIN && d.chain_radius_m <= CHAIN_RADIUS_MAX))) cfg.chain_radius_m = d.chain_radius_m;
     return cfg;
   }
 
