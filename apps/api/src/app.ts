@@ -435,7 +435,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
 
   registerDocuments(app, { db: opts.db, store });
   registerSupport(app, { db: opts.db });
-  registerAdminPeople(app, { db: opts.db });
+  registerAdminPeople(app, { db: opts.db, onDriverChanged: async (id) => { await live.dispatcher.refreshDriver(id); } });
   registerRatings(app, { db: opts.db });
   registerAdminLive(app, { db: opts.db, hub: live.hub });
   registerPayoutsReport(app, { db: opts.db, accounts: () => payments?.accountInfo() ?? [] });

@@ -4,7 +4,7 @@ import type pg from 'pg';
 import { z } from 'zod';
 import { isAdminStaff, isSuperAdmin, normalizeUsername, requireRole, STAFF_ROLES, type StaffRole } from './auth';
 import { hashPassword, passwordProblem, temporaryPassword } from './staff-password';
-import { vehicleView } from './quebec/routes';
+import { lowEmission, VehicleBody, vehicleView } from './quebec/routes';
 import { driverRatingSql, summary } from './ratings';
 
 /**
@@ -13,6 +13,9 @@ import { driverRatingSql, summary } from './ratings';
  *                                         accepted, online hours, recent trips, earnings by month and payouts (not for
  *                                         dispatch), staff notes, status history and audit trail
  *   POST   /v1/admin/drivers/:id/notes    { note } a staff note on the driver (every staff role)
+ *   PATCH  /v1/admin/drivers/:id/profile  corrects name, language, area, class, vehicle type, taxi rights, CTQ register,
+ *                                         conditions checked, licence file, GST and QST numbers (admins only, logged)
+ *   PUT    /v1/admin/drivers/:id/vehicle  enters or corrects the driver's car (admins only, logged)
  *   POST   /v1/admin/users/:id/disable    blocks sign-in and ends every session (reason kept in the log)
  *   POST   /v1/admin/users/:id/enable     lets the person sign in again
  *   GET    /v1/admin/staff                who can open the portal
@@ -42,7 +45,34 @@ const StaffBody = z.object({
 const PasswordBody = z.object({ password: z.string().max(201).optional() });
 const StaffPatch = z.object({ staff_role: StaffRoleEnum.optional(), username: z.string().max(60).optional(), full_name: z.string().trim().min(1).max(120).optional() });
 
-export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool }) {
+/** '' from a cleared form field means "remove it". */
+const blank = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? null : v);
+const taxNo = (re: RegExp) => z.preprocess(blank, z.string().trim().regex(re).transform((v) => v.replace(/\s+/g, '').toUpperCase()).nullable().optional());
+/** What staff may correct on a driver's profile (PATCH: only the fields sent change). */
+const ProfilePatch = z.object({
+  full_name: z.string().trim().min(1).max(120).optional(),
+  locale: z.enum(['fr-CA', 'en-CA']).optional(),
+  /** Jurisdiction code of the driver's home area, e.g. CA-QC-GATINEAU; null = none. */
+  home_jurisdiction: z.preprocess(blank, z.string().trim().max(60).nullable().optional()),
+  driver_class: z.enum(['taxi_and_delivery', 'delivery_only']).optional(),
+  vehicle_type: z.enum(['car', 'suv_van', 'ebike_scooter', 'bicycle']).optional(),
+  taxi_approved: z.boolean().optional(),
+  /** In the CTQ drivers register (s. 27): false strikes them off, true (re)registers them. */
+  in_register: z.boolean().optional(),
+  /** Staff checked the conditions of s. 27 (licence, record...): true stamps today, false clears it. */
+  conditions_checked: z.boolean().optional(),
+  licence_file_number: z.preprocess(blank, z.string().trim().min(5).max(20).nullable().optional()),
+  gst_hst_number: taxNo(/^\d{9}\s?RT\s?\d{4}$/i),
+  qst_number: taxNo(/^\d{10}\s?TQ\s?\d{4}$/i),
+  /** Why, kept with the change in the history. */
+  reason: z.string().trim().max(500).optional(),
+}).strict();
+const StaffVehicleBody = VehicleBody.omit({ licence_file_number: true }).extend({
+  colour: z.preprocess(blank, z.string().trim().max(30).nullable().optional()),
+  reason: z.string().trim().max(500).optional(),
+});
+
+export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool; onDriverChanged?: (driverId: string) => Promise<void> }) {
   const { db } = deps;
 
   app.get('/v1/admin/drivers/:id', async (req, reply) => {
@@ -198,6 +228,10 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool })
       notes: allEvents.filter((e) => e.kind === 'note'),
       status_history: statusHistory,
       audit: allEvents,
+      /** Admins and super admins can correct the profile and car (PATCH .../profile, PUT .../vehicle). */
+      can_edit: !!req.auth && isAdminStaff(req.auth),
+      /** Areas a driver can be attached to, for the edit form. */
+      areas: (await db.query(`SELECT code, name FROM jurisdictions WHERE is_active AND level <> 'country' ORDER BY code`)).rows,
     };
   });
 
@@ -215,6 +249,140 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool })
          FROM driver_events e LEFT JOIN users u ON u.id = e.staff_user_id LEFT JOIN staff_members s ON s.user_id = e.staff_user_id
         WHERE e.driver_id = $1 AND e.kind = 'note' ORDER BY e.created_at DESC LIMIT 1`, [id])).rows[0];
     return reply.status(201).send(row);
+  });
+
+  /**
+   * Staff correct a driver's profile, before or after approval (admins and super admins only). Only the fields
+   * sent change; each change goes in the driver's history with its old and new value. Taxi rides are switched
+   * off (and the driver taken out of taxi mode) when the class or vehicle no longer allows them.
+   */
+  app.patch('/v1/admin/drivers/:id/profile', async (req, reply) => {
+    const a = requireRole(req, reply, 'admin');
+    if (!a) return reply;
+    if (!isAdminStaff(a)) return reply.status(403).send({ error: 'admin_only' });
+    const { id } = Id.parse(req.params);
+    const parsed = ProfilePatch.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.status(400).send({ error: 'invalid_profile', detail: parsed.error.issues.map((i) => i.path.join('.')).join(', ') });
+    const b = parsed.data;
+    let changed: string[] = [];
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const cur = (await client.query(
+        `SELECT d.user_id, u.full_name, u.locale, j.code AS home_jurisdiction, d.driver_class, d.vehicle_type, d.taxi_approved, d.active_mode,
+                d.can_deliver_parcel, d.registered_at, d.struck_off_at, d.conditions_verified_at, d.licence_file_number, d.gst_hst_number, d.qst_number
+           FROM drivers d JOIN users u ON u.id = d.user_id LEFT JOIN jurisdictions j ON j.id = d.home_jurisdiction_id
+          WHERE d.id = $1 AND d.deleted_at IS NULL FOR UPDATE OF d`, [id])).rows[0];
+      if (!cur) { await client.query('ROLLBACK'); return reply.status(404).send({ error: 'driver_not_found' }); }
+
+      const was = {
+        full_name: cur.full_name, locale: cur.locale, home_jurisdiction: cur.home_jurisdiction, driver_class: cur.driver_class,
+        vehicle_type: cur.vehicle_type, taxi_approved: cur.taxi_approved, in_register: !!cur.registered_at && !cur.struck_off_at,
+        conditions_checked: !!cur.conditions_verified_at, licence_file_number: cur.licence_file_number,
+        gst_hst_number: cur.gst_hst_number, qst_number: cur.qst_number,
+      };
+      const { reason, ...fields } = b;
+      const next = { ...was, ...Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined)) } as typeof was;
+      // Taxi needs the taxi class and a car: say so if staff asked for it, else switch taxi off with the change.
+      const taxiPossible = next.driver_class === 'taxi_and_delivery' && !['ebike_scooter', 'bicycle'].includes(next.vehicle_type);
+      if (next.taxi_approved && !taxiPossible) {
+        if (b.taxi_approved) { await client.query('ROLLBACK'); return reply.status(409).send({ error: 'taxi_not_possible' }); }
+        next.taxi_approved = false;
+      }
+      let jurisdictionId: string | null = null;
+      if (next.home_jurisdiction) {
+        jurisdictionId = (await client.query(`SELECT id FROM jurisdictions WHERE code = $1`, [next.home_jurisdiction])).rows[0]?.id ?? null;
+        if (!jurisdictionId) { await client.query('ROLLBACK'); return reply.status(400).send({ error: 'unknown_area' }); }
+      }
+      const changes: Record<string, { from: unknown; to: unknown }> = {};
+      for (const k of Object.keys(was) as (keyof typeof was)[]) if (was[k] !== next[k]) changes[k] = { from: was[k], to: next[k] };
+      if (!Object.keys(changes).length) { await client.query('ROLLBACK'); return { unchanged: true, changed: [] }; }
+
+      if ('full_name' in changes || 'locale' in changes) {
+        await client.query(`UPDATE users SET full_name = $2, locale = $3 WHERE id = $1`, [cur.user_id, next.full_name, next.locale]);
+      }
+      // Without taxi rights the driver leaves taxi mode: deliveries only if they can, else offline.
+      const mode = next.taxi_approved || !['taxi', 'both'].includes(cur.active_mode) ? cur.active_mode
+        : cur.active_mode === 'both' && cur.can_deliver_parcel ? 'parcel' : 'offline';
+      await client.query(
+        `UPDATE drivers SET home_jurisdiction_id = $2, driver_class = $3, vehicle_type = $4, taxi_approved = $5, active_mode = $6,
+                licence_file_number = $7, gst_hst_number = $8, qst_number = $9,
+                registered_at = CASE WHEN NOT $10::boolean THEN registered_at
+                                     WHEN $11::boolean THEN (CASE WHEN struck_off_at IS NOT NULL OR registered_at IS NULL THEN now() ELSE registered_at END)
+                                     ELSE registered_at END,
+                struck_off_at = CASE WHEN NOT $10::boolean THEN struck_off_at
+                                     WHEN $11::boolean THEN NULL
+                                     WHEN registered_at IS NOT NULL THEN COALESCE(struck_off_at, now()) ELSE struck_off_at END,
+                conditions_verified_at = CASE WHEN NOT $12::boolean THEN conditions_verified_at
+                                              WHEN $13::boolean THEN COALESCE(conditions_verified_at, now()) ELSE NULL END
+          WHERE id = $1`,
+        [id, jurisdictionId, next.driver_class, next.vehicle_type, next.taxi_approved, mode, next.licence_file_number, next.gst_hst_number,
+          next.qst_number, 'in_register' in changes, next.in_register, 'conditions_checked' in changes, next.conditions_checked]);
+      await logDriverEvent(client, id, a.userId, 'profile_updated', { changes }, reason);
+      await client.query('COMMIT');
+      changed = Object.keys(changes);
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
+    await deps.onDriverChanged?.(id);
+    req.log.info({ driver: id, by: a.userId }, 'driver profile changed by staff');
+    return { unchanged: false, changed };
+  });
+
+  /**
+   * Staff enter or correct the driver's car (admins and super admins only). A car already in the register stays
+   * registered: staff are the ones who check it. Each change goes in the driver's history.
+   */
+  app.put('/v1/admin/drivers/:id/vehicle', async (req, reply) => {
+    const a = requireRole(req, reply, 'admin');
+    if (!a) return reply;
+    if (!isAdminStaff(a)) return reply.status(403).send({ error: 'admin_only' });
+    const { id } = Id.parse(req.params);
+    const parsed = StaffVehicleBody.safeParse(req.body ?? {});
+    if (!parsed.success) return reply.status(400).send({ error: 'invalid_vehicle', detail: parsed.error.issues.map((i) => i.path.join('.')).join(', ') });
+    const { reason, ...b } = parsed.data;
+    const v = {
+      owner_name: b.owner_name, owner_contact: b.owner_contact ?? null, owner_identifier: b.owner_identifier ?? null,
+      registration_record_number: b.registration_record_number ?? null, plate: b.plate, vin: b.vin, make: b.make, model: b.model,
+      model_year: b.model_year, colour: b.colour ?? null, odometer_km_at_registration: b.odometer_km ?? null, category: b.category,
+      has_taximeter: b.has_taximeter, has_domelight: b.has_domelight, engine_type: b.engine_type, low_emission: lowEmission(b.engine_type),
+    };
+    const cols = Object.keys(v) as (keyof typeof v)[];
+    const client = await db.connect();
+    let vehicleId: string;
+    try {
+      await client.query('BEGIN');
+      const d = (await client.query(`SELECT id, current_vehicle_id FROM drivers WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, [id])).rows[0];
+      if (!d) { await client.query('ROLLBACK'); return reply.status(404).send({ error: 'driver_not_found' }); }
+      const cur = d.current_vehicle_id
+        ? (await client.query(`SELECT * FROM vehicles WHERE id = $1 AND struck_off_at IS NULL FOR UPDATE`, [d.current_vehicle_id])).rows[0] : null;
+      const changes: Record<string, { from: unknown; to: unknown }> = {};
+      if (cur) {
+        for (const k of cols) if ((cur[k] ?? null) !== v[k]) changes[k] = { from: cur[k] ?? null, to: v[k] };
+        if (!Object.keys(changes).length) { await client.query('ROLLBACK'); return { unchanged: true, changed: [] }; }
+        await client.query(`UPDATE vehicles SET ${cols.map((k, i) => `${k} = $${i + 2}`).join(', ')} WHERE id = $1`, [cur.id, ...cols.map((k) => v[k])]);
+        vehicleId = cur.id;
+      } else {
+        vehicleId = (await client.query(
+          `INSERT INTO vehicles (${cols.join(', ')}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(', ')}) RETURNING id`, cols.map((k) => v[k]))).rows[0].id;
+        await client.query(`UPDATE drivers SET current_vehicle_id = $2 WHERE id = $1`, [id, vehicleId]);
+        for (const k of ['make', 'model', 'model_year', 'plate', 'colour', 'category'] as const) changes[k] = { from: null, to: v[k] };
+      }
+      await logDriverEvent(client, id, a.userId, 'vehicle_updated', { plate: v.plate, created: !cur, changes }, reason);
+      await client.query('COMMIT');
+    } catch (e) {
+      await client.query('ROLLBACK');
+      if ((e as { code?: string }).code === '23505') return reply.status(409).send({ error: 'vehicle_already_registered' });
+      throw e;
+    } finally {
+      client.release();
+    }
+    await deps.onDriverChanged?.(id);
+    req.log.info({ driver: id, vehicle: vehicleId, by: a.userId }, 'driver vehicle changed by staff');
+    return vehicleView((await db.query(`SELECT * FROM vehicles WHERE id = $1`, [vehicleId])).rows[0]);
   });
 
   async function setDisabled(req: import('fastify').FastifyRequest, reply: import('fastify').FastifyReply, disable: boolean) {

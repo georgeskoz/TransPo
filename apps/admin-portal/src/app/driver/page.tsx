@@ -7,6 +7,7 @@ import { adminClient } from "../api";
 import { tag, useLang } from "../i18n";
 import { AccountActions } from "../people/account-actions";
 import { DriverInspectionsCard } from "../inspections/driver-card";
+import { ProfileEditor, VehicleEditor } from "./edit-forms";
 
 type Tab = "overview" | "trips" | "money" | "documents" | "inspection" | "history";
 
@@ -26,6 +27,8 @@ function DriverProfile() {
   const [busy, setBusy] = useState(false);
   const [tab, setTab] = useState<Tab>("overview");
   const [note, setNote] = useState("");
+  const [editing, setEditing] = useState<"profile" | "car" | null>(null);
+  const edited = (msg: string) => { setEditing(null); setNotice(msg); load(); };
   const $ = (c: number | null | undefined) => (c == null ? "—" : money(c, lang));
   const date = (s: string | null | undefined) => (s ? new Date(s).toLocaleDateString(tag(lang)) : "—");
   const dateTime = (s: string | null | undefined) => (s ? new Date(s).toLocaleString(tag(lang), { dateStyle: "medium", timeStyle: "short" }) : "—");
@@ -81,6 +84,8 @@ function DriverProfile() {
     const st = t.drivers.status as Record<string, string>;
     if (e.kind === "status" && det.from && det.to) return x.labelled(label, x.fromTo(st[det.from] ?? det.from, st[det.to] ?? det.to));
     if (e.kind === "tax_remitter") return x.labelled(label, x.fromTo(det.from ? x.remitters[det.from] ?? det.from : x.marketDefault, det.to ? x.remitters[det.to] ?? det.to : x.marketDefault));
+    const changes = (e.kind === "profile_updated" || e.kind === "vehicle_updated") ? e.detail.changes as Record<string, unknown> | undefined : undefined;
+    if (changes) return x.labelled(label, Object.keys(changes).map((k) => x.edit.fields[k] ?? k).join(", "));
     if (det.permit_type) return x.labelled(label, det.permit_type);
     if (det.plate) return x.labelled(label, det.plate);
     return label;
@@ -138,7 +143,9 @@ function DriverProfile() {
         <div className="two">
           <div>
             <div className="card">
-              <div className="card-head"><h2>{x.profile}</h2></div>
+              <div className="card-head"><h2>{x.profile}</h2>
+                {p.can_edit && editing !== "profile" ? <button className="secondary" onClick={() => setEditing("profile")}>{x.edit.edit}</button> : null}</div>
+              {editing === "profile" ? <ProfileEditor p={p} onDone={edited} onCancel={() => setEditing(null)} /> : (
               <dl className="kv">
                 <dt>{x.contact}</dt><dd>{d.phone ?? "—"}<br />{d.email ?? ""}</dd>
                 <dt>{x.language}</dt><dd>{x.languages[d.locale] ?? d.locale}</dd>
@@ -157,6 +164,7 @@ function DriverProfile() {
                 <dt>{x.qst}</dt><dd>{d.qst_number ?? x.none}</dd>
                 <dt>{x.taxRemitter}</dt><dd>{d.tax_remitter ? x.remitters[d.tax_remitter] ?? d.tax_remitter : x.marketDefault}</dd>
               </dl>
+              )}
             </div>
             <div className="card">
               <div className="card-head"><h2>{x.ratings}</h2></div>
@@ -178,11 +186,13 @@ function DriverProfile() {
           </div>
           <div>
             <div className="card">
-              <div className="card-head"><h2>{x.car}</h2></div>
-              {p.vehicle ? (
+              <div className="card-head"><h2>{x.car}</h2>
+                {p.can_edit && editing !== "car" ? <button className="secondary" onClick={() => setEditing("car")}>{p.vehicle ? x.edit.edit : x.edit.addCar}</button> : null}</div>
+              {editing === "car" ? <VehicleEditor driverId={d.id} vehicle={p.vehicle} onDone={edited} onCancel={() => setEditing(null)} /> : p.vehicle ? (
                 <dl className="kv" style={{ gridTemplateColumns: "minmax(120px, 45%) 1fr" }}>
                   <dt>{x.car}</dt><dd>{p.vehicle.make} {p.vehicle.model} {p.vehicle.model_year}</dd>
                   <dt>{x.plate}</dt><dd>{p.vehicle.plate}</dd>
+                  <dt>{x.edit.colour}</dt><dd>{p.vehicle.colour ?? "—"}</dd>
                   <dt>{x.vin}</dt><dd>{p.vehicle.vin}</dd>
                   <dt>{x.carDetails.category}</dt><dd>{x.categories[p.vehicle.category] ?? p.vehicle.category}</dd>
                   <dt>{x.carDetails.engine}</dt><dd>{x.engines[p.vehicle.engine_type] ?? p.vehicle.engine_type}{p.vehicle.low_emission ? ` · ${x.carDetails.lowEmission}` : ""}</dd>
