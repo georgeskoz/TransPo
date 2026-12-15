@@ -318,7 +318,7 @@ export interface Receipt {
 
 export interface DriverVehicle {
   id: string; owner_name: string; owner_contact: string | null; owner_identifier: string | null; registration_record_number: string | null;
-  plate: string; vin: string; make: string; model: string; model_year: number; odometer_km: number | null;
+  plate: string; vin: string; make: string; model: string; model_year: number; colour?: string | null; odometer_km: number | null;
   category: 'sedan' | 'adapted' | 'accessible' | 'limousine'; has_taximeter: boolean; has_domelight: boolean;
   engine_type: 'electric' | 'plug_in_hybrid' | 'hybrid' | 'gasoline' | 'diesel' | 'other'; low_emission: boolean;
   status: 'pending' | 'registered' | 'struck_off'; registered_at: string | null; struck_off_at: string | null;
@@ -490,7 +490,7 @@ export interface AdminTripSearch {
 export interface DriverEvent {
   id: string;
   kind: 'status' | 'account_disabled' | 'account_enabled' | 'document_verified' | 'document_rejected' | 'vehicle_verified' | 'vehicle_struck_off'
-    | 'tax_remitter' | 'note' | 'signed_up' | 'trip_assign' | 'trip_redispatch' | 'trip_cancel';
+    | 'tax_remitter' | 'note' | 'signed_up' | 'trip_assign' | 'trip_redispatch' | 'trip_cancel' | 'profile_updated' | 'vehicle_updated';
   detail: Record<string, unknown>; note: string | null; created_at: string; staff_user_id: string | null; staff_name: string | null;
 }
 
@@ -532,7 +532,20 @@ export interface AdminDriverProfile {
   notes?: DriverEvent[];
   status_history?: DriverEvent[];
   audit?: DriverEvent[];
+  /** Admins and super admins can correct the profile and car. */
+  can_edit?: boolean;
+  /** Areas a driver can be attached to (jurisdiction code and name). */
+  areas?: { code: string; name: string }[];
 }
+
+/** Staff corrections to a driver's profile: only the fields sent change. '' or null clears a number or the area. */
+export interface DriverProfilePatch {
+  full_name?: string; locale?: 'fr-CA' | 'en-CA'; home_jurisdiction?: string | null;
+  driver_class?: 'taxi_and_delivery' | 'delivery_only'; vehicle_type?: 'car' | 'suv_van' | 'ebike_scooter' | 'bicycle';
+  taxi_approved?: boolean; in_register?: boolean; conditions_checked?: boolean;
+  licence_file_number?: string | null; gst_hst_number?: string | null; qst_number?: string | null; reason?: string;
+}
+export type StaffVehicleInput = Omit<VehicleInput, 'licence_file_number'> & { colour?: string | null; reason?: string };
 
 /** The staff live map: drivers in a working mode with their last GPS fix, and every open trip. */
 export interface AdminLive {
@@ -1354,6 +1367,12 @@ export function createClient(opts: ClientOptions = {}) {
       driverInspections: (id: string) => call<DriverInspections>(`/v1/admin/drivers/${id}/inspections`),
       /** A staff note on a driver (kept in their audit trail, never shown to the driver). */
       addDriverNote: (id: string, note: string) => call<DriverEvent>(`/v1/admin/drivers/${id}/notes`, { method: 'POST', body: JSON.stringify({ note }) }),
+      /** Admins: correct a driver's profile, before or after approval (kept in their history). */
+      updateDriverProfile: (id: string, patch: DriverProfilePatch) =>
+        call<{ unchanged: boolean; changed: string[] }>(`/v1/admin/drivers/${id}/profile`, { method: 'PATCH', body: JSON.stringify(patch) }),
+      /** Admins: enter or correct a driver's car (kept in their history). */
+      updateDriverVehicle: (id: string, vehicle: StaffVehicleInput) =>
+        call<{ vehicle: DriverVehicle } | { unchanged: true; changed: [] }>(`/v1/admin/drivers/${id}/vehicle`, { method: 'PUT', body: JSON.stringify(vehicle) }),
       pendingPermits: (): Promise<PendingPermit[]> => call('/v1/admin/permits?status=pending'),
       verifyPermit: (id: string, decision: 'verified' | 'rejected', extra: { expires_at?: string; note?: string } = {}) =>
         call<{ id: string; verified_status: string; taxi_unlocked: boolean }>(`/v1/admin/permits/${id}/verify`, { method: 'POST', body: JSON.stringify({ decision, ...extra }) }),

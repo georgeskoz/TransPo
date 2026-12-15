@@ -3,7 +3,7 @@ import type pg from 'pg';
 /** What staff did to a driver account (driver_events): the audit trail on the portal's driver page. */
 export type DriverEventKind =
   | 'status' | 'account_disabled' | 'account_enabled' | 'document_verified' | 'document_rejected'
-  | 'vehicle_verified' | 'vehicle_struck_off' | 'tax_remitter' | 'note';
+  | 'vehicle_verified' | 'vehicle_struck_off' | 'tax_remitter' | 'note' | 'profile_updated' | 'vehicle_updated';
 
 type Db = Pick<pg.Pool, 'query'>;
 

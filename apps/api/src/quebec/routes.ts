@@ -6,7 +6,7 @@ import { requireDriver, requireRole } from '../auth';
 import type { QcBilling } from './billing';
 import { QuebecReports, toCsv, type Report } from './reports';
 
-const VehicleBody = z.object({
+export const VehicleBody = z.object({
   owner_name: z.string().trim().min(2).max(200),
   owner_contact: z.string().trim().max(300).optional(),
   owner_identifier: z.string().trim().max(50).optional(),
@@ -28,7 +28,7 @@ const VehicleBody = z.object({
 const REPORTS = ['ctq-trips', 'trip-register', 'adapted-requests', 'vehicles', 'drivers', 'driver-tax', 'redevance'] as const;
 
 /** Low-emission within s. 157 of the Act: we count electric and plug-in hybrids (to confirm with the CTQ). */
-const lowEmission = (engine: string) => engine === 'electric' || engine === 'plug_in_hybrid';
+export const lowEmission = (engine: string) => engine === 'electric' || engine === 'plug_in_hybrid';
 
 /**
  * Quebec répartiteur / répondant duties: the vehicle register (drivers declare, staff verify), registers and
@@ -177,7 +177,7 @@ export function vehicleView(v: Record<string, any>) {
     vehicle: {
       id: v.id, owner_name: v.owner_name, owner_contact: v.owner_contact, owner_identifier: v.owner_identifier,
       registration_record_number: v.registration_record_number, plate: v.plate, vin: v.vin, make: v.make, model: v.model,
-      model_year: v.model_year, odometer_km: v.odometer_km_at_registration, category: v.category, has_taximeter: v.has_taximeter,
+      model_year: v.model_year, colour: v.colour ?? null, odometer_km: v.odometer_km_at_registration, category: v.category, has_taximeter: v.has_taximeter,
       has_domelight: v.has_domelight, engine_type: v.engine_type, low_emission: v.low_emission,
       status: v.struck_off_at ? 'struck_off' : v.registered_at ? 'registered' : 'pending',
       registered_at: v.registered_at, struck_off_at: v.struck_off_at,

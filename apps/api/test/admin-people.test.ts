@@ -14,6 +14,7 @@ const U = {
 };
 const DRIVER = '20000000-0000-0000-0000-0000000005c2';
 const TRIP = '30000000-0000-4000-8000-0000000005c1';
+const VIN = '2T1BURHE5JC0PPL01';
 const PHONE = { rider: '+18195550591', driver: '+18195550592' };
 const EMAIL = { admin: 'people-admin@transpo.test', reviewer: 'people-reviewer@transpo.test', added: 'people-new@transpo.test' };
 
@@ -31,7 +32,7 @@ describe.skipIf(!url)('admin people tools (PostGIS)', () => {
     const res = await app.inject({ method: 'POST', url: '/v1/auth/otp/verify', payload: { challenge_id, code: dev_code } });
     return { authorization: `Bearer ${res.json().access_token}`, refresh: res.json().refresh_token as string };
   }
-  const call = (method: 'GET' | 'POST' | 'PATCH' | 'DELETE', path: string, headers = h.admin, payload?: object) =>
+  const call = (method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE', path: string, headers = h.admin, payload?: object) =>
     app.inject({ method, url: path, headers: { authorization: headers.authorization! }, payload });
 
   async function cleanup() {
@@ -40,6 +41,7 @@ describe.skipIf(!url)('admin people tools (PostGIS)', () => {
     await db.query(`DELETE FROM trips WHERE id = $1`, [TRIP]);
     await db.query(`DELETE FROM driver_permits WHERE driver_id = $1`, [DRIVER]);
     await db.query(`DELETE FROM drivers WHERE id = $1`, [DRIVER]);
+    await db.query(`DELETE FROM vehicles WHERE vin = $1`, [VIN]);
     const added = (await db.query(
       `SELECT id FROM users WHERE lower(email) = $1 UNION SELECT user_id FROM staff_members WHERE username = ANY($2)`,
       [EMAIL.added, ['nina.new', 'lock.test', 'compta.test', 'repart.test']])).rows.map((r) => r.id);
@@ -151,6 +153,52 @@ describe.skipIf(!url)('admin people tools (PostGIS)', () => {
 
     const e = await call('POST', `/v1/admin/users/${U.driver}/enable`, h.admin, {});
     expect(e.json().disabled_at).toBeNull();
+  });
+
+  it('lets admins correct the profile and car before or after approval, logging each change', async () => {
+    const path = `/v1/admin/drivers/${DRIVER}/profile`;
+    // Reviewers (and finance / dispatch) look but don't change profiles.
+    expect((await call('PATCH', path, h.reviewer, { full_name: 'X' })).json().error).toBe('admin_only');
+    expect((await call('PATCH', path, h.admin, { gst_hst_number: 'nope' })).json()).toMatchObject({ error: 'invalid_profile', detail: 'gst_hst_number' });
+    expect((await call('PATCH', path, h.admin, { home_jurisdiction: 'XX-NOWHERE' })).json().error).toBe('unknown_area');
+    expect((await call('PATCH', path, h.admin, { vehicle_type: 'bicycle', taxi_approved: true })).json().error).toBe('taxi_not_possible');
+
+    const res = await call('PATCH', path, h.admin, {
+      full_name: 'Dina Corrected', locale: 'en-CA', home_jurisdiction: 'CA-QC', taxi_approved: true, conditions_checked: true, in_register: true,
+      licence_file_number: 'K1234-56789', gst_hst_number: '123456789 RT 0001', qst_number: '1234567890TQ0001', reason: 'Called the driver',
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().changed).toEqual(expect.arrayContaining(['full_name', 'locale', 'home_jurisdiction', 'taxi_approved', 'gst_hst_number']));
+    let p = (await call('GET', `/v1/admin/drivers/${DRIVER}`)).json();
+    expect(p.can_edit).toBe(true);
+    expect(p.areas.map((a: any) => a.code)).toContain('CA-QC');
+    expect(p.driver).toMatchObject({ full_name: 'Dina Corrected', locale: 'en-CA', home_jurisdiction: 'CA-QC', taxi_approved: true,
+      licence_file_number: 'K1234-56789', gst_hst_number: '123456789RT0001', qst_number: '1234567890TQ0001' });
+    expect(p.driver.conditions_verified_at).toBeTruthy();
+    const ev = p.audit.find((e: any) => e.kind === 'profile_updated');
+    expect(ev).toMatchObject({ note: 'Called the driver', detail: { changes: { full_name: { from: 'Dina Peopledriver', to: 'Dina Corrected' } } } });
+    expect((await call('PATCH', path, h.admin, { full_name: 'Dina Corrected' })).json()).toMatchObject({ unchanged: true });
+
+    // A bike takes taxi away, and the driver out of taxi mode; cleared numbers are removed.
+    await db.query(`UPDATE drivers SET status = 'approved', active_mode = 'both' WHERE id = $1`, [DRIVER]);
+    await call('PATCH', path, h.admin, { vehicle_type: 'ebike_scooter', gst_hst_number: '', in_register: false, conditions_checked: false });
+    const d = (await db.query(`SELECT taxi_approved, active_mode, gst_hst_number, struck_off_at, conditions_verified_at FROM drivers WHERE id = $1`, [DRIVER])).rows[0];
+    expect(d).toMatchObject({ taxi_approved: false, active_mode: 'parcel', gst_hst_number: null, conditions_verified_at: null });
+    expect(d.struck_off_at).toBeTruthy();
+    await call('PATCH', path, h.admin, { vehicle_type: 'car', in_register: true });
+    expect((await db.query(`SELECT struck_off_at FROM drivers WHERE id = $1`, [DRIVER])).rows[0].struck_off_at).toBeNull();
+
+    // The car: added by staff when none was declared, then corrected.
+    const car = { make: 'Toyota', model: 'Camry', model_year: 2022, plate: 'abc 123', colour: 'Grey', vin: VIN, owner_name: 'Dina Corrected', engine_type: 'hybrid' };
+    expect((await call('PUT', `/v1/admin/drivers/${DRIVER}/vehicle`, h.reviewer, car)).json().error).toBe('admin_only');
+    expect((await call('PUT', `/v1/admin/drivers/${DRIVER}/vehicle`, h.admin, { ...car, vin: 'short' })).json()).toMatchObject({ error: 'invalid_vehicle', detail: 'vin' });
+    expect((await call('PUT', `/v1/admin/drivers/${DRIVER}/vehicle`, h.admin, car)).json().vehicle).toMatchObject({ plate: 'ABC 123', colour: 'Grey', status: 'pending' });
+    expect((await call('PUT', `/v1/admin/drivers/${DRIVER}/vehicle`, h.admin, { ...car, colour: 'Black', model_year: 2023 })).json().vehicle).toMatchObject({ colour: 'Black', model_year: 2023 });
+    p = (await call('GET', `/v1/admin/drivers/${DRIVER}`)).json();
+    expect(p.vehicle).toMatchObject({ make: 'Toyota', colour: 'Black', model_year: 2023 });
+    const carEvents = p.audit.filter((e: any) => e.kind === 'vehicle_updated');
+    expect(carEvents).toHaveLength(2);
+    expect(carEvents[0].detail.changes).toEqual({ model_year: { from: 2022, to: 2023 }, colour: { from: 'Grey', to: 'Black' } });
   });
 
   it('only super admins manage staff; a new person gets a temporary password, shown once', async () => {
