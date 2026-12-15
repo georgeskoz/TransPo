@@ -64,7 +64,16 @@ export function usePush(api: TransPoClient, s: Strings, signedIn: boolean, onTap
     if (!signedIn) return;
     const run = () => registerForPush(api, s).then((r) => setState(r.state)).catch(() => setState('error'));
     void run();
-    const sub = Notifications.addPushTokenListener(() => { void run(); });
+    // Asking for the Expo token fires this listener on iOS too, so react only to a token we haven't seen:
+    // re-registering on every event looped forever (thousands of POST /v1/push-tokens a minute).
+    let lastDeviceToken: string | undefined;
+    const sub = Notifications.addPushTokenListener((t) => {
+      const value = typeof t.data === 'string' ? t.data : JSON.stringify(t.data);
+      if (value === lastDeviceToken) return;
+      const first = lastDeviceToken === undefined;
+      lastDeviceToken = value;
+      if (!first) void run(); // the first event is the token run() just registered
+    });
     return () => sub.remove();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, signedIn]);
