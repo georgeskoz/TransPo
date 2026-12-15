@@ -161,7 +161,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     if (!me) return reply;
     const id = me.driverId;
     const { rows } = await db.query(
-      `SELECT id, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type, passenger_seats
+      `SELECT id, fleet_number, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type, passenger_seats
          FROM drivers WHERE id = $1`, [id]);
     return rows[0] ?? reply.status(404).send({ error: 'driver_not_found' });
   });
@@ -178,7 +178,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     const seats = body.vehicle_type === 'car' || body.vehicle_type === 'suv_van' ? body.passenger_seats ?? null : null;
     const { rows } = await db.query(
       `INSERT INTO drivers (user_id, driver_class, vehicle_type, passenger_seats) VALUES ($1, $2, $3, $4) ON CONFLICT (user_id) DO NOTHING
-       RETURNING id, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type, passenger_seats`,
+       RETURNING id, fleet_number, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type, passenger_seats`,
       [me.userId, body.driver_class, body.vehicle_type, seats]);
     return rows[0] ? reply.status(201).send(rows[0]) : reply.status(409).send({ error: 'driver_exists' });
   });

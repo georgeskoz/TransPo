@@ -1,6 +1,6 @@
 "use client";
 import { useState } from "react";
-import { errorText, type AdminDriverProfile, type DriverProfilePatch, type DriverVehicle, type StaffVehicleInput } from "@transpo/client";
+import { driverNumber, errorText, type AdminDriverProfile, type DriverProfilePatch, type DriverVehicle, type StaffVehicleInput } from "@transpo/client";
 import { adminClient } from "../api";
 import { useLang } from "../i18n";
 
@@ -14,6 +14,7 @@ function useProblem() {
     const p = err as Problem;
     if (p.code === "taxi_not_possible") return e.taxiNotPossible;
     if (p.code === "unknown_area") return e.unknownArea;
+    if (p.code === "fleet_number_taken") return e.fleetTaken(p.detail ?? "");
     if (p.code === "vehicle_already_registered") return e.vinTaken;
     if ((p.code === "invalid_profile" || p.code === "invalid_vehicle") && p.detail) {
       return e.invalid(p.detail.split(", ").map((f) => e.fields[f] ?? f).join(", "));
@@ -30,6 +31,7 @@ export function ProfileEditor({ p, onDone, onCancel }: { p: AdminDriverProfile; 
   const problem = useProblem();
   const d = p.driver;
   const start = {
+    fleet_number: d.fleet_number != null ? driverNumber(d.fleet_number)! : "",
     full_name: d.full_name ?? "", locale: d.locale as "fr-CA" | "en-CA", home_jurisdiction: d.home_jurisdiction ?? "",
     driver_class: d.driver_class, vehicle_type: d.vehicle_type as NonNullable<DriverProfilePatch["vehicle_type"]>, taxi_approved: d.taxi_approved,
     in_register: !!d.registered_at && !d.struck_off_at, conditions_checked: !!d.conditions_verified_at,
@@ -48,6 +50,11 @@ export function ProfileEditor({ p, onDone, onCancel }: { p: AdminDriverProfile; 
       if (f[k] === start[k]) continue;
       const v = f[k];
       patch[k] = typeof v === "string" && k !== "full_name" ? (v.trim() || null) : v;
+    }
+    if ("fleet_number" in patch) {
+      const n = String(f.fleet_number).trim().replace(/^#/, "");
+      if (!/^\d{1,4}$/.test(n)) return setErr(e.fleetInvalid);
+      patch.fleet_number = Number(n);
     }
     if (!taxiPossible && f.taxi_approved) patch.taxi_approved = false;
     if (!Object.keys(patch).length) return onDone(e.unchanged);
@@ -71,6 +78,9 @@ export function ProfileEditor({ p, onDone, onCancel }: { p: AdminDriverProfile; 
   return (
     <div>
       {err ? <div className="banner danger">{err}</div> : null}
+      <div className="field"><label htmlFor="pf-fleet">{x.driverId}</label>
+        <input id="pf-fleet" inputMode="numeric" value={f.fleet_number} placeholder="07" onChange={(ev) => set("fleet_number", ev.target.value)} style={{ maxWidth: 120 }} />
+        <p className="sub" style={{ margin: "4px 0 0" }}>{e.fleetHint}</p></div>
       {text("full_name", e.name)}
       <div className="field"><label htmlFor="pf-locale">{x.language}</label>
         <select id="pf-locale" value={f.locale} onChange={(ev) => set("locale", ev.target.value as "fr-CA" | "en-CA")}>

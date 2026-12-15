@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Linking, Pressable, Text, View } from 'react-native';
 import { Banner, Button, CancelReasonPicker, Card, RatingBadge, colors } from '@transpo/ui';
-import { errorText, km, money, riderReasonsFor, type RiderCancelReason } from '@transpo/client';
+import { driverNumber, errorText, km, money, riderReasonsFor, type RiderCancelReason } from '@transpo/client';
 import { useApp } from './app-context';
 import { MapPreview } from './map';
 import { TipPrompt } from './tip';
@@ -12,7 +12,7 @@ const ON_THE_ROAD = ['matched', 'arrived', 'in_progress', 'picked_up'];
 
 /** Live status of one trip: searching, driver on the way (live on the map, with ETA), arrived, aboard, done. */
 export function TripTracker({ id }: { id: string }) {
-  const { s, api, live, liveConnected, trips, cancelTrip, newDriver, loadTrail, pushState, locale } = useApp();
+  const { s, api, live, liveConnected, trips, cancelTrip, newDriver, loadTrail, pushState, locale, brand } = useApp();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [asking, setAsking] = useState(false);
@@ -53,6 +53,10 @@ export function TripTracker({ id }: { id: string }) {
         <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: tone }} />
         <Text style={{ fontSize: 18, fontWeight: '800' }}>{s.tripStatus[status]}</Text>
       </View>
+      {trip?.driver_number != null && ON_THE_ROAD.includes(status) && trip.service_type === 'taxi' ? (
+        // The number painted on the roof light, so the rider spots the right taxi ("Pro Taxi #07").
+        <Text style={{ fontSize: 16, fontWeight: '700' }}>{brand.name} #{driverNumber(trip.driver_number)}</Text>
+      ) : null}
       {trip?.driver_rating && ON_THE_ROAD.includes(status) ? <RatingBadge label={s.driverRating} rating={trip.driver_rating} s={s} locale={locale} /> : null}
       {status === 'cancelled' && trip?.cancelled_by === 'driver' ? <Text style={{ color: colors.muted }}>{cancelledText}</Text> : null}
       {trip?.passengers && CANCELLABLE.includes(status) ? <Text style={{ color: colors.muted }}>{s.passengers} · {trip.passengers}</Text> : null}

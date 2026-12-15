@@ -29,3 +29,8 @@ export function deviceLocale(): Locale {
 export function localeFromTag(tag: string | null | undefined): Locale {
   return /^en\b|^en[-_]/i.test(tag ?? '') ? 'en' : 'fr';
 }
+
+/** A driver's ID (fleet / roof-light number) as shown everywhere: at least two digits, 7 -> "07". */
+export function driverNumber(n: number | null | undefined): string | null {
+  return n == null ? null : String(n).padStart(2, '0');
+}

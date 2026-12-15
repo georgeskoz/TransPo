@@ -18,13 +18,13 @@ export function registerAdminLive(app: FastifyInstance, deps: { db: pg.Pool; hub
   app.get('/v1/admin/live', async () => {
     const [online, open] = await Promise.all([
       db.query(
-        `SELECT d.id, u.full_name, u.phone_e164 AS phone, d.active_mode, d.vehicle_type, d.taxi_approved
+        `SELECT d.id, d.fleet_number, u.full_name, u.phone_e164 AS phone, d.active_mode, d.vehicle_type, d.taxi_approved
            FROM drivers d JOIN users u ON u.id = d.user_id
           WHERE d.active_mode <> 'offline' AND d.status = 'approved' AND d.deleted_at IS NULL
           LIMIT 2000`),
       db.query(
         `SELECT t.id, t.service_type, t.status, t.requested_at, t.scheduled_for, t.driver_id,
-                t.pickup_address, t.dropoff_address, ru.full_name AS rider_name, du.full_name AS driver_name,
+                t.pickup_address, t.dropoff_address, ru.full_name AS rider_name, du.full_name AS driver_name, td.fleet_number AS driver_number,
                 ST_Y(t.pickup_point::geometry) AS pickup_lat, ST_X(t.pickup_point::geometry) AS pickup_lng,
                 ST_Y(t.dropoff_point::geometry) AS dropoff_lat, ST_X(t.dropoff_point::geometry) AS dropoff_lng
            FROM trips t JOIN users ru ON ru.id = t.customer_id
@@ -39,7 +39,7 @@ export function registerAdminLive(app: FastifyInstance, deps: { db: pg.Pool; hub
       drivers: online.rows.map((d) => {
         const s = states.get(d.id);
         return {
-          id: d.id, full_name: d.full_name, phone: d.phone, mode: d.active_mode, vehicle_type: d.vehicle_type,
+          id: d.id, fleet_number: d.fleet_number, full_name: d.full_name, phone: d.phone, mode: d.active_mode, vehicle_type: d.vehicle_type,
           lat: s?.lat ?? null, lng: s?.lng ?? null,
           seen_at: s ? new Date(s.seen).toISOString() : null,
           stale: !s || now - s.seen > STALE_MS,
@@ -48,7 +48,7 @@ export function registerAdminLive(app: FastifyInstance, deps: { db: pg.Pool; hub
       }),
       trips: open.rows.map((t) => ({
         id: t.id, service_type: t.service_type, status: t.status, requested_at: t.requested_at, scheduled_for: t.scheduled_for,
-        driver_id: t.driver_id, driver_name: t.driver_name, rider_name: t.rider_name, pickup_address: t.pickup_address, dropoff_address: t.dropoff_address,
+        driver_id: t.driver_id, driver_name: t.driver_name, driver_number: t.driver_number, rider_name: t.rider_name, pickup_address: t.pickup_address, dropoff_address: t.dropoff_address,
         pickup: { lat: Number(t.pickup_lat), lng: Number(t.pickup_lng) }, dropoff: { lat: Number(t.dropoff_lat), lng: Number(t.dropoff_lng) },
       })),
     };

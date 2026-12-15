@@ -3,7 +3,7 @@ import "leaflet/dist/leaflet.css";
 import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Map as LMap, LayerGroup } from "leaflet";
-import { errorText, type AdminLive } from "@transpo/client";
+import { driverNumber, errorText, type AdminLive } from "@transpo/client";
 import { adminClient } from "../api";
 import { tag, useLang } from "../i18n";
 
@@ -49,7 +49,7 @@ export default function LivePage() {
     return () => { gone = true; map.current?.map.remove(); map.current = null; };
   }, []);
 
-  const driverName = useMemo(() => new Map((live?.drivers ?? []).map((d) => [d.id, d.full_name ?? d.phone ?? d.id.slice(0, 8)])), [live]);
+  const driverName = useMemo(() => new Map((live?.drivers ?? []).map((d) => [d.id, `${d.fleet_number != null ? `#${driverNumber(d.fleet_number)} ` : ""}${d.full_name ?? d.phone ?? d.id.slice(0, 8)}`])), [live]);
   const minutes = (s: string) => Math.max(0, Math.round((Date.now() - Date.parse(s)) / 60_000));
   const time = (s: string) => new Date(s).toLocaleTimeString(tag(lang), { hour: "2-digit", minute: "2-digit" });
 
@@ -131,7 +131,7 @@ export default function LivePage() {
               {trips.map((tr) => (
                 <li key={tr.id} className={pick?.id === tr.id ? "on" : undefined} onClick={() => setPick({ kind: "trip", id: tr.id })}>
                   <span className={`status ${tr.status}`}>{t.trips.status[tr.status] ?? tr.status}</span>
-                  <span className="grow">{tr.pickup_address ?? "—"}<br /><span className="sub">{tr.driver_id ? tr.driver_name ?? driverName.get(tr.driver_id) ?? "—" : x.noDriver} · {x.waiting(minutes(tr.requested_at))}</span></span>
+                  <span className="grow">{tr.pickup_address ?? "—"}<br /><span className="sub">{tr.driver_id ? driverName.get(tr.driver_id) ?? `${tr.driver_number != null ? `#${driverNumber(tr.driver_number)} ` : ""}${tr.driver_name ?? "—"}` : x.noDriver} · {x.waiting(minutes(tr.requested_at))}</span></span>
                 </li>
               ))}
               {live && trips.length === 0 ? <li className="empty">{x.noTrips}</li> : null}

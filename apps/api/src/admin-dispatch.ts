@@ -47,14 +47,14 @@ export function registerAdminDispatch(app: FastifyInstance, deps: { db: pg.Pool;
     const row = await dispatcher.trip(id);
     if (!row) return reply.status(404).send({ error: 'trip_not_found' });
     const { rows } = await db.query(
-      `SELECT d.id, u.full_name, u.phone_e164 AS phone, d.active_mode, d.vehicle_type
+      `SELECT d.id, d.fleet_number, u.full_name, u.phone_e164 AS phone, d.active_mode, d.vehicle_type
          FROM drivers d JOIN users u ON u.id = d.user_id
         WHERE d.status = 'approved' AND d.active_mode <> 'offline' AND d.deleted_at IS NULL AND u.disabled_at IS NULL
           AND d.id IS DISTINCT FROM $1 LIMIT 300`, [row.driver_id]);
     const pickup = { lat: row.pickup_lat, lng: row.pickup_lng };
     const out = await Promise.all(rows.map(async (d) => {
       const [why, at] = await Promise.all([dispatcher.qualifies(row, d.id), hub.location(d.id)]);
-      return { id: d.id, full_name: d.full_name, phone: d.phone, mode: d.active_mode, vehicle_type: d.vehicle_type, distance_m: at ? Math.round(haversineM(at, pickup)) : null, blocked: why };
+      return { id: d.id, fleet_number: d.fleet_number, full_name: d.full_name, phone: d.phone, mode: d.active_mode, vehicle_type: d.vehicle_type, distance_m: at ? Math.round(haversineM(at, pickup)) : null, blocked: why };
     }));
     out.sort((a, b) => Number(!!a.blocked) - Number(!!b.blocked) || (a.distance_m ?? Infinity) - (b.distance_m ?? Infinity));
     return { trip_id: id, drivers: out };

@@ -2,7 +2,7 @@
 import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { errorText, money, type AdminTripDetail, type AdminTripRow, type AdminTripSearch } from "@transpo/client";
+import { driverNumber, errorText, money, type AdminTripDetail, type AdminTripRow, type AdminTripSearch } from "@transpo/client";
 import { adminClient } from "../api";
 import { DispatchCard } from "./dispatch";
 import { tag, useLang } from "../i18n";
@@ -92,7 +92,7 @@ function TripsSearch() {
                 <td>{when(t.requested_at)}</td>
                 <td><code>{t.id.slice(0, 8)}</code><br /><span className="sub">{t.service_type === "taxi" ? tt.common.taxi : tt.common.parcelShort}</span></td>
                 <td>{t.rider_name ?? "—"}<br /><span className="sub">{t.rider_phone ?? ""}</span></td>
-                <td>{t.driver_name ?? "—"}<br /><span className="sub">{t.driver_phone ?? ""}</span></td>
+                <td>{t.driver_number != null ? <strong>#{driverNumber(t.driver_number)} </strong> : null}{t.driver_name ?? "—"}<br /><span className="sub">{t.driver_phone ?? ""}</span></td>
                 <td>{t.pickup_address ?? "—"}<br /><span className="sub">→ {t.dropoff_address ?? "—"}</span></td>
                 <td>{t.charged_cents != null ? $(t.charged_cents) : <span className="sub">{x.est} {$(t.estimate_cents)}</span>}
                   {t.refunded_cents ? <><br /><span className="sub">{x.refundedShort} {$(t.refunded_cents)}</span></> : null}</td>
@@ -137,7 +137,7 @@ function TripPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
         <p>{x.requestedAt(when(t.requested_at), t.scheduled_for ? when(t.scheduled_for) : null)}<br />
           {x.startedAt(when(t.started_at))} · {t.cancelled_at ? x.cancelledAt(when(t.cancelled_at)) : x.completedAt(when(t.completed_at))}</p>
         <p><strong>{x.rider}</strong> {t.rider_name ?? "—"} {t.rider_phone ?? ""} · <Link href={`/trips?rider=${t.rider_id}`}>{x.theirTrips}</Link><br />
-          <strong>{x.driver}</strong> {t.driver_name ?? "—"} {t.driver_phone ?? ""}{t.driver_id ? <> · <Link href={`/trips?driver=${t.driver_id}`}>{x.theirTrips}</Link></> : null}</p>
+          <strong>{x.driver}</strong> {t.driver_number != null ? `#${driverNumber(t.driver_number)} ` : ""}{t.driver_name ?? "—"} {t.driver_phone ?? ""}{t.driver_id ? <> · <Link href={`/trips?driver=${t.driver_id}`}>{x.theirTrips}</Link></> : null}</p>
       </div>
       <div className="card">
         <h2>{x.price}</h2>

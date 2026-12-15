@@ -13,7 +13,7 @@ import { driverRatingSql, summary } from './ratings';
  *                                         accepted, online hours, recent trips, earnings by month and payouts (not for
  *                                         dispatch), staff notes, status history and audit trail
  *   POST   /v1/admin/drivers/:id/notes    { note } a staff note on the driver (every staff role)
- *   PATCH  /v1/admin/drivers/:id/profile  corrects name, language, area, class, vehicle type, taxi rights, CTQ register,
+ *   PATCH  /v1/admin/drivers/:id/profile  corrects driver ID (fleet number), name, language, area, class, vehicle type, taxi rights, CTQ register,
  *                                         conditions checked, licence file, GST and QST numbers (admins only, logged)
  *   PUT    /v1/admin/drivers/:id/vehicle  enters or corrects the driver's car (admins only, logged)
  *   POST   /v1/admin/users/:id/disable    blocks sign-in and ends every session (reason kept in the log)
@@ -50,6 +50,8 @@ const blank = (v: unknown) => (typeof v === 'string' && v.trim() === '' ? null :
 const taxNo = (re: RegExp) => z.preprocess(blank, z.string().trim().regex(re).transform((v) => v.replace(/\s+/g, '').toUpperCase()).nullable().optional());
 /** What staff may correct on a driver's profile (PATCH: only the fields sent change). */
 const ProfilePatch = z.object({
+  /** Driver ID / roof-light number (00, 07, 123...). Must be free. */
+  fleet_number: z.number().int().min(0).max(9999).optional(),
   full_name: z.string().trim().min(1).max(120).optional(),
   locale: z.enum(['fr-CA', 'en-CA']).optional(),
   /** Jurisdiction code of the driver's home area, e.g. CA-QC-GATINEAU; null = none. */
@@ -79,7 +81,7 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool; o
     const { id } = Id.parse(req.params);
     const d = (await db.query(
       `SELECT d.id, d.user_id, u.full_name, u.phone_e164 AS phone, u.email, u.locale, u.disabled_at, u.created_at AS user_created_at,
-              d.driver_class, d.vehicle_type, d.passenger_seats, d.status, d.taxi_approved, d.can_deliver_parcel, d.active_mode, d.created_at, d.tax_remitter,
+              d.fleet_number, d.driver_class, d.vehicle_type, d.passenger_seats, d.status, d.taxi_approved, d.can_deliver_parcel, d.active_mode, d.created_at, d.tax_remitter,
               d.gst_hst_number, d.qst_number, d.licence_file_number, d.registered_at, d.struck_off_at, d.conditions_verified_at,
               d.current_vehicle_id, j.code AS home_jurisdiction,
               (SELECT max(last_used_at) FROM auth_sessions a WHERE a.user_id = d.user_id AND a.app_role = 'driver') AS last_seen_at
@@ -269,14 +271,14 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool; o
     try {
       await client.query('BEGIN');
       const cur = (await client.query(
-        `SELECT d.user_id, u.full_name, u.locale, j.code AS home_jurisdiction, d.driver_class, d.vehicle_type, d.taxi_approved, d.active_mode,
+        `SELECT d.user_id, d.fleet_number, u.full_name, u.locale, j.code AS home_jurisdiction, d.driver_class, d.vehicle_type, d.taxi_approved, d.active_mode,
                 d.can_deliver_parcel, d.registered_at, d.struck_off_at, d.conditions_verified_at, d.licence_file_number, d.gst_hst_number, d.qst_number
            FROM drivers d JOIN users u ON u.id = d.user_id LEFT JOIN jurisdictions j ON j.id = d.home_jurisdiction_id
           WHERE d.id = $1 AND d.deleted_at IS NULL FOR UPDATE OF d`, [id])).rows[0];
       if (!cur) { await client.query('ROLLBACK'); return reply.status(404).send({ error: 'driver_not_found' }); }
 
       const was = {
-        full_name: cur.full_name, locale: cur.locale, home_jurisdiction: cur.home_jurisdiction, driver_class: cur.driver_class,
+        fleet_number: cur.fleet_number as number | null, full_name: cur.full_name, locale: cur.locale, home_jurisdiction: cur.home_jurisdiction, driver_class: cur.driver_class,
         vehicle_type: cur.vehicle_type, taxi_approved: cur.taxi_approved, in_register: !!cur.registered_at && !cur.struck_off_at,
         conditions_checked: !!cur.conditions_verified_at, licence_file_number: cur.licence_file_number,
         gst_hst_number: cur.gst_hst_number, qst_number: cur.qst_number,
@@ -288,6 +290,12 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool; o
       if (next.taxi_approved && !taxiPossible) {
         if (b.taxi_approved) { await client.query('ROLLBACK'); return reply.status(409).send({ error: 'taxi_not_possible' }); }
         next.taxi_approved = false;
+      }
+      if (next.fleet_number !== was.fleet_number) {
+        const holder = (await client.query(
+          `SELECT coalesce(u.full_name, u.phone_e164) AS name FROM drivers d JOIN users u ON u.id = d.user_id
+            WHERE d.fleet_number = $1 AND d.id <> $2 AND d.deleted_at IS NULL`, [next.fleet_number, id])).rows[0];
+        if (holder) { await client.query('ROLLBACK'); return reply.status(409).send({ error: 'fleet_number_taken', detail: holder.name ?? '' }); }
       }
       let jurisdictionId: string | null = null;
       if (next.home_jurisdiction) {
@@ -305,7 +313,7 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool; o
       const mode = next.taxi_approved || !['taxi', 'both'].includes(cur.active_mode) ? cur.active_mode
         : cur.active_mode === 'both' && cur.can_deliver_parcel ? 'parcel' : 'offline';
       await client.query(
-        `UPDATE drivers SET home_jurisdiction_id = $2, driver_class = $3, vehicle_type = $4, taxi_approved = $5, active_mode = $6,
+        `UPDATE drivers SET fleet_number = $14, home_jurisdiction_id = $2, driver_class = $3, vehicle_type = $4, taxi_approved = $5, active_mode = $6,
                 licence_file_number = $7, gst_hst_number = $8, qst_number = $9,
                 registered_at = CASE WHEN NOT $10::boolean THEN registered_at
                                      WHEN $11::boolean THEN (CASE WHEN struck_off_at IS NOT NULL OR registered_at IS NULL THEN now() ELSE registered_at END)
@@ -317,12 +325,13 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool; o
                                               WHEN $13::boolean THEN COALESCE(conditions_verified_at, now()) ELSE NULL END
           WHERE id = $1`,
         [id, jurisdictionId, next.driver_class, next.vehicle_type, next.taxi_approved, mode, next.licence_file_number, next.gst_hst_number,
-          next.qst_number, 'in_register' in changes, next.in_register, 'conditions_checked' in changes, next.conditions_checked]);
+          next.qst_number, 'in_register' in changes, next.in_register, 'conditions_checked' in changes, next.conditions_checked, next.fleet_number]);
       await logDriverEvent(client, id, a.userId, 'profile_updated', { changes }, reason);
       await client.query('COMMIT');
       changed = Object.keys(changes);
     } catch (e) {
       await client.query('ROLLBACK');
+      if ((e as { code?: string }).code === '23505') return reply.status(409).send({ error: 'fleet_number_taken', detail: '' });
       throw e;
     } finally {
       client.release();

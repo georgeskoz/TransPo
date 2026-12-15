@@ -201,6 +201,30 @@ describe.skipIf(!url)('admin people tools (PostGIS)', () => {
     expect(carEvents[0].detail.changes).toEqual({ model_year: { from: 2022, to: 2023 }, colour: { from: 'Grey', to: 'Black' } });
   });
 
+  it('gives each driver an ID (fleet number) staff can change, refusing one already taken', async () => {
+    const mine = (await db.query(`SELECT fleet_number FROM drivers WHERE id = $1`, [DRIVER])).rows[0].fleet_number;
+    expect(Number.isInteger(mine)).toBe(true);
+    const taken = (await db.query(`SELECT fleet_number FROM drivers WHERE id <> $1 AND deleted_at IS NULL AND fleet_number IS NOT NULL LIMIT 1`, [DRIVER])).rows[0];
+    const path = `/v1/admin/drivers/${DRIVER}/profile`;
+    // A free number well above the ones handed out, like a dome already painted.
+    const free = (await db.query(`SELECT coalesce(max(fleet_number), 0) + 500 AS n FROM drivers`)).rows[0].n;
+    expect((await call('PATCH', path, h.admin, { fleet_number: free })).json().changed).toEqual(['fleet_number']);
+    let p = (await call('GET', `/v1/admin/drivers/${DRIVER}`)).json();
+    expect(p.driver.fleet_number).toBe(free);
+    expect(p.audit.find((e: any) => e.kind === 'profile_updated').detail.changes.fleet_number).toEqual({ from: mine, to: free });
+    expect((await call('GET', '/v1/admin/drivers')).json().find((d: any) => d.id === DRIVER).fleet_number).toBe(free);
+    // Trip search by "#NNN" finds this driver's trip.
+    expect((await call('GET', `/v1/admin/trips?q=%23${free}`)).json().trips.map((t: any) => t.id)).toContain(TRIP);
+    expect((await call('GET', `/v1/admin/trips?q=%23${free}`)).json().trips[0].driver_number).toBe(free);
+    if (taken) {
+      expect((await call('PATCH', path, h.admin, { fleet_number: taken.fleet_number })).json()).toMatchObject({ error: 'fleet_number_taken' });
+    }
+    // The number goes back to being free when it changes; a new driver takes the lowest free number.
+    await call('PATCH', path, h.admin, { fleet_number: mine });
+    p = (await call('GET', `/v1/admin/drivers/${DRIVER}`)).json();
+    expect(p.driver.fleet_number).toBe(mine);
+  });
+
   it('only super admins manage staff; a new person gets a temporary password, shown once', async () => {
     const list = (await call('GET', '/v1/admin/staff', h.reviewer)).json();
     expect(list.map((s: any) => s.email)).toEqual(expect.arrayContaining([EMAIL.admin, EMAIL.reviewer]));
