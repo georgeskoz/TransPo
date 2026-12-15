@@ -23,6 +23,7 @@ export function OfferCard({ offer, s, locale, onRespond }: { offer: LiveOffer; s
       <Row label={s.from} value={offer.trip.pickup_address ?? fmt(offer.trip.pickup)} />
       <Row label={s.to} value={offer.trip.dropoff_address ?? fmt(offer.trip.dropoff)} />
       <Row label={s.etaMinutes} value={`${Math.max(1, Math.round(offer.eta_sec / 60))} ${s.minutes}`} />
+      {offer.trip.passengers ? <Row strong label={s.passengers} value={s.passengerCount(offer.trip.passengers)} /> : null}
       {offer.trip.rider_rating ? <RatingBadge label={s.riderRating} rating={offer.trip.rider_rating} s={s} locale={locale} /> : null}
       {offer.trip.parcel ? <ParcelBadges p={offer.trip.parcel} s={s} /> : null}
       {offer.trip.payout_cents != null ? <Row strong label={taxi ? `${s.earnings} (${s.estimate.toLowerCase()})` : s.earnings} value={money(offer.trip.payout_cents, locale)} /> : null}
@@ -33,6 +34,20 @@ export function OfferCard({ offer, s, locale, onRespond }: { offer: LiveOffer; s
     </Card>
   );
 }
+
+/** Seconds left until an ISO time, ticking every second (0 once it has passed; null without a time). */
+function useSecondsLeft(iso: string | undefined): number | null {
+  const left = () => (iso ? Math.max(0, Math.ceil((new Date(iso).getTime() - Date.now()) / 1000)) : null);
+  const [v, setV] = useState(left);
+  useEffect(() => {
+    setV(left());
+    if (!iso) return;
+    const t = setInterval(() => setV(left()), 1000);
+    return () => clearInterval(t);
+  }, [iso]);
+  return v;
+}
+const mmss = (sec: number) => `${Math.floor(sec / 60)}:${String(sec % 60).padStart(2, '0')}`;
 
 const STEP_LABEL = { arrived: 'stepArrived', in_progress: 'stepStartTaxi', picked_up: 'stepPickedUp' } as const;
 
@@ -75,6 +90,9 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel }: {
   const hasProof = (pinAllowed && pin.length === 4) || (photoAllowed && !!photo);
   const label = step === 'completed' ? (taxi ? s.stepCompleteTaxi : s.stepDeliver) : step ? s[STEP_LABEL[step]] : '';
   const beforePickup = trip.status === 'matched' || trip.status === 'arrived';
+  // No-show clock: starts at "Arrived" (5 min by default); the No-show button turns on when it ends.
+  const noShowLeft = useSecondsLeft(trip.status === 'arrived' ? trip.no_show_at : undefined);
+  const noShowReady = trip.status === 'arrived' && (noShowLeft == null || noShowLeft === 0);
   const headedTo = beforePickup ? trip.pickup : trip.dropoff;
 
   const explain = (e: unknown) => {
@@ -121,6 +139,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel }: {
       <Row label={s.pickupAt} value={trip.pickup_address ?? fmt(trip.pickup)} />
       <Row label={s.to} value={trip.dropoff_address ?? fmt(trip.dropoff)} />
       {trip.parcel ? <ParcelBadges p={trip.parcel} s={s} /> : null}
+      {trip.passengers ? <Row strong label={s.passengers} value={s.passengerCount(trip.passengers)} /> : null}
       {trip.parcel?.recipient_name ? <Row label={s.recipient} value={trip.parcel.recipient_name} /> : null}
       {trip.rider_rating && beforePickup ? <RatingBadge label={s.riderRating} rating={trip.rider_rating} s={s} locale={locale} /> : null}
       {/* Show the instructions for the stop the courier is heading to. */}
@@ -145,7 +164,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel }: {
         // Before pickup the driver can drop the trip, with a reason. No-show only once arrived.
         <CancelReasonPicker
           title={s.driverCancelWhy}
-          reasons={driverReasonsFor(trip.status).map((code) => ({ code, label: s.cancelReasons.driver[code] }))}
+          reasons={driverReasonsFor(trip.status, noShowReady).map((code) => ({ code, label: s.cancelReasons.driver[code] }))}
           hint={(code) => (code ? (driverCancelEndsTrip(code) ? s.driverCancelEnds : s.driverCancelRedispatch) : undefined)}
           noteLabel={s.cancelNote} noteOptionalLabel={s.cancelNoteOptional} confirmLabel={s.driverCancel} keepLabel={s.keepTrip}
           pickReasonText={s.cancelPickReason} noteNeededText={s.cancelNoteNeeded}
@@ -159,6 +178,16 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel }: {
           {trip.dispatch_charge_cents ? <Row label={s.outOfCityCharge} value={`+ ${money(trip.dispatch_charge_cents, locale)}`} /> : null}
           {trip.queued ? <Banner tone="info" text={s.queuedTrip} /> : null}
           {step && !trip.queued ? <Button title={label} onPress={go} loading={busy} disabled={delivering && !hasProof} /> : null}
+          {trip.status === 'arrived' && noShowLeft != null && noShowLeft > 0 ? (
+            <View style={{ gap: 4 }}>
+              <Text style={{ fontWeight: '700' }}>{s.noShowIn} {mmss(noShowLeft)}</Text>
+              <Text style={{ color: colors.muted }}>{s.noShowHint}</Text>
+            </View>
+          ) : null}
+          {trip.status === 'arrived' && noShowReady && trip.no_show_at ? (
+            <Button variant="secondary" title={s.noShowNow} onPress={() => { void cancel('rider_no_show'); }} disabled={busy} />
+          ) : null}
+          {trip.status === 'arrived' && taxi ? <Text style={{ color: colors.muted }}>{s.tooManyHint}</Text> : null}
           {beforePickup ? <Button variant="secondary" title={s.driverCancel} onPress={() => { setError(undefined); setCancelling(true); }} disabled={busy} /> : null}
         </>
       )}

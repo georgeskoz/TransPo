@@ -95,6 +95,11 @@ describe.skipIf(!url)('cancellation reasons (PostGIS)', () => {
     expect((await post('b', `/v1/trips/${T.aboard}/driver-cancel`, { reason: 'rider_asked' })).statusCode).toBe(409); // rider aboard
     expect((await post('rider', `/v1/trips/${T.noShow}/driver-cancel`, { reason: 'rider_asked' })).statusCode).toBe(403);
     expect((await post('a', `/v1/trips/${T.noShow}/status`, { status: 'arrived' })).statusCode).toBe(200);
+    // The rider gets the no-show wait (5 min by default) before the driver can end the trip.
+    const early = await post('a', `/v1/trips/${T.noShow}/driver-cancel`, { reason: 'rider_no_show' });
+    expect(early.statusCode).toBe(409);
+    expect(early.json().error).toBe('no_show_too_early');
+    await db.query(`UPDATE trips SET arrived_at = now() - interval '6 minutes' WHERE id = $1`, [T.noShow]);
     const r = await post('a', `/v1/trips/${T.noShow}/driver-cancel`, { reason: 'rider_no_show' });
     expect(r.statusCode).toBe(200);
     expect(r.json()).toMatchObject({ outcome: 'cancelled', status: 'cancelled' });

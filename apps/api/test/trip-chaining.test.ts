@@ -163,6 +163,8 @@ describe.skipIf(!url)('taxi trip chaining (PostGIS + websockets)', () => {
     expect(loc.eta_sec).toBeGreaterThan(150);
 
     // One passenger at a time: B can't start before A's drop-off.
+    // Its late-driver clock waits for that drop-off too.
+    expect((await db.query(`SELECT matched_at IS NOT NULL AS m, transit_started_at FROM trips WHERE id = $1`, [b.id])).rows[0]).toEqual({ m: true, transit_started_at: null });
     const early = await post(`/v1/trips/${b.id}/status`, { status: 'arrived' }, DRIVER);
     expect(early.statusCode).toBe(409);
     expect(early.json().error).toBe('finish_current_trip');
@@ -177,6 +179,7 @@ describe.skipIf(!url)('taxi trip chaining (PostGIS + websockets)', () => {
     expect((await post(`/v1/trips/${a.id}/status`, { status: 'completed' }, DRIVER)).statusCode).toBe(200);
     const freed = await riderB.next((m) => m.type === 'trip' && m.trip.id === b.id && m.trip.status === 'matched');
     expect(freed.trip.queued).toBeUndefined();
+    expect((await db.query(`SELECT transit_started_at IS NOT NULL AS started FROM trips WHERE id = $1`, [b.id])).rows[0].started).toBe(true);
     expect((await post(`/v1/trips/${b.id}/status`, { status: 'arrived' }, DRIVER)).statusCode).toBe(200);
   });
 

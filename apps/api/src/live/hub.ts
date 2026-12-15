@@ -11,7 +11,7 @@ import { KvDriverStore } from './driver-store';
 
 /** Driver fields that come from the database (everything but position and live trip load). */
 export type DriverProfileState = Pick<DriverState,
-  'driver_id' | 'can_drive_taxi' | 'can_deliver_parcel' | 'active_mode' | 'permits' | 'capacity_units' | 'acceptance_rate'>;
+  'driver_id' | 'can_drive_taxi' | 'can_deliver_parcel' | 'active_mode' | 'permits' | 'capacity_units' | 'acceptance_rate' | 'passenger_seats'>;
 
 export const SIZE_UNITS = { small: 1, medium: 2, large: 4 } as const;
 export const VEHICLE_CAPACITY: Record<string, number> = { car: 6, suv_van: 10, ebike_scooter: 2, bicycle: 2 };

@@ -11,6 +11,7 @@ import { staffMay } from './staff-access';
 import { DocumentError, persistDocuments } from './documents';
 import type { ObjectStore } from './storage';
 import { parcelTier } from '@transpo/pricing';
+import { MAX_SEATS } from '@transpo/dispatch';
 import { ParcelBody, needsPin, newTrackingToken, recipientText, toE164, trackingUrl, type TextSender } from './parcels';
 import type { PaymentsService } from './payments/service';
 
@@ -28,12 +29,16 @@ const TripBody = z.object({
   pickup_address: z.string().max(300).optional(),
   dropoff_address: z.string().max(300).optional(),
   scheduled_for: z.string().datetime().optional(),
+  /** Taxi party size. 5 or more is offered only to vehicles with that many seats; the fare doesn't change. */
+  passengers: z.number().int().min(1).max(MAX_SEATS).optional(),
   parcel: ParcelBody.optional(),
 }).passthrough();
 
 const NewDriverBody = z.object({
   driver_class: z.enum(['taxi_and_delivery', 'delivery_only']),
   vehicle_type: z.enum(['car', 'suv_van', 'ebike_scooter', 'bicycle']).default('car'),
+  /** Vans and 6+ seat vehicles: passenger seats (riders with larger parties are matched on it). */
+  passenger_seats: z.number().int().min(1).max(MAX_SEATS).optional(),
 });
 
 const SubmissionBody = z.object({
@@ -80,10 +85,10 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
         `INSERT INTO trips (service_type, customer_id, jurisdiction_id, tariff_id, tax_profile_id, pickup_point, dropoff_point,
                             pickup_address, dropoff_address, scheduled_for, quote, distance_m, fare_cents, fees_cents,
                             tax_breakdown, tip_cents, total_cents, platform_fee_cents, operator_type, conditions,
-                            market_setting_id, operator_code)
+                            market_setting_id, operator_code, passengers)
          VALUES ($1, $2, $3, $4, $5, ST_MakePoint($6, $7)::geography, ST_MakePoint($8, $9)::geography,
-                 $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)
-         RETURNING id, service_type, status, total_cents, pickup_address, dropoff_address, requested_at`,
+                 $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
+         RETURNING id, service_type, status, total_cents, pickup_address, dropoff_address, requested_at, passengers`,
         [
           body.service_type, userId, p.chain[0]!.id, p.tariff.id, p.tax.ids[0],
           body.pickup.lng, body.pickup.lat, body.dropoff.lng, body.dropoff.lat,
@@ -91,7 +96,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
           p.q.fare_cents, p.q.fees.reduce((a, f) => a + f.amount_cents, 0),
           Object.fromEntries(p.q.taxes.map((t) => [t.code, t.amount_cents])), p.q.tip_cents, p.q.total_cents,
           p.q.driver_payout.platform_fee_cents, body.service_type === 'taxi' ? 'taxi' : body.operator_type, body.conditions,
-          p.market.id, p.market.operator?.code ?? null,
+          p.market.id, p.market.operator?.code ?? null, body.service_type === 'taxi' ? body.passengers ?? null : null,
         ],
       );
       trip = rows[0];
@@ -156,7 +161,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     if (!me) return reply;
     const id = me.driverId;
     const { rows } = await db.query(
-      `SELECT id, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type
+      `SELECT id, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type, passenger_seats
          FROM drivers WHERE id = $1`, [id]);
     return rows[0] ?? reply.status(404).send({ error: 'driver_not_found' });
   });
@@ -169,10 +174,12 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     if (body.driver_class === 'taxi_and_delivery' && (body.vehicle_type === 'ebike_scooter' || body.vehicle_type === 'bicycle')) {
       return reply.status(400).send({ error: 'taxi_needs_car' });
     }
+    // Seats only mean something for cars and vans; a standard car (4) is stored as null.
+    const seats = body.vehicle_type === 'car' || body.vehicle_type === 'suv_van' ? body.passenger_seats ?? null : null;
     const { rows } = await db.query(
-      `INSERT INTO drivers (user_id, driver_class, vehicle_type) VALUES ($1, $2, $3) ON CONFLICT (user_id) DO NOTHING
-       RETURNING id, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type`,
-      [me.userId, body.driver_class, body.vehicle_type]);
+      `INSERT INTO drivers (user_id, driver_class, vehicle_type, passenger_seats) VALUES ($1, $2, $3, $4) ON CONFLICT (user_id) DO NOTHING
+       RETURNING id, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type, passenger_seats`,
+      [me.userId, body.driver_class, body.vehicle_type, seats]);
     return rows[0] ? reply.status(201).send(rows[0]) : reply.status(409).send({ error: 'driver_exists' });
   });
 

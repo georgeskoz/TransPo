@@ -7,3 +7,4 @@ export * from './offers';
 export * from './trip-status';
 export * from './supply';
 export * from './cancel-reasons';
+export * from './pickup-rules';

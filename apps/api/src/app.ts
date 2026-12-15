@@ -5,7 +5,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import pg from 'pg';
 import { z } from 'zod';
 import { blendTariff, expressSurcharge, feeRuleFor, mergeTaxRules, poweredByLine, type MarketSettings, meterByPeriod, meterEstimateRange, meterHoldCents, partsByTime, periodKeyAt, quote, selectTariff, tariffAt, withDispatchCharge, type TariffProfile } from '@transpo/pricing';
-import { availableCouriers, taxiLicensingFromEnv, taxiPermitRules, type LatLng } from '@transpo/dispatch';
+import { MAX_SEATS, availableCouriers, taxiLicensingFromEnv, taxiPermitRules, type LatLng } from '@transpo/dispatch';
 import { demandSurge, parcelTier, MAX_PARCEL_KG, type DemandSnapshot } from '@transpo/pricing';
 import { checkTrackingBaseUrl, registerParcels, textSenderFromEnv, type TextSender } from './parcels';
 import { registerTrackingPage } from './tracking-page';
@@ -66,6 +66,8 @@ const QuoteBody = z.object({
 });
 
 const ModeBody = z.object({ mode: z.enum(['offline', 'taxi', 'parcel', 'both']) });
+/** Passenger seats of the driver's vehicle; null = standard car (4). */
+const SeatsBody = z.object({ passenger_seats: z.number().int().min(1).max(MAX_SEATS).nullable() });
 
 const OnboardingQuery = z.object({
   lat: z.coerce.number(),
@@ -521,6 +523,21 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     await qcBilling.shiftChanged(driverId, mode !== 'offline');
     await live.dispatcher.refreshDriver(driverId);
     return updated;
+  });
+
+  // ---------------------------------------------------------------- vehicle seats
+  // Vans and 6+ seat vehicles tag their passenger seats, so riders with a party of 5+ are matched to them.
+  app.post('/v1/drivers/me/seats', async (req, reply) => {
+    const me = await requireDriver(req, reply, opts.db);
+    if (!me) return reply;
+    const body = SeatsBody.safeParse(req.body);
+    if (!body.success) return reply.status(400).send({ error: 'seats_invalid' });
+    const { rows } = await opts.db.query(
+      `UPDATE drivers SET passenger_seats = $2 WHERE id = $1 AND vehicle_type IN ('car', 'suv_van') RETURNING passenger_seats`,
+      [me.driverId, body.data.passenger_seats]);
+    if (!rows.length) return reply.status(409).send({ error: 'seats_need_car' });
+    await live.dispatcher.refreshDriver(me.driverId);
+    return { passenger_seats: rows[0].passenger_seats };
   });
 
   // ---------------------------------------------------------------- driver accounts (staff)

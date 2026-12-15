@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import {
-  CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, DEFAULT_CONFIG, chainDropoff, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, dispatchParcel, dispatchTaxi, taxiLicensingFromEnv, taxiPermitRules,
+  CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, DEFAULT_CONFIG, chainDropoff, noShowAllowedAt, pickupRules, seatsNeeded, fitsParty, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, dispatchParcel, dispatchTaxi, taxiLicensingFromEnv, taxiPermitRules,
   type DispatchConfig, type TaxiLicensingConfig, type DispatchOutcome, type DriverStateStore,
 } from '@transpo/dispatch';
 import { allPermitsVerified } from '@transpo/onboarding';
@@ -57,7 +57,24 @@ export interface TripRow {
   queued?: boolean;
   /** Out-of-city dispatch charge applied at matching, if any. */
   dispatch_charge?: DispatchCharge | null;
+  /** Taxi party size booked (null = standard party). */
+  passengers?: number | null;
+  /** Late-driver flag (0-2) and the no-show clock, see pickup-rules.ts. */
+  delay_level?: number;
+  transit_started_at?: Date | null;
+  arrived_at?: Date | null;
+  /** Market pickup rules the trip was booked under (raw JSON; read with pickupRules()). */
+  pickup_rules?: Record<string, unknown> | null;
+  /** Latest cancel reason, once cancelled. */
+  cancel_reason?: string | null;
 }
+
+/**
+ * Columns reset whenever a driver is (re)assigned: the late clock starts now, unless the driver is
+ * still finishing a ride (chained), when it starts at that drop-off.
+ */
+export const matchedSql = (chained: boolean) =>
+  `matched_at = now(), transit_started_at = ${chained ? 'NULL' : 'now()'}, arrived_at = NULL, delay_level = 0, delay_flagged_at = NULL`;
 
 const TRIP_SQL = `
   SELECT t.id, t.service_type, t.status, t.customer_id, t.driver_id,
@@ -67,7 +84,9 @@ const TRIP_SQL = `
          (t.quote->'driver_payout'->>'net_to_driver_cents')::int AS payout_cents,
          COALESCE(p.tier, p.size) AS parcel_size, p.is_express, p.recipient_name, p.instructions,
          p.pickup_instructions, p.proof_required, p.is_heavy, p.pod_method, p.delivered_at,
-         t.charged_cents, t.cancelled_by, t.dispatch_charge,
+         t.charged_cents, t.cancelled_by, t.dispatch_charge, t.passengers, t.delay_level, t.transit_started_at, t.arrived_at,
+         (SELECT pickup_rules FROM market_settings WHERE id = t.market_setting_id) AS pickup_rules,
+         CASE WHEN t.status = 'cancelled' THEN (SELECT c.reason FROM trip_cancellations c WHERE c.trip_id = t.id ORDER BY c.created_at DESC LIMIT 1) END AS cancel_reason,
          (SELECT status FROM payments WHERE trip_id = t.id AND kind = 'fare') AS fare_status,
          EXISTS (SELECT 1 FROM payments WHERE trip_id = t.id AND kind = 'tip') AS has_tip,
          CASE WHEN t.driver_id IS NOT NULL THEN ${driverRatingSql('t.driver_id')} END AS driver_rating,
@@ -97,6 +116,18 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
   if (audience === 'driver' && r.rider_rating != null) t.rider_rating = publicRating(r.rider_rating);
   if (audience === 'rider' && r.driver_id && r.driver_rating != null) t.driver_rating = publicRating(r.driver_rating);
   if (r.status === 'cancelled' && r.cancelled_by) t.cancelled_by = r.cancelled_by;
+  if (r.status === 'cancelled' && r.cancel_reason && r.cancelled_by === 'driver') t.cancel_reason = r.cancel_reason;
+  if (r.passengers) t.passengers = r.passengers;
+  const rules = pickupRules(r.pickup_rules as never);
+  // Late driver: the rider may take another driver or cancel at no charge.
+  if (r.status === 'matched' && r.delay_level) {
+    t.delay = { level: r.delay_level as 1 | 2, since: r.transit_started_at ? new Date(r.transit_started_at).toISOString() : null };
+  }
+  // No-show clock: both sides see when the wait ends.
+  if (r.status === 'arrived' && r.arrived_at) {
+    t.arrived_at = new Date(r.arrived_at).toISOString();
+    t.no_show_at = noShowAllowedAt(new Date(r.arrived_at), rules).toISOString();
+  }
   if (r.queued) t.queued = true;
   if (r.dispatch_charge?.amount_cents) t.dispatch_charge_cents = r.dispatch_charge.amount_cents;
   if (audience === 'rider' && r.driver_id && driverLocation !== undefined) t.driver_location = driverLocation;
@@ -186,6 +217,7 @@ export class Dispatcher {
       active_mode: d.active_mode,
       permits: [...permits],
       capacity_units: VEHICLE_CAPACITY[d.vehicle_type] ?? 6,
+      passenger_seats: d.passenger_seats ?? null,
       acceptance_rate: await this.acceptanceRate(driverId),
     };
   }
@@ -239,9 +271,10 @@ export class Dispatcher {
    * Why a driver can't take this trip when staff assign it by hand (null = they can): same rules as
    * automatic dispatch (approved, working mode, not disabled, free, and for taxis the pickup-side licence).
    */
-  async qualifies(row: TripRow, driverId: string): Promise<'driver_not_available' | 'driver_busy' | 'driver_no_permit' | null> {
+  async qualifies(row: TripRow, driverId: string): Promise<'driver_not_available' | 'driver_busy' | 'driver_no_permit' | 'driver_too_few_seats' | null> {
     const p = await this.loadProfile(driverId);
     if (!p) return 'driver_not_available';
+    if (row.service_type === 'taxi' && !fitsParty(p.passenger_seats, seatsNeeded(row.passengers))) return 'driver_too_few_seats';
     const disabled = (await this.db.query(`SELECT u.disabled_at FROM drivers d JOIN users u ON u.id = d.user_id WHERE d.id = $1`, [driverId])).rows[0]?.disabled_at;
     if (disabled) return 'driver_not_available';
     const taxi = row.service_type === 'taxi';
@@ -290,7 +323,7 @@ export class Dispatcher {
         if (!now || now.status !== 'requested') return null;
       }
       const outcome = row.service_type === 'taxi'
-        ? await dispatchTaxi({ trip_id: tripId, service_type: 'taxi', pickup, required_permits: required, alternative_permits: alternatives }, deps, cfg)
+        ? await dispatchTaxi({ trip_id: tripId, service_type: 'taxi', pickup, required_permits: required, alternative_permits: alternatives, min_seats: seatsNeeded(row.passengers) }, deps, cfg)
         : await dispatchParcel({
           trip_id: tripId, service_type: 'parcel', pickup, required_permits: [], parcel_id: tripId,
           dropoff: { lat: row.dropoff_lat, lng: row.dropoff_lng }, size_units: SIZE_UNITS[row.parcel_size ?? 'small'], is_express: !!row.is_express,
@@ -299,7 +332,7 @@ export class Dispatcher {
       if (outcome.status === 'matched') {
         await this.hub.store.unlock(outcome.driver_id, tripId);
         const { rows } = await this.db.query(
-          `UPDATE trips SET driver_id = $2, status = 'matched' WHERE id = $1 AND status = 'requested' RETURNING id`, [tripId, outcome.driver_id]);
+          `UPDATE trips SET driver_id = $2, status = 'matched', ${matchedSql(!!outcome.chained)} WHERE id = $1 AND status = 'requested' RETURNING id`, [tripId, outcome.driver_id]);
         if (!rows.length) {
           // Rider cancelled while the driver was accepting: free the driver.
           await this.hub.store.setActiveTrip(outcome.driver_id, (await this.hub.activeTrips(outcome.driver_id)).length ? 'parcel' : 'none');
