@@ -11,7 +11,7 @@ import { staffMay } from './staff-access';
 import { DocumentError, persistDocuments } from './documents';
 import type { ObjectStore } from './storage';
 import { parcelTier } from '@transpo/pricing';
-import { MAX_SEATS } from '@transpo/dispatch';
+import { MAX_SEATS, dispatchAt, scheduleError, schedulingRules, suggestPickup } from '@transpo/dispatch';
 import { ParcelBody, needsPin, newTrackingToken, recipientText, toE164, trackingUrl, type TextSender } from './parcels';
 import type { PaymentsService } from './payments/service';
 
@@ -28,7 +28,9 @@ const TripBody = z.object({
   dropoff: point,
   pickup_address: z.string().max(300).optional(),
   dropoff_address: z.string().max(300).optional(),
-  scheduled_for: z.string().datetime().optional(),
+  scheduled_for: z.string().datetime({ offset: true }).optional(),
+  /** Booked ride, "I want to be there at": the pickup time is worked out from the trip time (suggestPickup). */
+  arrive_by: z.string().datetime({ offset: true }).optional(),
   /** Taxi party size. 5 or more is offered only to vehicles with that many seats; the fare doesn't change. */
   passengers: z.number().int().min(1).max(MAX_SEATS).optional(),
   parcel: ParcelBody.optional(),
@@ -61,19 +63,44 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
   app.post('/v1/trips', async (req, reply) => {
     const me = requireRole(req, reply, 'rider');
     if (!me) return reply;
-    const userId = me.userId;
     if (deps.requireRiderEmail) {
       // The app asks for it at sign-up; older accounts are sent back to sign-up to add one.
-      const u = (await db.query(`SELECT email_verified_at FROM users WHERE id = $1`, [userId])).rows[0];
+      const u = (await db.query(`SELECT email_verified_at FROM users WHERE id = $1`, [me.userId])).rows[0];
       if (!u?.email_verified_at) return reply.status(403).send({ error: 'email_required' });
     }
-    const body = TripBody.parse(req.body);
-    if (body.service_type === 'parcel' && !body.parcel) return reply.status(400).send({ error: 'parcel_details_required' });
-    const p = await deps.price(req.body);
-    if ('error' in p) return reply.status(p.error.status).send(p.error.body);
+    const r = await createTrip(me.userId, req.body, null);
+    return reply.status(r.status).send(r.body);
+  });
+
+  /**
+   * Books a trip for a rider: by the rider in the app, or by staff on their behalf (`staffBy`, e.g. a
+   * phone booking for later). On-demand trips hold the card and go to dispatch now. Booked rides
+   * (scheduled_for) are checked against the market's booking window; the card is held and dispatch
+   * starts at the lead time before pickup (scheduled.ts), since a card hold doesn't last 30 days.
+   */
+  async function createTrip(userId: string, raw: unknown, staffBy: string | null): Promise<{ status: number; body: Record<string, any> }> {
+    const body = TripBody.parse(raw);
+    if (body.service_type === 'parcel' && !body.parcel) return { status: 400, body: { error: 'parcel_details_required' } };
+    if ((body.scheduled_for || body.arrive_by) && body.service_type !== 'taxi') return { status: 400, body: { error: 'scheduled_taxi_only' } };
+    const p = await deps.price(raw);
+    if ('error' in p) return { status: p.error.status, body: p.error.body };
+    let scheduled = body.scheduled_for ? new Date(body.scheduled_for) : null;
+    const arriveBy = body.arrive_by && !scheduled ? new Date(body.arrive_by) : null;
+    let startAt: Date | null = null;
+    if (scheduled || arriveBy) {
+      const rules = schedulingRules((await db.query(`SELECT scheduling FROM market_settings WHERE id = $1`, [p.market.id])).rows[0]?.scheduling);
+      if (arriveBy) scheduled = suggestPickup(arriveBy, p.route.duration_s, rules);
+      const bad = scheduleError(scheduled!, new Date(), rules);
+      if (bad) return { status: 400, body: { error: bad, min_ahead_min: rules.min_ahead_min, max_days: rules.max_days } };
+      startAt = dispatchAt(scheduled!, rules);
+    }
     // With payments on, a booking needs a saved card (402 no_payment_method otherwise).
     // Deliveries are charged on the parcel Stripe account when there is one, rides on the taxi account.
-    const card = deps.payments ? await deps.payments.defaultCard(userId, deps.payments.accountFor(body.service_type)) : null;
+    // Staff bookings for a rider without a card go ahead: the rider pays in the car.
+    const account = deps.payments?.accountFor(body.service_type);
+    const card = deps.payments
+      ? (staffBy ? await deps.payments.defaultCard(userId, account).catch(() => null) : await deps.payments.defaultCard(userId, account))
+      : null;
 
     const client = await db.connect();
     let trip: Record<string, any>;
@@ -85,18 +112,19 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
         `INSERT INTO trips (service_type, customer_id, jurisdiction_id, tariff_id, tax_profile_id, pickup_point, dropoff_point,
                             pickup_address, dropoff_address, scheduled_for, quote, distance_m, fare_cents, fees_cents,
                             tax_breakdown, tip_cents, total_cents, platform_fee_cents, operator_type, conditions,
-                            market_setting_id, operator_code, passengers)
+                            market_setting_id, operator_code, passengers, dispatch_at, booked_by, arrive_by)
          VALUES ($1, $2, $3, $4, $5, ST_MakePoint($6, $7)::geography, ST_MakePoint($8, $9)::geography,
-                 $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25)
-         RETURNING id, service_type, status, total_cents, pickup_address, dropoff_address, requested_at, passengers`,
+                 $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
+         RETURNING id, service_type, status, total_cents, pickup_address, dropoff_address, requested_at, passengers, scheduled_for, dispatch_at, arrive_by`,
         [
           body.service_type, userId, p.chain[0]!.id, p.tariff.id, p.tax.ids[0],
           body.pickup.lng, body.pickup.lat, body.dropoff.lng, body.dropoff.lat,
-          body.pickup_address ?? null, body.dropoff_address ?? null, body.scheduled_for ?? null, p.q, p.route.distance_m,
+          body.pickup_address ?? null, body.dropoff_address ?? null, scheduled, p.q, p.route.distance_m,
           p.q.fare_cents, p.q.fees.reduce((a, f) => a + f.amount_cents, 0),
           Object.fromEntries(p.q.taxes.map((t) => [t.code, t.amount_cents])), p.q.tip_cents, p.q.total_cents,
           p.q.driver_payout.platform_fee_cents, body.service_type === 'taxi' ? 'taxi' : body.operator_type, body.conditions,
           p.market.id, p.market.operator?.code ?? null, body.service_type === 'taxi' ? body.passengers ?? null : null,
+          startAt, staffBy, arriveBy,
         ],
       );
       trip = rows[0];
@@ -132,8 +160,9 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
       client.release();
     }
 
-    // Hold the upfront price on the rider's card before any driver is offered the trip.
-    if (deps.payments && card) {
+    // Hold the upfront price on the rider's card before any driver is offered the trip
+    // (booked rides: at dispatch time, see scheduled.ts).
+    if (deps.payments && card && !scheduled) {
       let pay;
       try {
         pay = await deps.payments.authorizeTrip(trip.id, card);
@@ -144,16 +173,16 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
       trip.payment = pay;
       if (pay.status === 'failed') {
         await db.query(`UPDATE trips SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'system' WHERE id = $1`, [trip.id]);
-        return reply.status(402).send({ error: 'payment_declined', trip_id: trip.id, ...pay });
+        return { status: 402, body: { error: 'payment_declined', trip_id: trip.id, ...pay } };
       }
       // 3-D Secure: the app completes it with client_secret, then calls /payment/confirm.
-      if (pay.status === 'requires_action') return reply.status(201).send(trip);
+      if (pay.status === 'requires_action') return { status: 201, body: trip };
     }
     notify?.().catch((e) => app.log.warn({ err: e, trip: trip.id }, 'recipient text failed'));
-    // Scheduled trips are dispatched later by a scheduler (not built yet); on-demand ones now.
-    if (!body.scheduled_for) deps.onTripCreated?.(trip.id);
-    return reply.status(201).send(trip);
-  });
+    // Booked rides go to dispatch at their lead time (scheduled.ts); on-demand ones now.
+    if (!scheduled) deps.onTripCreated?.(trip.id);
+    return { status: 201, body: trip };
+  }
 
   // ------------------------------------------------------------------ driver profile
   app.get('/v1/drivers/me', async (req, reply) => {
@@ -313,4 +342,6 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     }
     return { id: permit.id, verified_status: permit.verified_status, taxi_unlocked: taxiUnlocked };
   });
+
+  return { createTrip };
 }

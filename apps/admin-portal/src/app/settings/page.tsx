@@ -39,6 +39,7 @@ function useDescribe() {
     if ("express_rate" in o) return x.describeExpress(pct(Number(o.express_rate)));
     if ("valid_hours" in o) return x.describeInspection(!!o.required, Number(o.valid_hours));
     if ("nearby_m" in o) return x.describeNearby(Number(o.nearby_m));
+    if ("lead_min" in o) return x.describeScheduling(Number(o.lead_min), Number(o.min_ahead_min), Number(o.max_days));
     if ("no_show_wait_min" in o) return x.describePickupRules(Number(o.delay_warn_min), Number(o.delay_alert_min), Number(o.no_show_wait_min));
     if ("offer_timeout_sec" in o) return x.describeDispatch(Number(o.offer_timeout_sec), o.chain_enabled !== false, o.chain_radius_m == null ? null : Number(o.chain_radius_m), o.out_of_city_cents == null ? null : $(Number(o.out_of_city_cents)));
     if ("remitter" in o || "tax_remitter" in o || Object.keys(o).length === 0) {
@@ -109,6 +110,7 @@ export default function SettingsPage() {
           <RiderAlertsCard m={market} onSaved={done} onError={fail} />
           <DispatchCard m={market} onSaved={done} onError={fail} />
           <PickupRulesCard m={market} onSaved={done} onError={fail} />
+          <SchedulingCard m={market} onSaved={done} onError={fail} />
           <BrandCard m={market} onSaved={done} onError={fail} />
           {market.operator ? <OperatorCard m={market} onSaved={done} onError={fail} /> : null}
         </div>
@@ -436,6 +438,48 @@ function PickupRulesCard({ m, onSaved, onError }: CardProps) {
         <>
           <Reason value={reason} onChange={setReason} />
           <div className="row"><button onClick={save} disabled={busy || !delayOk || !waitOk}>{t.common.save}</button><button className="secondary" onClick={() => setV(init)}>{t.common.cancel}</button></div>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+/** Same limits and defaults as the API (SCHEDULING_LIMITS in packages/dispatch/src/pickup-rules.ts). */
+const SCHED_DEFAULTS = { lead_min: 60, min_ahead_min: 60, max_days: 30, reminder_min: 90, arrive_buffer_min: 30 };
+const SCHED_LIMITS = { lead_min: [15, 240], min_ahead_min: [15, 1440], max_days: [1, 90], reminder_min: [10, 1440], arrive_buffer_min: [0, 120] } as const;
+type SchedKey = keyof typeof SCHED_DEFAULTS;
+
+function SchedulingCard({ m, onSaved, onError }: CardProps) {
+  const { t, x } = useFmt();
+  const cur = { ...SCHED_DEFAULTS, ...m.scheduling };
+  const keys = Object.keys(SCHED_DEFAULTS) as SchedKey[];
+  const init = Object.fromEntries(keys.map((k) => [k, String(cur[k])])) as Record<SchedKey, string>;
+  const [v, setV] = useState(init);
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const n = Object.fromEntries(keys.map((k) => [k, Number(v[k])])) as Record<SchedKey, number>;
+  const ok = keys.every((k) => Number.isInteger(n[k]) && n[k] >= SCHED_LIMITS[k][0] && n[k] <= SCHED_LIMITS[k][1]) && n.min_ahead_min >= n.lead_min;
+  const labels: Record<SchedKey, string> = { lead_min: x.schedLead, min_ahead_min: x.schedAhead, max_days: x.schedDays, reminder_min: x.schedReminder, arrive_buffer_min: x.schedBuffer };
+  async function save() {
+    setBusy(true);
+    try {
+      await patch(m, { scheduling: n, reason: reason || undefined });
+      await onSaved(x.schedSaved(m.market));
+    } catch (e) { onError(e); } finally { setBusy(false); }
+  }
+  return (
+    <div className="card">
+      <h2>{x.schedTitle}</h2>
+      <p className="sub" style={{ marginBottom: 12 }}>{x.schedIntro}</p>
+      {keys.map((k) => (
+        <div className="field" key={k}><label htmlFor={`${m.market}-sched-${k}`}>{labels[k]}</label>
+          <input id={`${m.market}-sched-${k}`} inputMode="numeric" value={v[k]} onChange={(e) => setV({ ...v, [k]: e.target.value })} /></div>
+      ))}
+      {ok ? null : <p className="err">{x.schedRange}</p>}
+      {JSON.stringify(v) !== JSON.stringify(init) ? (
+        <>
+          <Reason value={reason} onChange={setReason} />
+          <div className="row"><button onClick={save} disabled={busy || !ok}>{t.common.save}</button><button className="secondary" onClick={() => setV(init)}>{t.common.cancel}</button></div>
         </>
       ) : null}
     </div>

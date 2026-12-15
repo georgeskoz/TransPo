@@ -67,6 +67,10 @@ export interface TripRow {
   pickup_rules?: Record<string, unknown> | null;
   /** Latest cancel reason, once cancelled. */
   cancel_reason?: string | null;
+  /** Booked ride: pickup time, arrival asked for, and whether dispatch has started. */
+  scheduled_for?: Date | null;
+  arrive_by?: Date | null;
+  dispatched_at?: Date | null;
 }
 
 /**
@@ -85,6 +89,7 @@ const TRIP_SQL = `
          COALESCE(p.tier, p.size) AS parcel_size, p.is_express, p.recipient_name, p.instructions,
          p.pickup_instructions, p.proof_required, p.is_heavy, p.pod_method, p.delivered_at,
          t.charged_cents, t.cancelled_by, t.dispatch_charge, t.passengers, t.delay_level, t.transit_started_at, t.arrived_at,
+         t.scheduled_for, t.arrive_by, t.dispatched_at,
          (SELECT pickup_rules FROM market_settings WHERE id = t.market_setting_id) AS pickup_rules,
          CASE WHEN t.status = 'cancelled' THEN (SELECT c.reason FROM trip_cancellations c WHERE c.trip_id = t.id ORDER BY c.created_at DESC LIMIT 1) END AS cancel_reason,
          (SELECT status FROM payments WHERE trip_id = t.id AND kind = 'fare') AS fare_status,
@@ -118,6 +123,12 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
   if (r.status === 'cancelled' && r.cancelled_by) t.cancelled_by = r.cancelled_by;
   if (r.status === 'cancelled' && r.cancel_reason && r.cancelled_by === 'driver') t.cancel_reason = r.cancel_reason;
   if (r.passengers) t.passengers = r.passengers;
+  if (r.scheduled_for) {
+    t.scheduled_for = new Date(r.scheduled_for).toISOString();
+    if (r.arrive_by) t.arrive_by = new Date(r.arrive_by).toISOString();
+    // Waiting for its dispatch time: not "looking for a driver" yet.
+    if (r.status === 'requested' && !r.dispatched_at) t.booked = true;
+  }
   const rules = pickupRules(r.pickup_rules as never);
   // Late driver: the rider may take another driver or cancel at no charge.
   if (r.status === 'matched' && r.delay_level) {

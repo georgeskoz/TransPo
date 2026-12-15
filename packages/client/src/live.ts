@@ -49,6 +49,10 @@ export interface LiveTrip {
   passengers?: number;
   /** Driver on the way and late: level 1 past the first threshold (12 min), 2 past the second (15 min). */
   delay?: { level: 1 | 2; since: string | null };
+  /** Booked ride: pickup time, the arrival asked for, and booked = waiting for its dispatch time (not searching yet). */
+  scheduled_for?: string;
+  arrive_by?: string;
+  booked?: boolean;
   /** After "Arrived": when, and when the no-show wait ends. */
   arrived_at?: string;
   no_show_at?: string;
@@ -179,7 +183,7 @@ export function applyTripMessage(trips: LiveTrip[], msg: LiveServerMessage): Liv
     // queued, dispatch_charge_cents, delay and the no-show clock are only sent while they apply: a message without them clears them.
     return trips.some((t) => t.id === msg.trip.id) ? trips.map((t) => (t.id === msg.trip.id ? {
       ...t, ...msg.trip, queued: msg.trip.queued, dispatch_charge_cents: msg.trip.dispatch_charge_cents,
-      delay: msg.trip.delay, arrived_at: msg.trip.arrived_at, no_show_at: msg.trip.no_show_at,
+      delay: msg.trip.delay, arrived_at: msg.trip.arrived_at, no_show_at: msg.trip.no_show_at, booked: msg.trip.booked,
     } : t)) : [msg.trip, ...trips];
   }
   if (msg.type === 'driver_location') {

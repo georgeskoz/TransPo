@@ -6,13 +6,15 @@ import { useApp } from './app-context';
 import { MapPreview } from './map';
 import { TipPrompt } from './tip';
 import { RatePrompt } from './rate';
+import { WhenPicker, whenText } from './when-picker';
 
 const CANCELLABLE = ['requested', 'matched', 'arrived'];
 const ON_THE_ROAD = ['matched', 'arrived', 'in_progress', 'picked_up'];
 
 /** Live status of one trip: searching, driver on the way (live on the map, with ETA), arrived, aboard, done. */
 export function TripTracker({ id }: { id: string }) {
-  const { s, api, live, liveConnected, trips, cancelTrip, newDriver, loadTrail, pushState, locale } = useApp();
+  const { s, api, live, liveConnected, trips, cancelTrip, newDriver, reschedule, loadTrail, pushState, locale } = useApp();
+  const [moving, setMoving] = useState<Date>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [asking, setAsking] = useState(false);
@@ -30,6 +32,13 @@ export function TripTracker({ id }: { id: string }) {
   }
   const canCancel = CANCELLABLE.includes(status);
   const late = status === 'matched' ? trip?.delay : undefined;
+  // Booked for later and not dispatched yet: show the time, let the rider change it.
+  const booked = status === 'requested' && trip?.booked && trip.scheduled_for ? trip : undefined;
+  async function saveTime() {
+    if (!moving) return;
+    setBusy(true); setError(undefined);
+    try { await reschedule(id, moving.toISOString()); setMoving(undefined); } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
+  }
   async function another() {
     setBusy(true); setError(undefined);
     try { await newDriver(id); } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
@@ -51,10 +60,23 @@ export function TripTracker({ id }: { id: string }) {
     <Card style={{ borderColor: tone, borderWidth: 2 }}>
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
         <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: tone }} />
-        <Text style={{ fontSize: 18, fontWeight: '800' }}>{s.tripStatus[status]}</Text>
+        <Text style={{ fontSize: 18, fontWeight: '800' }}>{booked ? s.bookedFor(whenText(booked.scheduled_for!, locale)) : s.tripStatus[status]}</Text>
       </View>
       {trip?.driver_rating && ON_THE_ROAD.includes(status) ? <RatingBadge label={s.driverRating} rating={trip.driver_rating} s={s} locale={locale} /> : null}
       {status === 'cancelled' && trip?.cancelled_by === 'driver' ? <Text style={{ color: colors.muted }}>{cancelledText}</Text> : null}
+      {booked ? (
+        <View style={{ gap: 8 }}>
+          {booked.arrive_by ? <Text>{s.arriveByLine(whenText(booked.arrive_by, locale))}</Text> : null}
+          <Text style={{ color: colors.muted }}>{s.bookedNote}</Text>
+          {moving ? (
+            <>
+              <WhenPicker value={moving} onChange={setMoving} s={s} locale={locale} />
+              <Button title={s.saveTime} onPress={saveTime} loading={busy} />
+              <Button variant="secondary" title={s.keepTrip} onPress={() => { setMoving(undefined); setError(undefined); }} />
+            </>
+          ) : <Button variant="secondary" title={s.changeTime} onPress={() => setMoving(new Date(booked.scheduled_for!))} />}
+        </View>
+      ) : null}
       {trip?.passengers && CANCELLABLE.includes(status) ? <Text style={{ color: colors.muted }}>{s.passengers} · {trip.passengers}</Text> : null}
       {waitLeft > 0 ? (
         <Text style={{ fontSize: 16, fontWeight: '700' }}>{s.riderWaitUntil} · {Math.floor(waitLeft / 60)}:{String(waitLeft % 60).padStart(2, '0')}</Text>

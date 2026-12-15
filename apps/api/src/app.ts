@@ -4,8 +4,9 @@ import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import pg from 'pg';
 import { z } from 'zod';
+import { registerScheduled } from './scheduled';
 import { blendTariff, expressSurcharge, feeRuleFor, mergeTaxRules, poweredByLine, type MarketSettings, meterByPeriod, meterEstimateRange, meterHoldCents, partsByTime, periodKeyAt, quote, selectTariff, tariffAt, withDispatchCharge, type TariffProfile } from '@transpo/pricing';
-import { MAX_SEATS, availableCouriers, taxiLicensingFromEnv, taxiPermitRules, type LatLng } from '@transpo/dispatch';
+import { MAX_SEATS, dispatchAt, scheduleError, schedulingRules, suggestPickup, availableCouriers, taxiLicensingFromEnv, taxiPermitRules, type LatLng } from '@transpo/dispatch';
 import { demandSurge, parcelTier, MAX_PARCEL_KG, type DemandSnapshot } from '@transpo/pricing';
 import { checkTrackingBaseUrl, registerParcels, textSenderFromEnv, type TextSender } from './parcels';
 import { registerTrackingPage } from './tracking-page';
@@ -116,7 +117,7 @@ export interface BuildOptions {
   demand?: (pickup: LatLng) => Promise<DemandSnapshot>;
 }
 
-export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnType<typeof registerLive>; payments: PaymentsService | null } {
+export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnType<typeof registerLive>; payments: PaymentsService | null; scheduled: ReturnType<typeof registerScheduled> } {
   const app = Fastify({ logger: opts.logger ?? false, trustProxy: process.env.TRUST_PROXY === '1' });
   const repo = new Repo(opts.db);
   const routing = opts.routes ? null : routingFromEnv(process.env, (m, e) => app.log.warn(e ?? {}, m));
@@ -355,8 +356,24 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
       // Taxis: the market's out-of-city dispatch charge, when set, shown as "may apply" (known once matched).
       ...(outOfCity ? { out_of_city_charge_cents: outOfCity } : {}),
       ...(p.tier ? { parcel_tier: { tier: p.tier.tier, heavy: p.tier.heavy, upgraded: p.tier.upgraded } } : {}),
+      // Booking for later: the pickup time (from "arrive by": trip time + margin) and whether it can be booked.
+      ...(body.service_type === 'taxi' ? await scheduleQuote(req.body, p.market.id ?? null, p.route.duration_s) : {}),
     };
   });
+
+  async function scheduleQuote(raw: unknown, marketId: string | null, durationS: number) {
+    const w = z.object({ scheduled_for: z.string().datetime({ offset: true }).optional(), arrive_by: z.string().datetime({ offset: true }).optional() }).safeParse(raw);
+    if (!w.success || (!w.data.scheduled_for && !w.data.arrive_by)) return {};
+    const rules = schedulingRules((await opts.db.query(`SELECT scheduling FROM market_settings WHERE id = $1`, [marketId])).rows[0]?.scheduling);
+    const pickup = w.data.scheduled_for ? new Date(w.data.scheduled_for) : suggestPickup(new Date(w.data.arrive_by!), durationS, rules);
+    return {
+      schedule: {
+        pickup_at: pickup.toISOString(), arrive_by: w.data.scheduled_for ? null : w.data.arrive_by!, trip_min: Math.round(durationS / 60),
+        buffer_min: w.data.scheduled_for ? null : rules.arrive_buffer_min, offers_at: dispatchAt(pickup, rules).toISOString(),
+        min_ahead_min: rules.min_ahead_min, max_days: rules.max_days, error: scheduleError(pickup, new Date(), rules),
+      },
+    };
+  }
 
   /** Waiting parcel requests and free couriers within ~3.5 km of a pickup. */
   async function measureDemand(at: LatLng): Promise<DemandSnapshot> {
@@ -384,7 +401,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   const live = registerLive(app, { db: opts.db, repo, store, options: { eta, ...opts.live, licensing: taxiLicensing, kv, prefix: livePrefix, onUnfulfilled: release }, notifier, payments });
   app.addHook('onClose', async () => { await live.hub.close(); if (!opts.live?.kv) await kv.close(); });
   const texts = opts.texts ?? textSenderFromEnv(process.env, (m) => app.log.info(m));
-  registerV2(app, {
+  const v2 = registerV2(app, {
     db: opts.db, repo, store, texts, payments, onTripCreated: (id) => live.dispatcher.start(id),
     requireRiderEmail: opts.requireRiderEmail ?? (process.env.NODE_ENV !== 'test' && process.env.REQUIRE_RIDER_EMAIL !== 'off'),
     price: async (b) => {
@@ -446,6 +463,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     defaultRemitter: (market) => payments?.remitterForCode(market) ?? 'driver',
   });
   registerAdminDispatch(app, { db: opts.db, hub: live.hub, dispatcher: live.dispatcher, payments });
+  const scheduled = registerScheduled(app, { db: opts.db, hub: live.hub, dispatcher: live.dispatcher, notifier: notifier ?? undefined, payments, createTrip: v2.createTrip });
   registerConsents(app, { db: opts.db });
   registerContactChange(app, { db: opts.db, auth });
   const deletionDeps = {
@@ -597,7 +615,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     return schema;
   });
 
-  return Object.assign(app, { live, payments });
+  return Object.assign(app, { live, payments, scheduled });
 }
 
 /** CTQ operator identifier and Quick Method rates for the Quebec reports. */
