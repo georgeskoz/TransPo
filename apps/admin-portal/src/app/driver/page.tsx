@@ -4,6 +4,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { driverNumber, errorText, money, type AdminDriverProfile, type DriverEvent } from "@transpo/client";
 import { adminClient } from "../api";
+import { approveDriver } from "../drivers/approve";
 import { tag, useLang } from "../i18n";
 import { AccountActions } from "../people/account-actions";
 import { DriverInspectionsCard } from "../inspections/driver-card";
@@ -52,8 +53,13 @@ function DriverProfile() {
     }
     setBusy(true);
     try {
-      await adminClient().admin.setDriverStatus(p.driver.id, status, reason);
-      setNotice(status === "approved" ? t.drivers.approved(name) : t.drivers.suspended(name));
+      if (status === "approved") {
+        const how = await approveDriver(p.driver.id, () => window.confirm(t.drivers.confirmTestDriver(name)));
+        setNotice(how === "test" ? t.drivers.approvedTest(name) : t.drivers.approved(name));
+      } else {
+        await adminClient().admin.setDriverStatus(p.driver.id, status, reason);
+        setNotice(t.drivers.suspended(name));
+      }
       load();
     } catch (e) {
       setNotice((e as { code?: string }).code === "documents_not_reviewed" ? t.drivers.reviewFirst(name) : t.common.error(errorText(e, lang)));
@@ -82,7 +88,7 @@ function DriverProfile() {
     const det = e.detail as Record<string, string | null | undefined>;
     const label = x.events[e.kind] ?? e.kind;
     const st = t.drivers.status as Record<string, string>;
-    if (e.kind === "status" && det.from && det.to) return x.labelled(label, x.fromTo(st[det.from] ?? det.from, st[det.to] ?? det.to));
+    if (e.kind === "status" && det.from && det.to) return x.labelled(label, x.fromTo(st[det.from] ?? det.from, st[det.to] ?? det.to) + (det.test_driver ? ` · ${t.drivers.testDriver}` : ""));
     if (e.kind === "tax_remitter") return x.labelled(label, x.fromTo(det.from ? x.remitters[det.from] ?? det.from : x.marketDefault, det.to ? x.remitters[det.to] ?? det.to : x.marketDefault));
     const changes = (e.kind === "profile_updated" || e.kind === "vehicle_updated") ? e.detail.changes as Record<string, unknown> | undefined : undefined;
     if (changes) return x.labelled(label, Object.keys(changes).map((k) => x.edit.fields[k] ?? k).join(", "));
@@ -104,6 +110,7 @@ function DriverProfile() {
           <h1>{d.fleet_number != null ? <span className="pill" title={x.driverId} style={{ fontSize: "0.8em", verticalAlign: "middle" }}>#{driverNumber(d.fleet_number)}</span> : null} {d.full_name ?? d.phone ?? d.id.slice(0, 8)}</h1>
           <p className="sub">
             <span className="pill">{t.drivers.status[d.status]}</span>{" "}
+            {d.test_driver ? <span className="status pending">{t.drivers.testDriver}</span> : null}{" "}
             {d.disabled_at ? <span className="status cancelled">{x.accountDisabled}</span> : null}{" "}
             {t.drivers.class[d.driver_class]} · {d.active_mode === "offline" ? x.offline : x.online(x.modes[d.active_mode] ?? d.active_mode)} · {x.since(date(d.created_at))}
           </p>

@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { driverNumber, errorText, type AdminDriver, type DriverAccountStatus, type TaxRemitterMode } from "@transpo/client";
 import { adminClient } from "../api";
+import { approveDriver } from "./approve";
 import { tag, useLang } from "../i18n";
 import { RatingCell } from "../ratings/rating-cell";
 
@@ -38,8 +39,13 @@ export default function DriversPage() {
     if (status === "suspended" && !window.confirm(d_.confirmSuspend(name))) return;
     setBusy(d.id);
     try {
-      await adminClient().admin.setDriverStatus(d.id, status);
-      setNotice(status === "approved" ? d_.approved(name) : d_.suspended(name));
+      if (status === "approved") {
+        const how = await approveDriver(d.id, () => window.confirm(d_.confirmTestDriver(name)));
+        setNotice(how === "test" ? d_.approvedTest(name) : d_.approved(name));
+      } else {
+        await adminClient().admin.setDriverStatus(d.id, status);
+        setNotice(d_.suspended(name));
+      }
       load();
     } catch (e) {
       const err = e as { code?: string };

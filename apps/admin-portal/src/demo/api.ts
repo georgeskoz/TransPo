@@ -477,11 +477,13 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
   }
   if ((m = /^\/v1\/admin\/drivers\/([^/]+)\/status$/.exec(p))) {
     const d = drivers.find((x) => x.id === m![1]); if (!d) return fail(404, "not_found");
-    if (body.status === "approved" && d.documents_pending > 0) return fail(409, "documents_not_reviewed");
+    const asTest = body.status === "approved" && body.test_driver === true;
+    if (body.status === "approved" && !asTest && d.documents_pending > 0) return fail(409, "documents_not_reviewed");
     d.status = body.status as typeof d.status;
     if (d.status === "suspended") { d.active_mode = "offline"; d.online = false; }
-    d.taxi_approved = d.status === "approved" && d.driver_class !== "delivery_only" && d.documents_rejected === 0;
-    return ok({ id: d.id, status: d.status, active_mode: d.active_mode, taxi_approved: d.taxi_approved });
+    if (d.status === "approved") (d as { test_driver?: boolean }).test_driver = asTest;
+    d.taxi_approved = d.status === "approved" && d.driver_class !== "delivery_only" && (asTest || d.documents_rejected === 0);
+    return ok({ id: d.id, status: d.status, active_mode: d.active_mode, taxi_approved: d.taxi_approved, test_driver: asTest });
   }
   if ((m = /^\/v1\/admin\/drivers\/([^/]+)\/tax-remitter$/.exec(p))) {
     const d = drivers.find((x) => x.id === m![1]); if (!d) return fail(404, "not_found");

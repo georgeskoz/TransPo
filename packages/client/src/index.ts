@@ -647,6 +647,8 @@ export interface AdminDriver {
   vehicle_type: string;
   status: DriverAccountStatus;
   taxi_approved: boolean;
+  /** Approved by a super admin without the document review, for testing. */
+  test_driver?: boolean;
   active_mode: string;
   created_at: string;
   documents_verified: number;
@@ -1382,8 +1384,11 @@ export function createClient(opts: ClientOptions = {}) {
         call<StaffPasswordResult>(`/v1/admin/staff/${userId}/password`, { method: 'POST', body: JSON.stringify(password ? { password } : {}) }),
       removeStaff: (userId: string) => call<{ ok: true }>(`/v1/admin/staff/${userId}`, { method: 'DELETE', body: '{}' }),
       /** Approve (needs every document reviewed and at least one verified) or suspend (takes them offline). */
-      setDriverStatus: (id: string, status: 'approved' | 'suspended', reason?: string) =>
-        call<{ id: string; status: DriverAccountStatus; active_mode: string; taxi_approved: boolean }>(`/v1/admin/drivers/${id}/status`, { method: 'POST', body: JSON.stringify(reason ? { status, reason } : { status }) }),
+      /** `testDriver`: super admin only, approve without the document review (test driver). */
+      setDriverStatus: (id: string, status: 'approved' | 'suspended', reason?: string, testDriver?: boolean) =>
+        call<{ id: string; status: DriverAccountStatus; active_mode: string; taxi_approved: boolean; test_driver: boolean }>(`/v1/admin/drivers/${id}/status`, {
+          method: 'POST', body: JSON.stringify({ status, ...(reason ? { reason } : {}), ...(testDriver ? { test_driver: true } : {}) }),
+        }),
       /** Daily vehicle inspection: drivers who can't take taxi rides for lack of a valid one, recent defect reports. */
       inspections: () => call<AdminInspectionList>('/v1/admin/inspections'),
       inspection: (id: string) => call<InspectionRecord>(`/v1/admin/inspections/${id}`),

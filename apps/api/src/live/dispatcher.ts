@@ -26,6 +26,8 @@ export function outOfCity(origin: string | null, pickup: string | null, dropoff:
 
 /** Longest a dispatch can run (rounds x offers); the shared lease expires after it if an instance dies. */
 const DISPATCH_LEASE_MS = 20 * 60_000;
+/** Onboarding form chains whose permits a test driver gets (Quebec, Ottawa; TAXI_CLOSED_AREAS still applies). */
+const TEST_DRIVER_MARKETS = [['CA-QC', 'CA'], ['CA-ON-OTTAWA', 'CA-ON', 'CA']];
 import type { LiveTrip } from './protocol';
 import { driverRatingSql, publicRating, riderRatingSql } from '../ratings';
 
@@ -208,6 +210,15 @@ export class Dispatcher {
       for (const g of schema.grants_permits ?? []) {
         if (g.endsWith(':taxi') && !d.taxi_approved) continue;
         permits.add(g);
+      }
+    }
+    // Test driver approved by a super admin without documents (migration 0027): the markets' permits for their class.
+    if (d.test_driver) {
+      for (const chain of TEST_DRIVER_MARKETS) {
+        for (const g of bundledSchema(chain, d.driver_class)?.grants_permits ?? []) {
+          if (g.endsWith(':taxi') && !d.taxi_approved) continue;
+          permits.add(g);
+        }
       }
     }
     // Pro Taxi daily vehicle inspection (migration 0021): no taxi offers without a valid one where it is required.
