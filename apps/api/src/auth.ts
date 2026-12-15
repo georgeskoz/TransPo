@@ -369,7 +369,7 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
     // pilot can finish account setup before the email sender is set up.
     let testPhone = channel === 'sms' && !!opts.testPhones?.has(destination);
     if (!testPhone && scope.userId && opts.testPhones?.size) {
-      const owner = (await db.query(`SELECT phone FROM users WHERE id = $1`, [scope.userId])).rows[0] as { phone: string | null } | undefined;
+      const owner = (await db.query(`SELECT phone_e164 AS phone FROM users WHERE id = $1`, [scope.userId])).rows[0] as { phone: string | null } | undefined;
       testPhone = !!owner?.phone && opts.testPhones.has(owner.phone);
     }
     const code = testPhone ? TEST_PHONE_CODE : String(randomInt(0, 1_000_000)).padStart(6, '0');
