@@ -28,6 +28,10 @@ export interface LiveTrip {
    * threshold (12 min), 2 past the second (15 min). The rider may take another driver or cancel at no charge.
    */
   delay?: { level: 1 | 2; since: string | null };
+  /** Booked ride: pickup time, the arrival the rider asked for, and booked = still waiting for its dispatch time. */
+  scheduled_for?: string;
+  arrive_by?: string;
+  booked?: boolean;
   /** Once the driver tapped "Arrived": when, and when the no-show wait ends (driver may then tap No-show). */
   arrived_at?: string;
   no_show_at?: string;

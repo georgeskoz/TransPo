@@ -40,6 +40,9 @@ const LIMITED: Partial<Record<StaffRole, { deniedReads: Rule[]; writes: Rule[] }
     writes: [
       r('POST', '/v1/admin/trips/:id/assign'), r('POST', '/v1/admin/trips/:id/redispatch'), r('POST', '/v1/admin/trips/:id/cancel'),
       r('POST', '/v1/admin/drivers/:id/notes'), r('POST', '/v1/admin/inspections/:id/review'),
+      // Booked rides: book for a rider, change the time, pick the driver ahead, dispatch now.
+      r('POST', '/v1/admin/scheduled'), r('PATCH', '/v1/admin/scheduled/:id'),
+      r('POST', '/v1/admin/scheduled/:id/preassign'), r('POST', '/v1/admin/scheduled/:id/dispatch-now'),
     ],
   },
 };

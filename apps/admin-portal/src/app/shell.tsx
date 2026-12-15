@@ -8,10 +8,11 @@ import { canOpen } from "./access";
 import { LangPill, useLang } from "./i18n";
 import { DEMO_MODE } from "../demo/mode";
 
-type IconName = "star" | "ledger" | "bank" | "map" | "key" | "home" | "trips" | "box" | "people" | "driver" | "doc" | "card" | "percent" | "shield" | "meter" | "gear";
+type IconName = "star" | "ledger" | "bank" | "map" | "key" | "home" | "trips" | "box" | "people" | "driver" | "doc" | "card" | "percent" | "shield" | "meter" | "gear" | "calendar";
 
 /** Line icons (24px grid, stroke = currentColor). */
 const PATHS: Record<IconName, string> = {
+  calendar: "M4 6a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v14H4zM4 10h16M8 3v4M16 3v4M12 14v3l2 1",
   ledger: "M5 3h12a2 2 0 0 1 2 2v16H7a2 2 0 0 1-2-2zM5 19a2 2 0 0 1 2-2h12M9 7h6M9 11h6",
   bank: "M3 10l9-6 9 6M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 21h18",
   map: "M9 4L3 6v14l6-2 6 2 6-2V4l-6 2zM9 4v14M15 6v14",
@@ -62,6 +63,7 @@ function Nav({ onPick }: { onPick: () => void }) {
       { href: "/", label: n.home, icon: "home", on: path === "/" },
       { href: "/live", label: n.live, icon: "map", on: path === "/live" },
       { href: "/trips", label: n.trips, icon: "trips", on: path === "/trips" && service !== "parcel" },
+      { href: "/scheduled", label: n.scheduled, icon: "calendar", on: path === "/scheduled" },
       { href: "/trips?s=parcel", label: n.deliveries, icon: "box", on: path === "/trips" && service === "parcel" },
       { href: "/people", label: n.people, icon: "people", on: path === "/people" },
       { href: "/ratings", label: n.ratings, icon: "star", on: path === "/ratings" },

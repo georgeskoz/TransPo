@@ -83,6 +83,38 @@ function live() {
 }
 
 /** Weekly payouts from the demo trips: one driver hasn't finished payout setup (held), one transfer failed. */
+/** Booked rides in the demo: a couple of sample bookings, kept in memory. */
+const DEMO_SCHEDULED: Json[] = (() => {
+  const at = (h: number) => new Date(Math.ceil((Date.now() + h * 3600_000) / 900_000) * 900_000).toISOString();
+  const row = (id: string, h: number, rider: string, from: string, to: string, extra: Json = {}) => ({
+    id, status: "requested", scheduled_for: at(h), dispatch_at: at(h - 1), dispatched_at: null, reminded_at: null, requested_at: new Date().toISOString(),
+    passengers: null, pickup_address: from, dropoff_address: to, total_cents: 6200, rider_id: `r-${id}`, rider_name: rider, rider_phone: "+18195550100",
+    driver_id: null, driver_name: null, preassigned_driver_id: null, preassigned_driver_name: null, booked_by_name: null, market: "CA-QC", ...extra,
+  });
+  return [
+    row("sch-1", 14, "Marie Tremblay", "410 boul. Greber, Gatineau", "Aéroport d’Ottawa (YOW)"),
+    row("sch-2", 30, "Paul Gagnon", "Place du Portage, Gatineau", "Gare de Gatineau", { passengers: 6, booked_by_name: STAFF_NAME }),
+  ];
+})();
+
+function scheduledRoute(method: string, p: string, body: Json): Response {
+  const m = /^\/v1\/admin\/scheduled(?:\/([^/]+))?(?:\/(preassign|dispatch-now))?$/.exec(p);
+  if (!m) return fail(404, "not_found");
+  if (method === "GET") return ok({ trips: DEMO_SCHEDULED });
+  if (method === "POST" && !m[1]) {
+    const r = { ...DEMO_SCHEDULED[0], id: `sch-${Date.now()}`, scheduled_for: body.scheduled_for, rider_name: "Client démo", rider_phone: body.rider_phone, pickup_address: body.pickup_address ?? null, dropoff_address: body.dropoff_address ?? null, passengers: body.passengers ?? null, booked_by_name: STAFF_NAME };
+    DEMO_SCHEDULED.push(r);
+    DEMO_SCHEDULED.sort((a, b) => String(a.scheduled_for).localeCompare(String(b.scheduled_for)));
+    return ok(r);
+  }
+  const t = DEMO_SCHEDULED.find((x) => x.id === m[1]);
+  if (!t) return fail(404, "trip_not_found");
+  if (method === "PATCH") { t.scheduled_for = body.scheduled_for; return ok({ trip_id: t.id, scheduled_for: t.scheduled_for }); }
+  if (m[2] === "preassign") { t.preassigned_driver_id = body.driver_id ?? null; t.preassigned_driver_name = body.driver_id ? "Chauffeur démo" : null; return ok({ trip_id: t.id, preassigned_driver_id: t.preassigned_driver_id }); }
+  if (m[2] === "dispatch-now") { t.dispatched_at = new Date().toISOString(); return ok({ trip_id: t.id, result: "dispatching", status: "requested", driver_id: null }); }
+  return fail(404, "not_found");
+}
+
 /** Manual dispatch in the demo: same rules as the API, on the sample drivers. */
 const OPEN_STATUSES = ["requested", "matched", "arrived"];
 function dispatchRoute(method: string, tripId: string, what: string, body: Json): Response {
@@ -517,6 +549,7 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
   }
   if (p === "/v1/admin/disputes") return ok(trips.filter((t) => t.disputed).map(row));
   if ((m = /^\/v1\/admin\/trips\/([^/]+)\/(candidates|assign|redispatch|cancel)$/.exec(p))) return dispatchRoute(method, m[1]!, m[2]!, body);
+  if (p === "/v1/admin/scheduled" || p.startsWith("/v1/admin/scheduled/")) return scheduledRoute(method, p, body);
   if ((m = /^\/v1\/(?:admin\/)?trips\/([^/]+)(\/payments|\/refunds|\/receipt)?$/.exec(p))) {
     const t = trips.find((x) => x.id === m![1] || x.id.startsWith(m![1]!)); if (!t) return fail(404, "trip_not_found");
     if (m[2] === "/payments") return ok(payments(t));
@@ -583,6 +616,7 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
       if (patch.parcel) mk.parcel = patch.parcel as typeof mk.parcel;
       if (patch.inspection) mk.inspection = patch.inspection as typeof mk.inspection;
       if (patch.rider_alerts) mk.rider_alerts = patch.rider_alerts as typeof mk.rider_alerts;
+      if (patch.scheduling) mk.scheduling = { lead_min: 60, min_ahead_min: 60, max_days: 30, reminder_min: 90, arrive_buffer_min: 30, ...mk.scheduling, ...(patch.scheduling as object) };
       if (patch.pickup_rules) mk.pickup_rules = { delay_warn_min: 12, delay_alert_min: 15, no_show_wait_min: 5, ...mk.pickup_rules, ...(patch.pickup_rules as object) };
       if (patch.dispatch) mk.dispatch = { offer_timeout_sec: 20, chain_enabled: true, chain_radius_m: null, out_of_city_cents: null, ...mk.dispatch, ...(patch.dispatch as object) };
       if (patch.tax) { const r = (patch.tax as { remitter: typeof mk.tax.remitter }).remitter; mk.tax = { ...mk.tax, remitter: r, in_force: r ?? mk.tax.default_remitter }; }

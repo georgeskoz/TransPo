@@ -5,7 +5,7 @@ import type pg from 'pg';
 import { z } from 'zod';
 import { isAdminStaff, requireRole } from './auth';
 import { NEARBY_MAX_M, NEARBY_MIN_M } from './push';
-import { DELAY_MAX, DELAY_MIN, NO_SHOW_WAIT_MAX, NO_SHOW_WAIT_MIN, CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, OUT_OF_CITY_MAX_CENTS, SEARCH_RADIUS_MAX, SEARCH_RADIUS_MIN } from '@transpo/dispatch';
+import { SCHEDULING_LIMITS, DELAY_MAX, DELAY_MIN, NO_SHOW_WAIT_MAX, NO_SHOW_WAIT_MIN, CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, OUT_OF_CITY_MAX_CENTS, SEARCH_RADIUS_MAX, SEARCH_RADIUS_MIN } from '@transpo/dispatch';
 import { parsePeriod, toCsv, type Report } from './quebec/reports';
 
 const TZ = 'America/Toronto';
@@ -57,6 +57,14 @@ const MarketPatch = z.object({
     delay_alert_min: z.number().int().min(DELAY_MIN).max(DELAY_MAX),
     no_show_wait_min: z.number().int().min(NO_SHOW_WAIT_MIN).max(NO_SHOW_WAIT_MAX),
   }).refine((r) => r.delay_alert_min >= r.delay_warn_min, { message: 'delay_alert_min must be at least delay_warn_min' }).optional(),
+  /** Booked rides: offer lead time, booking window, rider reminder, "arrive by" margin (minutes / days). */
+  scheduling: z.object({
+    lead_min: z.number().int().min(SCHEDULING_LIMITS.lead_min[0]).max(SCHEDULING_LIMITS.lead_min[1]),
+    min_ahead_min: z.number().int().min(SCHEDULING_LIMITS.min_ahead_min[0]).max(SCHEDULING_LIMITS.min_ahead_min[1]),
+    max_days: z.number().int().min(SCHEDULING_LIMITS.max_days[0]).max(SCHEDULING_LIMITS.max_days[1]),
+    reminder_min: z.number().int().min(SCHEDULING_LIMITS.reminder_min[0]).max(SCHEDULING_LIMITS.reminder_min[1]),
+    arrive_buffer_min: z.number().int().min(SCHEDULING_LIMITS.arrive_buffer_min[0]).max(SCHEDULING_LIMITS.arrive_buffer_min[1]),
+  }).refine((r) => r.min_ahead_min >= r.lead_min, { message: 'min_ahead_min must be at least lead_min' }).optional(),
   reason: Reason,
 });
 const blank = (v: string | null | undefined) => (v == null || v.trim() === '' ? null : v.trim());
@@ -76,7 +84,7 @@ const TariffBody = z.object({
   reason: Reason,
 });
 
-type Area = 'market' | 'platform_fee' | 'brand' | 'receipt' | 'tax' | 'operator' | 'tariff' | 'driver_tax' | 'parcel' | 'inspection' | 'rider_alerts' | 'dispatch' | 'pickup_rules';
+type Area = 'market' | 'platform_fee' | 'brand' | 'receipt' | 'tax' | 'operator' | 'tariff' | 'driver_tax' | 'parcel' | 'inspection' | 'rider_alerts' | 'dispatch' | 'pickup_rules' | 'scheduling';
 type Db = pg.Pool | pg.PoolClient;
 
 /** One line in the settings log: who changed what, from what, to what, and why. */
@@ -136,7 +144,7 @@ export function registerMarkets(app: FastifyInstance, deps: {
     if (!requireRole(req, reply, 'admin')) return reply;
     const { rows } = await db.query(
       `SELECT DISTINCT ON (m.jurisdiction_id) m.id, j.code AS market, j.name AS jurisdiction_name, m.version, m.effective_from, m.created_at,
-              m.brand, m.platform_fee, m.receipt, m.tax, m.parcel, m.inspection, m.rider_alerts, m.dispatch, m.pickup_rules, row_to_json(o) AS operator,
+              m.brand, m.platform_fee, m.receipt, m.tax, m.parcel, m.inspection, m.rider_alerts, m.dispatch, m.pickup_rules, m.scheduling, row_to_json(o) AS operator,
               (SELECT count(*)::int FROM drivers d WHERE d.tax_remitter IS NOT NULL AND d.deleted_at IS NULL
                   AND d.home_jurisdiction_id IN (SELECT id FROM jurisdictions c WHERE c.id = j.id OR c.parent_id = j.id)) AS driver_tax_exceptions
          FROM market_settings m JOIN jurisdictions j ON j.id = m.jurisdiction_id
@@ -199,15 +207,16 @@ export function registerMarkets(app: FastifyInstance, deps: {
         rider_alerts: patch.rider_alerts ? { ...cur.rider_alerts, ...patch.rider_alerts } : cur.rider_alerts,
         dispatch: patch.dispatch ? { ...cur.dispatch, ...patch.dispatch } : cur.dispatch,
         pickup_rules: patch.pickup_rules ? { ...cur.pickup_rules, ...patch.pickup_rules } : cur.pickup_rules,
+        scheduling: patch.scheduling ? { ...cur.scheduling, ...patch.scheduling } : cur.scheduling,
       };
-      const changed = (['platform_fee', 'brand', 'receipt', 'tax', 'parcel', 'inspection', 'rider_alerts', 'dispatch', 'pickup_rules'] as const).filter((k) => !same(cur[k] ?? {}, next[k] ?? {}));
+      const changed = (['platform_fee', 'brand', 'receipt', 'tax', 'parcel', 'inspection', 'rider_alerts', 'dispatch', 'pickup_rules', 'scheduling'] as const).filter((k) => !same(cur[k] ?? {}, next[k] ?? {}));
       if (!changed.length) { await client.query('ROLLBACK'); return { id: cur.id, version: cur.version, platform_fee: cur.platform_fee, unchanged: true }; }
       // A new version: trips already booked keep the rules they were priced with.
       const row = (await client.query(
-        `INSERT INTO market_settings (jurisdiction_id, version, operator_code, brand, platform_fee, receipt, tax, parcel, inspection, rider_alerts, dispatch, pickup_rules, created_by, effective_from)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, now())
-         RETURNING id, version, platform_fee, brand, receipt, tax, parcel, inspection, rider_alerts, dispatch, pickup_rules`,
-        [cur.jurisdiction_id, cur.version + 1, cur.operator_code, next.brand, next.platform_fee, next.receipt, next.tax, next.parcel, next.inspection, next.rider_alerts, next.dispatch, next.pickup_rules, by])).rows[0];
+        `INSERT INTO market_settings (jurisdiction_id, version, operator_code, brand, platform_fee, receipt, tax, parcel, inspection, rider_alerts, dispatch, pickup_rules, scheduling, created_by, effective_from)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now())
+         RETURNING id, version, platform_fee, brand, receipt, tax, parcel, inspection, rider_alerts, dispatch, pickup_rules, scheduling`,
+        [cur.jurisdiction_id, cur.version + 1, cur.operator_code, next.brand, next.platform_fee, next.receipt, next.tax, next.parcel, next.inspection, next.rider_alerts, next.dispatch, next.pickup_rules, next.scheduling, by])).rows[0];
       for (const k of changed) await logChange(client, by, k, code, cur[k], next[k], patch.reason);
       await client.query('COMMIT');
       return { ...row, changed };
