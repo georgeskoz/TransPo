@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Switch, Text, View } from 'react-native';
-import { Banner, Button, Card, Label, Screen, colors } from '@transpo/ui';
+import { Banner, Button, Card, Label, Screen, Segmented, colors } from '@transpo/ui';
 import { errorText, money, type Place, type QuoteResponse } from '@transpo/client';
 import { useApp } from '@/src/app-context';
 import { bookTrip } from '@/src/book';
@@ -13,6 +13,8 @@ export default function RideScreen() {
   const [from, setFrom] = useState<Place>();
   const [to, setTo] = useState<Place>();
   const [airport, setAirport] = useState(false);
+  // Party size: 1-4 is any car; 5+ goes only to vans / 6+ seat vehicles. Same fare.
+  const [party, setParty] = useState<'std' | '5' | '6' | '7'>('std');
   const [quote, setQuote] = useState<QuoteResponse>();
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<string>();
@@ -27,6 +29,7 @@ export default function RideScreen() {
   const req = from && to ? {
     service_type: 'taxi' as const, operator_type: 'taxi' as const, pickup: from, dropoff: to,
     conditions: airport ? ['airport_pickup'] : [],
+    ...(party === 'std' ? {} : { passengers: Number(party) }),
   } : undefined;
 
   async function getQuote() {
@@ -60,6 +63,15 @@ export default function RideScreen() {
             <Text style={{ fontSize: 15 }}>{s.airportPickup}</Text>
             <Switch value={airport} onValueChange={setAirport} />
           </View>
+        </Card>
+      ) : null}
+
+      {from && to ? (
+        <Card>
+          <Label>{s.passengers}</Label>
+          <Segmented value={party} onChange={(v) => { setParty(v); setDone(undefined); }}
+            options={[{ value: 'std', label: s.partyStandard }, { value: '5', label: '5' }, { value: '6', label: '6' }, { value: '7', label: '7' }]} />
+          {party !== 'std' ? <Text style={{ color: colors.muted, marginTop: 6 }}>{s.largeVehicleHint}</Text> : null}
         </Card>
       ) : null}
 

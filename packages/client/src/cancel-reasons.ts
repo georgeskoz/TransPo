@@ -6,7 +6,7 @@ import type { TripStatusName } from './index';
  */
 export const RIDER_CANCEL_REASONS = ['waited_too_long', 'driver_late', 'driver_low_rating', 'already_left', 'changed_plans', 'wrong_address', 'other'] as const;
 export type RiderCancelReason = (typeof RIDER_CANCEL_REASONS)[number];
-export const DRIVER_CANCEL_REASONS = ['rider_no_show', 'rider_asked', 'unsafe', 'vehicle_problem', 'emergency', 'cant_reach_pickup', 'other'] as const;
+export const DRIVER_CANCEL_REASONS = ['rider_no_show', 'too_many_passengers', 'items_dont_fit', 'rider_asked', 'unsafe', 'vehicle_problem', 'emergency', 'cant_reach_pickup', 'other'] as const;
 export type DriverCancelReason = (typeof DRIVER_CANCEL_REASONS)[number];
 /** Every code staff can see, including "not_given" (cancelled from an app version without the reason list). */
 export type CancelReason = RiderCancelReason | DriverCancelReason | 'not_given';
@@ -17,10 +17,20 @@ export function riderReasonsFor(status: TripStatusName): RiderCancelReason[] {
   return RIDER_CANCEL_REASONS.filter((r) => (noDriver ? r !== 'driver_late' && r !== 'driver_low_rating' : r !== 'waited_too_long'));
 }
 
-/** "Customer didn't show up" only after the driver tapped "Arrived". */
-export function driverReasonsFor(status: TripStatusName): DriverCancelReason[] {
-  return DRIVER_CANCEL_REASONS.filter((r) => r !== 'rider_no_show' || status === 'arrived');
+/** Reasons the driver can only give at the pickup: the party or their things don't fit. Immediate. */
+export const ON_SITE_REASONS: readonly DriverCancelReason[] = ['too_many_passengers', 'items_dont_fit'];
+
+/**
+ * "Customer didn't show up", too many passengers and items don't fit only after the driver tapped
+ * "Arrived". The no-show also waits for the no-show clock (noShowReady), which the No-show button handles.
+ */
+export function driverReasonsFor(status: TripStatusName, noShowReady = true): DriverCancelReason[] {
+  return DRIVER_CANCEL_REASONS.filter((r) => {
+    if (r === 'rider_no_show') return status === 'arrived' && noShowReady;
+    if (ON_SITE_REASONS.includes(r)) return status === 'arrived';
+    return true;
+  });
 }
 
-/** Rider no-show, rider asked and unsafe end the trip; other reasons give the rider another driver. */
-export const driverCancelEndsTrip = (r: DriverCancelReason) => r === 'rider_no_show' || r === 'rider_asked' || r === 'unsafe';
+/** Rider no-show, on-site reasons, rider asked and unsafe end the trip; other reasons give the rider another driver. */
+export const driverCancelEndsTrip = (r: DriverCancelReason) => r === 'rider_no_show' || r === 'rider_asked' || r === 'unsafe' || ON_SITE_REASONS.includes(r);

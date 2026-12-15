@@ -173,5 +173,13 @@ export class DemoLive {
     return this.public(t);
   }
 
+  /** Late driver: a new one is "found" right away in the demo. */
+  newDriver(id: string): LiveTrip {
+    const t = this.trips.get(id);
+    if (!t || t.status !== 'matched') throw new Error('invalid_transition');
+    this.set(id, 'matched', { delay: undefined });
+    return this.public(t);
+  }
+
   stop() { this.timers.forEach(clearTimeout); clearTimeout(this.offerTimer); }
 }

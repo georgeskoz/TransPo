@@ -43,6 +43,15 @@ export interface LiveTrip {
   queued?: boolean;
   /** Out-of-city dispatch charge added to this ride (the driver comes from another city). Absent = none. */
   dispatch_charge_cents?: number;
+  /** Driver cancels: why (e.g. too_many_passengers, items_dont_fit), so the rider knows what to do next. */
+  cancel_reason?: string;
+  /** Taxi party size booked (5+ = larger vehicle). */
+  passengers?: number;
+  /** Driver on the way and late: level 1 past the first threshold (12 min), 2 past the second (15 min). */
+  delay?: { level: 1 | 2; since: string | null };
+  /** After "Arrived": when, and when the no-show wait ends. */
+  arrived_at?: string;
+  no_show_at?: string;
   driver_location?: LatLng | null;
   /** Degrees clockwise from north, when the driver's phone reports it. */
   driver_heading?: number | null;
@@ -167,8 +176,11 @@ export function applyTripMessage(trips: LiveTrip[], msg: LiveServerMessage): Liv
     return [...msg.trips.map((t) => ({ ...t, driver_trail: prev.get(t.id)?.driver_trail })), ...trips.filter((t) => !ids.has(t.id))];
   }
   if (msg.type === 'trip') {
-    // queued and dispatch_charge_cents are only sent while they apply: a message without them clears them.
-    return trips.some((t) => t.id === msg.trip.id) ? trips.map((t) => (t.id === msg.trip.id ? { ...t, ...msg.trip, queued: msg.trip.queued, dispatch_charge_cents: msg.trip.dispatch_charge_cents } : t)) : [msg.trip, ...trips];
+    // queued, dispatch_charge_cents, delay and the no-show clock are only sent while they apply: a message without them clears them.
+    return trips.some((t) => t.id === msg.trip.id) ? trips.map((t) => (t.id === msg.trip.id ? {
+      ...t, ...msg.trip, queued: msg.trip.queued, dispatch_charge_cents: msg.trip.dispatch_charge_cents,
+      delay: msg.trip.delay, arrived_at: msg.trip.arrived_at, no_show_at: msg.trip.no_show_at,
+    } : t)) : [msg.trip, ...trips];
   }
   if (msg.type === 'driver_location') {
     const at = { lat: msg.lat, lng: msg.lng };

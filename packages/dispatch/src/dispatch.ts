@@ -4,6 +4,7 @@ import type {
 } from './types';
 import { DEFAULT_CONFIG } from './types';
 import { scoreParcelCandidate } from './batching';
+import { fitsParty } from './pickup-rules';
 
 export function hasPermits(d: DriverState, required: string[]): boolean {
   const held = new Set(d.permits);
@@ -19,7 +20,7 @@ export function isEligible(d: DriverState, req: DispatchRequest): boolean {
   const permitted = isLocal(d, req) || (req.alternative_permits ?? []).some((set) => hasPermits(d, set));
   if (!permitted) return false;
   if (req.service_type === 'taxi') {
-    return d.can_drive_taxi && (d.active_mode === 'taxi' || d.active_mode === 'both') && d.active_trip_type === 'none';
+    return d.can_drive_taxi && fitsParty(d.passenger_seats, req.min_seats) && (d.active_mode === 'taxi' || d.active_mode === 'both') && d.active_trip_type === 'none';
   }
   // Parcel: delivery-only and dual drivers; never while carrying a taxi passenger.
   return d.can_deliver_parcel && (d.active_mode === 'parcel' || d.active_mode === 'both') && d.active_trip_type !== 'taxi';
@@ -41,6 +42,7 @@ export function isChainable(d: DriverState, req: DispatchRequest, cfg: DispatchC
   const drop = chainDropoff(d);
   if (!drop || (cfg.chain_radius_m != null && haversineM(drop, req.pickup) > cfg.chain_radius_m)) return false;
   if (!d.can_drive_taxi || (d.active_mode !== 'taxi' && d.active_mode !== 'both')) return false;
+  if (!fitsParty(d.passenger_seats, req.min_seats)) return false;
   return isLocal(d, req) || (req.alternative_permits ?? []).some((set) => hasPermits(d, set));
 }
 

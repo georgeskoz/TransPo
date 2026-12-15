@@ -29,6 +29,8 @@ interface Ctx {
   live: Record<string, LiveTrip & { eta_sec?: number | null }>;
   liveConnected: boolean;
   cancelTrip: (id: string, reason: RiderCancelReason, note?: string) => Promise<void>;
+  /** Late driver: give the trip to another driver (no fee). */
+  newDriver: (id: string) => Promise<void>;
   /** Load the driver's path so far (after opening the app mid-trip). */
   loadTrail: (id: string) => Promise<void>;
   pushState: PushState | undefined;
@@ -124,14 +126,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setTrips((prev) => prev.map((x) => (x.id === id ? { ...x, status: tr.status } : x)));
   }, [api]);
 
+  const newDriver = useCallback(async (id: string) => {
+    const tr = await api.newDriver(id);
+    // The late driver's details and the delay go away with them.
+    setLive((prev) => ({ ...prev, [id]: { ...prev[id], ...tr, delay: tr.delay, driver_id: tr.driver_id, driver_location: tr.driver_location } }));
+    setTrips((prev) => prev.map((x) => (x.id === id ? { ...x, status: tr.status } : x)));
+  }, [api]);
+
   const value = useMemo<Ctx>(
     () => ({
       locale, setLocale, s: t(locale), api, geo, account, setAccount, reloadAccount, setup,
       signOut: () => api.auth.signOut(),
-      trips, addTrip: (x) => setTrips((prev) => [x, ...prev]), live, liveConnected, cancelTrip, loadTrail, pushState,
+      trips, addTrip: (x) => setTrips((prev) => [x, ...prev]), live, liveConnected, cancelTrip, newDriver, loadTrail, pushState,
       brand, setBrand, brandAt,
     }),
-    [locale, api, geo, account, reloadAccount, setup, trips, live, liveConnected, cancelTrip, loadTrail, pushState, brand, brandAt],
+    [locale, api, geo, account, reloadAccount, setup, trips, live, liveConnected, cancelTrip, newDriver, loadTrail, pushState, brand, brandAt],
   );
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }

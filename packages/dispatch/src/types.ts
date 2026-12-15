@@ -22,6 +22,8 @@ export interface DriverState extends LatLng {
   /** Capacity used by parcels on board or assigned (small=1, medium=2, large=4). */
   load_units: number;
   capacity_units: number;
+  /** Passenger seats of the driver's vehicle (vans / 6+ seat vehicles declare theirs). Absent = standard car (4). */
+  passenger_seats?: number | null;
   /** Remaining stops in order (parcel route). */
   waypoints: Stop[];
   acceptance_rate: number; // 0..1
@@ -39,6 +41,8 @@ export interface DispatchRequest {
    * allows that). Built by `taxiPermitRules` in border.ts; empty by default.
    */
   alternative_permits?: string[][];
+  /** Taxi party of 5 or more: only vehicles with at least this many passenger seats (see pickup-rules.ts). */
+  min_seats?: number | null;
 }
 
 export interface ParcelRequest extends DispatchRequest {

@@ -175,8 +175,12 @@ export interface TripMeterRates {
   started_at: string | null;
 }
 
+export interface PickupRulesSettings { delay_warn_min: number; delay_alert_min: number; no_show_wait_min: number }
+
 export interface TripRequest extends QuoteRequest {
   scheduled_for?: string;
+  /** Taxi party size: 5 or more is matched only with vehicles that have the seats (same fare). */
+  passengers?: number;
   /** Shown to the driver on the offer. */
   pickup_address?: string;
   dropoff_address?: string;
@@ -362,6 +366,8 @@ export interface AdminMarket {
   rider_alerts?: { nearby_m: number };
   /** Live dispatch: seconds each driver has to accept before the next closest gets it; taxi trip chaining near a drop-off. */
   dispatch?: DispatchSettings;
+  /** Late driver (two levels, minutes after acceptance) and the no-show wait after "Arrived". */
+  pickup_rules?: PickupRulesSettings;
   /** Drivers in this market with their own GST/QST mode. */
   driver_tax_exceptions: number;
   operator: OperatorSettings | null;
@@ -381,6 +387,7 @@ export interface MarketPatch {
   inspection?: { required: boolean; valid_hours: number };
   rider_alerts?: { nearby_m: number };
   dispatch?: Partial<DispatchSettings>;
+  pickup_rules?: PickupRulesSettings;
   reason?: string;
 }
 /** chain_radius_m null = no distance limit; out_of_city_cents null = no out-of-city charge. */
@@ -460,6 +467,8 @@ export interface AdminTripDetail extends AdminTripRow {
   staff_actions: { action: 'assign' | 'redispatch' | 'cancel'; reason: string | null; created_at: string; staff_name: string | null; from_driver_name: string | null; to_driver_name: string | null }[];
   /** Rider and driver cancels with their reason, oldest first. A driver's cancel can send the trip to another driver. */
   cancellations?: TripCancellation[];
+  /** Party size (5+ = large vehicle), late-driver flag (0 on time, 1 late, 2 very late) and pickup times. */
+  pickup_timing?: { passengers: number | null; delay_level: number; delay_flagged_at: string | null; matched_at: string | null; arrived_at: string | null };
 }
 
 export interface TripCancellation {
@@ -470,7 +479,7 @@ export interface TripCancellation {
 /** A driver online that staff could give a trip to; blocked = why not (an error code), null = can take it. */
 export interface DispatchCandidate {
   id: string; full_name: string | null; phone: string | null; mode: 'taxi' | 'parcel' | 'both'; vehicle_type: string;
-  distance_m: number | null; blocked: 'driver_not_available' | 'driver_busy' | 'driver_no_permit' | null;
+  distance_m: number | null; blocked: 'driver_not_available' | 'driver_busy' | 'driver_no_permit' | 'driver_too_few_seats' | null;
 }
 
 export interface AdminTripSearch {
@@ -502,6 +511,8 @@ export interface AdminDriverProfile {
     gst_hst_number: string | null; qst_number: string | null; licence_file_number: string | null;
     registered_at: string | null; struck_off_at: string | null; home_jurisdiction: string | null;
     can_deliver_parcel?: boolean; conditions_verified_at?: string | null; last_seen_at?: string | null;
+    /** Passenger seats declared (vans / 6+ seats); null = standard car. */
+    passenger_seats?: number | null;
   };
   /** null: identity documents are hidden from accounting and dispatch staff. */
   documents: { id: string; jurisdiction_code: string; permit_type: string; status: 'pending' | 'verified' | 'rejected' | 'expired' | 'superseded' | 'suspended'; issued_at?: string | null; expires_at: string | null; created_at: string; reviewed_at: string | null; review_note: string | null; has_document: boolean; reviewed_by?: string | null }[] | null;
@@ -618,6 +629,8 @@ export interface DriverProfile {
   active_mode: DriverMode;
   status: 'pending_review' | 'approved' | 'suspended';
   vehicle_type: string;
+  /** Passenger seats declared for a van / 6+ seat vehicle; null = standard car (4). */
+  passenger_seats?: number | null;
 }
 
 export type DriverAccountStatus = 'pending_review' | 'approved' | 'suspended';
@@ -1110,6 +1123,10 @@ export function createClient(opts: ClientOptions = {}) {
     myRating(): Promise<PublicRating> {
       return demo ? Promise.resolve({ average: 4.9, count: 27 }) : call('/v1/me/rating');
     },
+    /** Rider, when the driver is late: give the trip to another driver (no fee). */
+    newDriver(id: string): Promise<LiveTrip> {
+      return demo ? Promise.resolve(demoLive!.newDriver(id)) : call(`/v1/trips/${id}/new-driver`, { method: 'POST', body: '{}' });
+    },
     /** Rider: cancel before pickup, with a reason ("other" needs a note). No fee. */
     cancelTrip(id: string, reason?: RiderCancelReason, note?: string): Promise<LiveTrip> {
       return demo ? Promise.resolve(demoLive!.cancel(id))
@@ -1201,8 +1218,13 @@ export function createClient(opts: ClientOptions = {}) {
       return connectLive({ baseUrl: base!, role, getToken, ...h });
     },
     /** New drivers pick a class once; the account then waits for review. */
-    createDriver(p: { driver_class: DriverProfile['driver_class']; vehicle_type?: string }): Promise<DriverProfile> {
-      return demo ? Promise.resolve({ ...demoDriver, driver_class: p.driver_class }) : call('/v1/drivers', { method: 'POST', body: JSON.stringify(p) });
+    createDriver(p: { driver_class: DriverProfile['driver_class']; vehicle_type?: string; passenger_seats?: number }): Promise<DriverProfile> {
+      return demo ? Promise.resolve({ ...demoDriver, driver_class: p.driver_class, passenger_seats: p.passenger_seats ?? null }) : call('/v1/drivers', { method: 'POST', body: JSON.stringify(p) });
+    },
+    /** Driver: passenger seats of a van / 6+ seat vehicle (null = standard car), for larger parties. */
+    setSeats(passenger_seats: number | null): Promise<{ passenger_seats: number | null }> {
+      if (demo) { demoDriver.passenger_seats = passenger_seats; return Promise.resolve({ passenger_seats }); }
+      return call('/v1/drivers/me/seats', { method: 'POST', body: JSON.stringify({ passenger_seats }) });
     },
     getDriver(): Promise<DriverProfile> {
       return demo ? Promise.resolve({ ...demoDriver }) : call('/v1/drivers/me');

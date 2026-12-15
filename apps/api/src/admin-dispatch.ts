@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { canTransition, haversineM, type TripStatus } from '@transpo/dispatch';
 import { requireRole } from './auth';
 import type { LiveHub } from './live/hub';
-import { toLiveTrip, type Dispatcher, type TripRow } from './live/dispatcher';
+import { matchedSql, toLiveTrip, type Dispatcher, type TripRow } from './live/dispatcher';
 import type { PaymentsService } from './payments/service';
 
 /**
@@ -71,7 +71,7 @@ export function registerAdminDispatch(app: FastifyInstance, deps: { db: pg.Pool;
     const why = await dispatcher.qualifies(row, body.driver_id);
     if (why) return reply.status(409).send({ error: why });
     const upd = await db.query(
-      `UPDATE trips SET driver_id = $2, status = 'matched' WHERE id = $1 AND status = $3 AND driver_id IS NOT DISTINCT FROM $4 RETURNING id`,
+      `UPDATE trips SET driver_id = $2, status = 'matched', ${matchedSql(false)} WHERE id = $1 AND status = $3 AND driver_id IS NOT DISTINCT FROM $4 RETURNING id`,
       [id, body.driver_id, row.status, row.driver_id]);
     if (!upd.rowCount) return reply.status(409).send({ error: 'trip_changed' });
     await hub.cancelTrip(id); // withdraw offers still out

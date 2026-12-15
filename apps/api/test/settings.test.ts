@@ -231,6 +231,15 @@ describe.skipIf(!url)('admin settings (PostGIS)', () => {
       .toEqual({ offer_timeout_sec: 25, chain_enabled: false, chain_radius_m: null, out_of_city_cents: null });
     expect((await db.query(`SELECT after FROM settings_changes WHERE area = 'dispatch' AND target = $1 ORDER BY changed_at`, [MARKET])).rows[0].after)
       .toEqual({ offer_timeout_sec: 25, chain_enabled: true, chain_radius_m: 1000, out_of_city_cents: 750 });
+    // Pickup timing: late at 12 then 15 min, 5-min no-show wait; second level can't come before the first.
+    expect((await get('/v1/admin/markets')).json().markets.find((m: any) => m.market === MARKET).pickup_rules)
+      .toEqual({ delay_warn_min: 12, delay_alert_min: 15, no_show_wait_min: 5 });
+    expect((await put(`/v1/admin/markets/${MARKET}`, { pickup_rules: { delay_warn_min: 15, delay_alert_min: 12, no_show_wait_min: 5 } })).statusCode).toBe(400);
+    expect((await put(`/v1/admin/markets/${MARKET}`, { pickup_rules: { delay_warn_min: 12, delay_alert_min: 15, no_show_wait_min: 0 } })).statusCode).toBe(400);
+    const pr = await put(`/v1/admin/markets/${MARKET}`, { pickup_rules: { delay_warn_min: 10, delay_alert_min: 14, no_show_wait_min: 4 }, reason: 'hiver' });
+    expect(pr.json()).toMatchObject({ changed: ['pickup_rules'], pickup_rules: { delay_warn_min: 10, delay_alert_min: 14, no_show_wait_min: 4 } });
+    expect((await db.query(`SELECT after FROM settings_changes WHERE area = 'pickup_rules' AND target = $1`, [MARKET])).rows[0].after)
+      .toEqual({ delay_warn_min: 10, delay_alert_min: 14, no_show_wait_min: 4 });
     // The older fees endpoint still works and is logged too.
     expect((await put(`/v1/admin/markets/${MARKET}/fees`, { taxi: { rate: 0.2, flat_cents: 0 }, parcel: { rate: 0.2, flat_cents: 100 } })).statusCode).toBe(200);
   });

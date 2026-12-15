@@ -2,12 +2,15 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import websocket from '@fastify/websocket';
 import type pg from 'pg';
 import { z } from 'zod';
-import { canTransition, checkDriverCancel, checkRiderCancel, driverCancelOutcome, type DriverCancelReason, type EtaProvider, type TripStatus } from '@transpo/dispatch';
+import { canTransition, checkDriverCancel, checkRiderCancel, DELAY_MIN, delayLevel, driverCancelOutcome, noShowAllowedAt, pickupRules, type DriverCancelReason, type EtaProvider, type TripStatus } from '@transpo/dispatch';
 import { checkMeter, type CheckedMeter, type MeterReading } from '@transpo/pricing';
 import type { Repo } from '../repo';
 import { LiveHub } from './hub';
 import type { LiveKV } from './kv';
 import { Dispatcher, toLiveTrip, type DispatcherOptions } from './dispatcher';
+
+/** How often the late-driver check runs. */
+export const DELAY_CHECK_MS = 30_000;
 import { ClientMessage, type ServerMessage } from './protocol';
 import { requireAuth, requireDriver, requireRole } from '../auth';
 import { isExpoPushToken, NEARBY_DEFAULT_M, NEARBY_MAX_M, Notifier } from '../push';
@@ -374,7 +377,9 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
         `UPDATE trips SET status = $3, completed_at = CASE WHEN $3 = 'completed' THEN now() ELSE completed_at END,
                 -- The ride starts when the passenger (or parcel) is aboard, in the driver's registered car (CTQ trip report).
                 started_at = CASE WHEN $3 IN ('in_progress', 'picked_up') THEN COALESCE(started_at, now()) ELSE started_at END,
-                vehicle_id = CASE WHEN $3 IN ('in_progress', 'picked_up') THEN COALESCE(vehicle_id, (SELECT current_vehicle_id FROM drivers WHERE id = $2)) ELSE vehicle_id END
+                vehicle_id = CASE WHEN $3 IN ('in_progress', 'picked_up') THEN COALESCE(vehicle_id, (SELECT current_vehicle_id FROM drivers WHERE id = $2)) ELSE vehicle_id END,
+                -- "Arrived at pickup": stops the late clock and starts the no-show wait.
+                arrived_at = CASE WHEN $3 = 'arrived' THEN now() ELSE arrived_at END
           WHERE id = $1 AND driver_id = $2 AND status = $4 RETURNING id`, [id, driverId, body.status, row.status]);
       if (!upd.rowCount) { await client.query('ROLLBACK'); return reply.status(409).send({ error: 'trip_changed' }); }
       await client.query('COMMIT');
@@ -407,7 +412,12 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     await dispatcher.publish(next);
     if (body.status === 'completed' && row.service_type === 'taxi') {
       // A ride chained behind this one is now the driver's current pickup: tell both sides.
-      for (const t of await dispatcher.activeTripsFor('driver', driverId)) if (t.service_type === 'taxi' && t.status === 'matched') await dispatcher.publish(t);
+      // Its late clock starts now (the driver couldn't leave before this drop-off).
+      for (const t of await dispatcher.activeTripsFor('driver', driverId)) {
+        if (t.service_type !== 'taxi' || t.status !== 'matched') continue;
+        await db.query(`UPDATE trips SET transit_started_at = COALESCE(transit_started_at, now()) WHERE id = $1`, [t.id]);
+        await dispatcher.publish((await dispatcher.trip(t.id))!);
+      }
     }
     return payment ? { ...toLiveTrip(next, 'driver'), payment } : toLiveTrip(next, 'driver');
   });
@@ -464,7 +474,10 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     if (row.status !== 'matched' && row.status !== 'arrived') {
       return reply.status(409).send({ error: 'invalid_transition', from: row.status, to: 'cancelled' });
     }
-    const bad = checkDriverCancel(row.status, body.data.reason, body.data.note);
+    // No-show only once the market's wait after "Arrived" is over (5 min by default).
+    const noShowAt = row.arrived_at ? noShowAllowedAt(new Date(row.arrived_at), pickupRules(row.pickup_rules as never)) : null;
+    const bad = checkDriverCancel(row.status, body.data.reason, body.data.note, noShowAt);
+    if (bad === 'no_show_too_early') return reply.status(409).send({ error: bad, no_show_at: noShowAt!.toISOString() });
     if (bad) return reply.status(400).send({ error: bad });
     const reason = body.data.reason as DriverCancelReason;
     const outcome = driverCancelOutcome(reason);
@@ -500,5 +513,78 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     return { ...toLiveTrip({ ...next, driver_id: driverId, status: 'cancelled' }, 'driver'), outcome };
   });
 
-  return { hub, dispatcher, notifier, settleTrail };
+  /**
+   * Late driver (flagged by checkDelays): the rider asks for another driver. The late driver is
+   * taken off, the trip goes back to dispatch without them, and the switch is logged like a
+   * cancel (rider, driver_late, redispatched). No charge.
+   */
+  app.post('/v1/trips/:id/new-driver', async (req, reply) => {
+    const me = requireRole(req, reply, 'rider');
+    if (!me) return reply;
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const row = await dispatcher.trip(id);
+    if (!row || row.customer_id !== me.userId) return reply.status(404).send({ error: 'trip_not_found' });
+    if (row.status !== 'matched' || !row.driver_id) return reply.status(409).send({ error: 'invalid_transition', from: row.status, to: 'requested' });
+    if (!row.delay_level) return reply.status(409).send({ error: 'driver_not_late' });
+    const old = row.driver_id;
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const upd = await client.query(
+        `UPDATE trips SET status = 'requested', driver_id = NULL, dispatch_charge = NULL, transit_started_at = NULL WHERE id = $1 AND status = 'matched' AND driver_id = $2 RETURNING id`, [id, old]);
+      if (!upd.rowCount) { await client.query('ROLLBACK'); return reply.status(409).send({ error: 'trip_changed' }); }
+      await logCancel(client, id, 'rider', old, 'matched', 'driver_late', undefined, 'redispatched');
+      await client.query('COMMIT');
+    } catch (e) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw e;
+    } finally {
+      client.release();
+    }
+    await hub.detachTrip(old, id);
+    await hub.clearNearby(id);
+    const next = (await dispatcher.trip(id))!;
+    // The late driver's copy: the rider cancelled on them.
+    const theirs = { ...next, driver_id: old, status: 'cancelled' as const, cancelled_by: 'rider' as const };
+    notifier?.tripStatus(theirs);
+    await hub.toDriver(old, { type: 'trip', trip: toLiveTrip(theirs, 'driver') });
+    await dispatcher.publish(next);
+    dispatcher.start(id, [old]);
+    return dispatcher.riderTrip(next);
+  });
+
+  /**
+   * Late-driver check: trips whose driver accepted (or finished the ride before) longer ago than the
+   * market's thresholds without tapping "Arrived" are flagged (level 1, then 2) and the rider is told,
+   * once per level, with the choice of another driver or a free cancel. Safe on several instances:
+   * the level only goes up once. Returns the trips flagged.
+   */
+  async function checkDelays(now: Date = new Date()): Promise<{ id: string; level: number }[]> {
+    const { rows } = await db.query(
+      `SELECT t.id, t.transit_started_at, t.delay_level, m.pickup_rules
+         FROM trips t LEFT JOIN market_settings m ON m.id = t.market_setting_id
+        WHERE t.status = 'matched' AND t.transit_started_at IS NOT NULL AND t.delay_level < 2
+          AND t.transit_started_at < $1::timestamptz - interval '${DELAY_MIN} minutes'`, [now]);
+    const out: { id: string; level: number }[] = [];
+    for (const r of rows) {
+      const rules = pickupRules(r.pickup_rules);
+      const level = delayLevel(new Date(r.transit_started_at), now, rules);
+      if (level <= r.delay_level) continue;
+      const upd = await db.query(
+        `UPDATE trips SET delay_level = $2, delay_flagged_at = COALESCE(delay_flagged_at, $3)
+          WHERE id = $1 AND status = 'matched' AND delay_level < $2 RETURNING id`, [r.id, level, now]);
+      if (!upd.rowCount) continue;
+      out.push({ id: r.id, level });
+      const trip = await dispatcher.trip(r.id);
+      if (!trip) continue;
+      notifier?.driverLate(trip, Math.round((now.getTime() - new Date(r.transit_started_at).getTime()) / 60_000));
+      await dispatcher.publish(trip);
+    }
+    return out;
+  }
+  const delayTimer = setInterval(() => { checkDelays().catch((e) => app.log.error(e, 'late-driver check failed')); }, DELAY_CHECK_MS);
+  delayTimer.unref();
+  app.addHook('onClose', async () => clearInterval(delayTimer));
+
+  return { hub, dispatcher, notifier, settleTrail, checkDelays };
 }

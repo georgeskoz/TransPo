@@ -146,6 +146,9 @@ export const PUSH_TEXT = {
   completed: (l: Lang, kind: TripKind, brand = 'TransPo'): Text => (l === 'fr'
     ? { title: kind === 'taxi' ? 'Course terminée' : 'Colis livré', body: `Merci d’avoir choisi ${brand}.` }
     : { title: kind === 'taxi' ? 'Trip complete' : 'Parcel delivered', body: `Thanks for choosing ${brand}.` }),
+  driverLate: (l: Lang, kind: TripKind, mins: number): Text => (l === 'fr'
+    ? { title: kind === 'taxi' ? 'Votre chauffeur est en retard' : 'Votre coursier est en retard', body: `En route depuis ${mins} min. Vous pouvez demander un autre ${kind === 'taxi' ? 'chauffeur' : 'coursier'} ou annuler sans frais.` }
+    : { title: kind === 'taxi' ? 'Your driver is running late' : 'Your courier is running late', body: `On the way for ${mins} min. You can ask for another ${kind === 'taxi' ? 'driver' : 'courier'} or cancel at no charge.` }),
   unfulfilled: (l: Lang, kind: TripKind): Text => (l === 'fr'
     ? { title: 'Aucun chauffeur disponible', body: kind === 'taxi' ? 'Aucun taxi n’a accepté. Réessayez dans quelques minutes.' : 'Aucun coursier n’a accepté. Réessayez dans quelques minutes.' }
     : { title: 'No drivers available', body: kind === 'taxi' ? 'No taxi accepted your request. Please try again in a few minutes.' : 'No courier accepted your request. Please try again in a few minutes.' }),
@@ -297,6 +300,14 @@ export class Notifier {
   driverDropped(trip: TripRef) {
     this.safe(this.toUser(trip.customer_id, 'rider', (l) => PUSH_TEXT.newDriverSearch(l, trip.service_type), {
       data: { type: 'trip', trip_id: trip.id, status: 'requested' }, priority: 'high', channelId: 'trips', collapseId: `trip-${trip.id}`,
+    }));
+  }
+
+  /** Rider: the driver is late getting to the pickup (once per delay level). */
+  driverLate(trip: TripRef, mins: number) {
+    this.safe(this.toUser(trip.customer_id, 'rider', (l) => PUSH_TEXT.driverLate(l, trip.service_type, mins), {
+      data: { type: 'trip', trip_id: trip.id, status: 'matched', late: true },
+      priority: 'high', channelId: 'trips', collapseId: `trip-${trip.id}`, interruptionLevel: 'time-sensitive',
     }));
   }
 

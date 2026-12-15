@@ -12,7 +12,7 @@ const ON_THE_ROAD = ['matched', 'arrived', 'in_progress', 'picked_up'];
 
 /** Live status of one trip: searching, driver on the way (live on the map, with ETA), arrived, aboard, done. */
 export function TripTracker({ id }: { id: string }) {
-  const { s, api, live, liveConnected, trips, cancelTrip, loadTrail, pushState, locale } = useApp();
+  const { s, api, live, liveConnected, trips, cancelTrip, newDriver, loadTrail, pushState, locale } = useApp();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [asking, setAsking] = useState(false);
@@ -29,6 +29,23 @@ export function TripTracker({ id }: { id: string }) {
     try { await cancelTrip(id, reason, note); setAsking(false); } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
   }
   const canCancel = CANCELLABLE.includes(status);
+  const late = status === 'matched' ? trip?.delay : undefined;
+  async function another() {
+    setBusy(true); setError(undefined);
+    try { await newDriver(id); } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
+  }
+  // After "Arrived": how long the driver still waits before they may end the trip as a no-show.
+  const [now, setNow] = useState(() => Date.now());
+  const waitIso = status === 'arrived' ? trip?.no_show_at : undefined;
+  useEffect(() => {
+    if (!waitIso) return;
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, [waitIso]);
+  const waitLeft = waitIso ? Math.max(0, Math.ceil((new Date(waitIso).getTime() - now) / 1000)) : 0;
+  const driverReason = status === 'cancelled' && trip?.cancelled_by === 'driver' ? trip.cancel_reason : undefined;
+  const cancelledText = driverReason === 'too_many_passengers' ? s.cancelledTooMany : driverReason === 'items_dont_fit' ? s.cancelledItems
+    : driverReason === 'rider_no_show' ? s.cancelledNoShow : s.cancelledByDriver;
 
   return (
     <Card style={{ borderColor: tone, borderWidth: 2 }}>
@@ -37,7 +54,19 @@ export function TripTracker({ id }: { id: string }) {
         <Text style={{ fontSize: 18, fontWeight: '800' }}>{s.tripStatus[status]}</Text>
       </View>
       {trip?.driver_rating && ON_THE_ROAD.includes(status) ? <RatingBadge label={s.driverRating} rating={trip.driver_rating} s={s} locale={locale} /> : null}
-      {status === 'cancelled' && trip?.cancelled_by === 'driver' ? <Text style={{ color: colors.muted }}>{s.cancelledByDriver}</Text> : null}
+      {status === 'cancelled' && trip?.cancelled_by === 'driver' ? <Text style={{ color: colors.muted }}>{cancelledText}</Text> : null}
+      {trip?.passengers && CANCELLABLE.includes(status) ? <Text style={{ color: colors.muted }}>{s.passengers} · {trip.passengers}</Text> : null}
+      {waitLeft > 0 ? (
+        <Text style={{ fontSize: 16, fontWeight: '700' }}>{s.riderWaitUntil} · {Math.floor(waitLeft / 60)}:{String(waitLeft % 60).padStart(2, '0')}</Text>
+      ) : null}
+      {late && !asking ? (
+        // Late driver (12 / 15 min by default): another driver or a free cancel.
+        <View style={{ gap: 8 }}>
+          <Banner tone={late.level === 2 ? 'danger' : 'warn'} text={`${late.level === 2 ? s.driverVeryLate : s.driverLate} ${s.driverLateChoice}`} />
+          <Button title={s.newDriver} onPress={another} loading={busy} />
+          <Button variant="secondary" title={s.cancelNoCharge} onPress={() => { void cancel('driver_late'); }} disabled={busy} />
+        </View>
+      ) : null}
       {status === 'matched' && trip?.queued ? <Text style={{ color: colors.muted }}>{s.driverFinishingTrip}</Text> : null}
       {trip?.dispatch_charge_cents && ON_THE_ROAD.includes(status) ? <Text style={{ color: colors.muted }}>{s.outOfCityCharge} · {money(trip.dispatch_charge_cents, locale)}</Text> : null}
       {status === 'matched' && trip?.eta_sec != null ? (
@@ -89,7 +118,7 @@ export function TripTracker({ id }: { id: string }) {
       ) : (
         <>
           {error ? <Banner tone="danger" text={error} /> : null}
-          {canCancel ? <Button variant="secondary" title={s.cancelTrip} onPress={() => setAsking(true)} /> : null}
+          {canCancel && !late ? <Button variant="secondary" title={s.cancelTrip} onPress={() => setAsking(true)} /> : null}
         </>
       )}
     </Card>

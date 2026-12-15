@@ -152,6 +152,7 @@ function DriverProfile() {
                 <dt>{x.homeArea}</dt><dd>{d.home_jurisdiction ?? "—"}</dd>
                 <dt>{x.driverClass}</dt><dd>{t.drivers.class[d.driver_class]}</dd>
                 <dt>{x.vehicleType}</dt><dd>{x.vehicleTypes[d.vehicle_type] ?? d.vehicle_type}</dd>
+                {d.vehicle_type === "car" || d.vehicle_type === "suv_van" ? <><dt>{t.settings.seats}</dt><dd>{t.settings.seatsN(d.passenger_seats ?? null)}</dd></> : null}
                 <dt>{x.taxiApproved}</dt><dd>{d.taxi_approved ? x.yes : x.no}</dd>
                 <dt>{x.registered}</dt><dd>{date(d.registered_at)}</dd>
                 <dt>{x.conditionsChecked}</dt><dd>{date(d.conditions_verified_at)}</dd>

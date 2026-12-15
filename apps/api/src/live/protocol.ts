@@ -19,6 +19,18 @@ export interface LiveTrip {
   payout_cents?: number;
   /** Who cancelled, once the trip is cancelled. */
   cancelled_by?: 'rider' | 'driver' | 'staff' | 'system';
+  /** Driver cancels: the reason (e.g. too_many_passengers, items_dont_fit, rider_no_show), so the rider knows what to do next. */
+  cancel_reason?: string;
+  /** Taxi party size booked, when the rider gave one (5+ = larger vehicle). */
+  passengers?: number;
+  /**
+   * Driver on the way and late (see packages/dispatch/src/pickup-rules.ts): level 1 past the first
+   * threshold (12 min), 2 past the second (15 min). The rider may take another driver or cancel at no charge.
+   */
+  delay?: { level: 1 | 2; since: string | null };
+  /** Once the driver tapped "Arrived": when, and when the no-show wait ends (driver may then tap No-show). */
+  arrived_at?: string;
+  no_show_at?: string;
   parcel?: {
     /** Tier the parcel was priced and dispatched at (weight can raise the size the sender picked). */
     size: 'small' | 'medium' | 'large';
