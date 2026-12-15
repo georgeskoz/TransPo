@@ -52,6 +52,24 @@ describe.skipIf(!url)('driver account approval (PostGIS)', () => {
     expect(rows.find((r: any) => r.id === driverId)).toMatchObject({ full_name: 'Fanny Courier', phone, status: 'pending_review', documents_verified: 0 });
   });
 
+  it('lets only a super admin approve a test driver without documents, and logs it', async () => {
+    const asTest = (headers: Record<string, string>) => app.inject({ method: 'POST', url: `/v1/admin/drivers/${driverId}/status`, payload: { status: 'approved', test_driver: true, reason: 'pilot test' }, headers });
+    expect((await asTest(admin)).json()).toMatchObject({ error: 'super_admin_only' });
+    await db.query(`UPDATE staff_members SET staff_role = 'super_admin' WHERE user_id = $1`, [user.admin]);
+    try {
+      const superAdmin = await signIn({ email }, 'admin'); // the role is in the token
+      expect((await asTest(superAdmin)).json()).toMatchObject({ status: 'approved', test_driver: true, taxi_approved: false });
+      const d = (await db.query(`SELECT registered_at, test_driver FROM drivers WHERE id = $1`, [driverId])).rows[0];
+      expect(d).toMatchObject({ registered_at: null, test_driver: true });
+      const ev = (await db.query(`SELECT detail, note FROM driver_events WHERE driver_id = $1 AND kind = 'status' ORDER BY created_at DESC LIMIT 1`, [driverId])).rows[0];
+      expect(ev).toMatchObject({ detail: { to: 'approved', test_driver: true }, note: 'pilot test' });
+      expect((await goOnline()).json()).toMatchObject({ active_mode: 'parcel' });
+    } finally {
+      await db.query(`UPDATE staff_members SET staff_role = 'admin' WHERE user_id = $1`, [user.admin]);
+      await db.query(`UPDATE drivers SET status = 'pending_review', test_driver = false, active_mode = 'offline' WHERE id = $1`, [driverId]);
+    }
+  });
+
   it('refuses approval until every document is reviewed, then lets the driver go online', async () => {
     expect((await goOnline()).json().error).toBe('account_not_approved');
     expect((await setStatus('approved', driver)).statusCode).toBe(403);

@@ -17,7 +17,7 @@ import { kvFromEnv } from './live/kv';
 import { LIVE_PREFIX } from './live/hub';
 import { registerConsents } from './consents';
 import { registerContactChange } from './contact-change';
-import { authOptionsFromEnv, registerAuth, requireDriver, requireRole, type AuthOptions } from './auth';
+import { authOptionsFromEnv, registerAuth, isSuperAdmin, requireDriver, requireRole, type AuthOptions } from './auth';
 import { registerDocuments } from './documents';
 import { geoOptionsFromEnv, registerGeo, type GeoOptions } from './geo';
 import { opsOptionsFromEnv, registerOps, type OpsOptions } from './ops';
@@ -547,7 +547,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     if (!requireRole(req, reply, 'admin')) return reply;
     const { status } = z.object({ status: z.enum(['pending_review', 'approved', 'suspended']).optional() }).parse(req.query);
     const { rows } = await opts.db.query(
-      `SELECT d.id, d.fleet_number, u.full_name, u.phone_e164 AS phone, d.driver_class, d.vehicle_type, d.status, d.taxi_approved,
+      `SELECT d.id, d.fleet_number, u.full_name, u.phone_e164 AS phone, d.driver_class, d.vehicle_type, d.status, d.taxi_approved, d.test_driver,
               d.active_mode, d.created_at, d.tax_remitter,
               count(p.*) FILTER (WHERE p.verified_status = 'verified')::int AS documents_verified,
               count(p.*) FILTER (WHERE p.verified_status = 'pending')::int  AS documents_pending,
@@ -563,27 +563,35 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   app.post('/v1/admin/drivers/:id/status', async (req, reply) => {
     if (!requireRole(req, reply, 'admin')) return reply;
     const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
-    const { status, reason } = z.object({ status: z.enum(['approved', 'suspended']), reason: z.string().trim().max(500).optional() }).parse(req.body);
+    const { status, reason, test_driver } = z.object({
+      status: z.enum(['approved', 'suspended']), reason: z.string().trim().max(500).optional(),
+      /** Super admin only: approve without the document review, as a test driver (see migration 0027). */
+      test_driver: z.boolean().optional(),
+    }).parse(req.body);
+    const asTest = status === 'approved' && test_driver === true;
+    if (asTest && !isSuperAdmin(req.auth ?? {})) return reply.status(403).send({ error: 'super_admin_only' });
     const docs = (await opts.db.query(
       `SELECT count(*) FILTER (WHERE verified_status = 'verified')::int AS verified,
               count(*) FILTER (WHERE verified_status = 'pending')::int AS pending
          FROM driver_permits WHERE driver_id = $1`, [id])).rows[0];
-    if (status === 'approved' && (docs.pending > 0 || docs.verified === 0)) {
+    if (status === 'approved' && !asTest && (docs.pending > 0 || docs.verified === 0)) {
       // Review every document first, so nobody is approved on an unread file.
       return reply.status(409).send({ error: 'documents_not_reviewed', verified: docs.verified, pending: docs.pending });
     }
     const row = (await opts.db.query(
       `WITH before AS (SELECT status FROM drivers WHERE id = $1)
        UPDATE drivers SET status = $2, active_mode = CASE WHEN $2 = 'suspended' THEN 'offline' ELSE active_mode END,
-              -- Approval after document review is the moment the driver joins the CTQ register (s. 27).
-              registered_at = CASE WHEN $2 = 'approved' THEN COALESCE(registered_at, now()) ELSE registered_at END,
-              conditions_verified_at = CASE WHEN $2 = 'approved' THEN now() ELSE conditions_verified_at END
-        WHERE id = $1 RETURNING id, status, active_mode, taxi_approved, (SELECT status FROM before) AS was`, [id, status])).rows[0];
+              -- Approval after document review is the moment the driver joins the CTQ register (s. 27); a test driver doesn't.
+              registered_at = CASE WHEN $2 = 'approved' AND NOT $3 THEN COALESCE(registered_at, now()) ELSE registered_at END,
+              conditions_verified_at = CASE WHEN $2 = 'approved' AND NOT $3 THEN now() ELSE conditions_verified_at END,
+              test_driver = CASE WHEN $2 = 'approved' THEN $3 ELSE test_driver END,
+              taxi_approved = CASE WHEN $3 THEN driver_class <> 'delivery_only' ELSE taxi_approved END
+        WHERE id = $1 RETURNING id, status, active_mode, taxi_approved, test_driver, (SELECT status FROM before) AS was`, [id, status, asTest])).rows[0];
     if (!row) return reply.status(404).send({ error: 'driver_not_found' });
     const { was, ...changed } = row;
-    if (was !== status) await logDriverEvent(opts.db, id, req.auth?.userId, 'status', { from: was, to: status }, reason);
+    if (was !== status || asTest) await logDriverEvent(opts.db, id, req.auth?.userId, 'status', { from: was, to: status, ...(asTest ? { test_driver: true } : {}) }, reason);
     await live.dispatcher.refreshDriver(id);
-    req.log.info({ driver: id, status, by: req.auth?.userId }, 'driver account status changed');
+    req.log.info({ driver: id, status, test_driver: asTest, by: req.auth?.userId }, 'driver account status changed');
     return changed;
   });
 
