@@ -365,7 +365,13 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
       const retry = Math.max(1, Math.ceil((newest.getTime() + cooldown * 1000 - t) / 1000));
       return { ok: false, status: 429, body: { error: 'resend_too_soon', retry_after: retry, detail: `Wait ${retry} seconds before asking for another code.` } };
     }
-    const testPhone = channel === 'sms' && !!opts.testPhones?.has(destination);
+    // A test phone's own account also gets the fixed code for its email and confirmation codes, so a closed
+    // pilot can finish account setup before the email sender is set up.
+    let testPhone = channel === 'sms' && !!opts.testPhones?.has(destination);
+    if (!testPhone && scope.userId && opts.testPhones?.size) {
+      const owner = (await db.query(`SELECT phone FROM users WHERE id = $1`, [scope.userId])).rows[0] as { phone: string | null } | undefined;
+      testPhone = !!owner?.phone && opts.testPhones.has(owner.phone);
+    }
     const code = testPhone ? TEST_PHONE_CODE : String(randomInt(0, 1_000_000)).padStart(6, '0');
     const { rows } = await db.query(
       `INSERT INTO otp_challenges (channel, destination, app_role, code_hash, expires_at, ip, created_at, purpose, user_id)
@@ -374,7 +380,7 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
     const id = rows[0].id as string;
     await db.query(`UPDATE otp_challenges SET code_hash = $2 WHERE id = $1`, [id, codeHash(id, code)]);
     if (testPhone) {
-      app.log.warn({ destination }, 'test phone: fixed code, no SMS sent (AUTH_TEST_PHONES)');
+      app.log.warn({ destination }, 'test phone: fixed code, nothing sent (AUTH_TEST_PHONES)');
       return { ok: true, id, code, resendAfter: cooldown };
     }
     try {
