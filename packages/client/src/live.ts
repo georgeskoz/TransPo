@@ -35,6 +35,8 @@ export interface LiveTrip {
     /** @deprecated same as dropoff_instructions. */
     instructions?: string | null;
   };
+  /** Once a driver is assigned: their ID (fleet / roof-light number, shown as "#07"). */
+  driver_number?: number;
   /** Rider messages, once a driver is assigned: the driver's average (one decimal; null until 3 ratings). */
   driver_rating?: { average: number | null; count: number };
   /** Driver messages: the customer's average (one decimal; null until 3 ratings). Never sent to riders. */

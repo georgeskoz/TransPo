@@ -40,7 +40,7 @@ const TRIP_ROW = `
   SELECT t.id, t.service_type, t.operator_type, t.status, t.requested_at, t.started_at, t.completed_at, t.cancelled_at, t.scheduled_for,
          t.pickup_address, t.dropoff_address, t.total_cents AS estimate_cents, t.charged_cents,
          t.customer_id AS rider_id, ru.full_name AS rider_name, ru.phone_e164 AS rider_phone,
-         t.driver_id, du.full_name AS driver_name, du.phone_e164 AS driver_phone,
+         t.driver_id, du.full_name AS driver_name, du.phone_e164 AS driver_phone, d.fleet_number AS driver_number,
          COALESCE(pay.disputed, false) AS disputed, COALESCE(pay.refunded_cents, 0)::int AS refunded_cents,
          pay.status AS payment_status, cx.reason AS cancel_reason, cx.cancelled_by AS cancel_reason_by
     FROM trips t
@@ -68,7 +68,10 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
     if (f.q) {
       const q = f.q;
       const phone = phoneQuery(q);
-      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q)) where.push(`t.id = ${arg(q)}`);
+      // "#07": the driver's ID (fleet / roof-light number). Plain "07" also matches addresses (house numbers).
+      if (/^#\d{1,4}$/.test(q)) where.push(`d.fleet_number = ${arg(Number(q.slice(1)))}`);
+      else if (/^\d{1,4}$/.test(q)) where.push(`(d.fleet_number = ${arg(Number(q))} OR t.pickup_address ILIKE ${arg(`%${q}%`)} OR t.dropoff_address ILIKE ${arg(`%${q}%`)})`);
+      else if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q)) where.push(`t.id = ${arg(q)}`);
       else if (/^[0-9a-f]{8}(-[0-9a-f]{0,4})?$/i.test(q)) {
         // The start of a trip id, as shown in the apps. All digits could also be a phone number.
         const byId = `t.id::text LIKE ${arg(`${q.toLowerCase()}%`)}`;

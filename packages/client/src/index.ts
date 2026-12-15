@@ -443,7 +443,7 @@ export interface AdminTripRow {
   pickup_address: string | null; dropoff_address: string | null;
   estimate_cents: number; charged_cents: number | null;
   rider_id: string; rider_name: string | null; rider_phone: string | null;
-  driver_id: string | null; driver_name: string | null; driver_phone: string | null;
+  driver_id: string | null; driver_name: string | null; driver_phone: string | null; driver_number?: number | null;
   /** A card dispute (chargeback) is open on one of the trip's payments. */
   disputed: boolean;
   refunded_cents: number;
@@ -478,7 +478,7 @@ export interface TripCancellation {
 
 /** A driver online that staff could give a trip to; blocked = why not (an error code), null = can take it. */
 export interface DispatchCandidate {
-  id: string; full_name: string | null; phone: string | null; mode: 'taxi' | 'parcel' | 'both'; vehicle_type: string;
+  id: string; fleet_number?: number | null; full_name: string | null; phone: string | null; mode: 'taxi' | 'parcel' | 'both'; vehicle_type: string;
   distance_m: number | null; blocked: 'driver_not_available' | 'driver_busy' | 'driver_no_permit' | 'driver_too_few_seats' | null;
 }
 
@@ -551,7 +551,7 @@ export interface AdminDriverProfile {
 
 /** Staff corrections to a driver's profile: only the fields sent change. '' or null clears a number or the area. */
 export interface DriverProfilePatch {
-  full_name?: string; locale?: 'fr-CA' | 'en-CA'; home_jurisdiction?: string | null;
+  fleet_number?: number; full_name?: string; locale?: 'fr-CA' | 'en-CA'; home_jurisdiction?: string | null;
   driver_class?: 'taxi_and_delivery' | 'delivery_only'; vehicle_type?: 'car' | 'suv_van' | 'ebike_scooter' | 'bicycle';
   taxi_approved?: boolean; in_register?: boolean; conditions_checked?: boolean;
   licence_file_number?: string | null; gst_hst_number?: string | null; qst_number?: string | null; reason?: string;
@@ -561,8 +561,8 @@ export type StaffVehicleInput = Omit<VehicleInput, 'licence_file_number'> & { co
 /** The staff live map: drivers in a working mode with their last GPS fix, and every open trip. */
 export interface AdminLive {
   at: string;
-  drivers: { id: string; full_name: string | null; phone: string | null; mode: 'taxi' | 'parcel' | 'both'; vehicle_type: string; lat: number | null; lng: number | null; seen_at: string | null; stale: boolean; busy: boolean }[];
-  trips: { id: string; service_type: 'taxi' | 'parcel'; status: TripStatusName; requested_at: string; scheduled_for: string | null; driver_id: string | null; driver_name: string | null; rider_name: string | null; pickup_address: string | null; dropoff_address: string | null; pickup: LatLng; dropoff: LatLng }[];
+  drivers: { id: string; fleet_number?: number | null; full_name: string | null; phone: string | null; mode: 'taxi' | 'parcel' | 'both'; vehicle_type: string; lat: number | null; lng: number | null; seen_at: string | null; stale: boolean; busy: boolean }[];
+  trips: { id: string; service_type: 'taxi' | 'parcel'; status: TripStatusName; requested_at: string; scheduled_for: string | null; driver_id: string | null; driver_name: string | null; driver_number?: number | null; rider_name: string | null; pickup_address: string | null; dropoff_address: string | null; pickup: LatLng; dropoff: LatLng }[];
 }
 
 /** What each driver earned in a period from in-app payments, and where the money is. */
@@ -623,6 +623,8 @@ export type PayoutAccountStatus = Omit<PayoutStatus, 'accounts' | 'tax_remitter'
 
 export interface DriverProfile {
   id: string;
+  /** Driver ID: fleet / roof-light number (show with driverNumber()). */
+  fleet_number?: number | null;
   driver_class: 'taxi_and_delivery' | 'delivery_only';
   can_drive_taxi: boolean;
   can_deliver_parcel: boolean;
@@ -637,6 +639,8 @@ export type DriverAccountStatus = 'pending_review' | 'approved' | 'suspended';
 
 export interface AdminDriver {
   id: string;
+  /** Driver ID: fleet / roof-light number (show with driverNumber()). */
+  fleet_number?: number | null;
   full_name: string | null;
   phone: string | null;
   driver_class: 'taxi_and_delivery' | 'delivery_only';

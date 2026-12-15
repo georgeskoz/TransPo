@@ -2,7 +2,7 @@
 import Link from "next/link";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
-import { errorText, money, type AdminDriverProfile, type DriverEvent } from "@transpo/client";
+import { driverNumber, errorText, money, type AdminDriverProfile, type DriverEvent } from "@transpo/client";
 import { adminClient } from "../api";
 import { tag, useLang } from "../i18n";
 import { AccountActions } from "../people/account-actions";
@@ -101,7 +101,7 @@ function DriverProfile() {
       <p style={{ margin: "0 0 10px" }}><Link href="/drivers">← {x.back}</Link></p>
       <div className="page-head">
         <div>
-          <h1>{d.full_name ?? d.phone ?? d.id.slice(0, 8)}</h1>
+          <h1>{d.fleet_number != null ? <span className="pill" title={x.driverId} style={{ fontSize: "0.8em", verticalAlign: "middle" }}>#{driverNumber(d.fleet_number)}</span> : null} {d.full_name ?? d.phone ?? d.id.slice(0, 8)}</h1>
           <p className="sub">
             <span className="pill">{t.drivers.status[d.status]}</span>{" "}
             {d.disabled_at ? <span className="status cancelled">{x.accountDisabled}</span> : null}{" "}
@@ -147,6 +147,7 @@ function DriverProfile() {
                 {p.can_edit && editing !== "profile" ? <button className="secondary" onClick={() => setEditing("profile")}>{x.edit.edit}</button> : null}</div>
               {editing === "profile" ? <ProfileEditor p={p} onDone={edited} onCancel={() => setEditing(null)} /> : (
               <dl className="kv">
+                <dt>{x.driverId}</dt><dd>{d.fleet_number != null ? `#${driverNumber(d.fleet_number)}` : "—"}</dd>
                 <dt>{x.contact}</dt><dd>{d.phone ?? "—"}<br />{d.email ?? ""}</dd>
                 <dt>{x.language}</dt><dd>{x.languages[d.locale] ?? d.locale}</dd>
                 <dt>{x.homeArea}</dt><dd>{d.home_jurisdiction ?? "—"}</dd>

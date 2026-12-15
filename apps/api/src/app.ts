@@ -547,7 +547,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     if (!requireRole(req, reply, 'admin')) return reply;
     const { status } = z.object({ status: z.enum(['pending_review', 'approved', 'suspended']).optional() }).parse(req.query);
     const { rows } = await opts.db.query(
-      `SELECT d.id, u.full_name, u.phone_e164 AS phone, d.driver_class, d.vehicle_type, d.status, d.taxi_approved,
+      `SELECT d.id, d.fleet_number, u.full_name, u.phone_e164 AS phone, d.driver_class, d.vehicle_type, d.status, d.taxi_approved,
               d.active_mode, d.created_at, d.tax_remitter,
               count(p.*) FILTER (WHERE p.verified_status = 'verified')::int AS documents_verified,
               count(p.*) FILTER (WHERE p.verified_status = 'pending')::int  AS documents_pending,

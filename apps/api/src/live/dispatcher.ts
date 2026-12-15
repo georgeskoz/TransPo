@@ -52,6 +52,8 @@ export interface TripRow {
   /** {average, count}: the driver's (shown to the rider) and the customer's (shown to the driver). */
   driver_rating?: { average: number | string | null; count: number | string } | null;
   rider_rating?: { average: number | string | null; count: number | string } | null;
+  /** The assigned driver's ID (fleet / roof-light number). */
+  driver_number?: number | null;
   cancelled_by?: 'rider' | 'driver' | 'staff' | 'system' | null;
   /** Taxi chaining: matched while the driver still has another passenger aboard. */
   queued?: boolean;
@@ -91,6 +93,7 @@ const TRIP_SQL = `
          EXISTS (SELECT 1 FROM payments WHERE trip_id = t.id AND kind = 'tip') AS has_tip,
          CASE WHEN t.driver_id IS NOT NULL THEN ${driverRatingSql('t.driver_id')} END AS driver_rating,
          ${riderRatingSql('t.customer_id')} AS rider_rating,
+         (SELECT fleet_number FROM drivers WHERE id = t.driver_id) AS driver_number,
          (t.service_type = 'taxi' AND t.status = 'matched' AND EXISTS (
             SELECT 1 FROM trips o WHERE o.driver_id = t.driver_id AND o.id <> t.id AND o.service_type = 'taxi' AND o.status = 'in_progress')) AS queued
     FROM trips t LEFT JOIN parcels p ON p.trip_id = t.id`;
@@ -115,6 +118,7 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
   // Each side sees the other's average (one decimal, null = new); never the comments.
   if (audience === 'driver' && r.rider_rating != null) t.rider_rating = publicRating(r.rider_rating);
   if (audience === 'rider' && r.driver_id && r.driver_rating != null) t.driver_rating = publicRating(r.driver_rating);
+  if (r.driver_id && r.driver_number != null) t.driver_number = r.driver_number;
   if (r.status === 'cancelled' && r.cancelled_by) t.cancelled_by = r.cancelled_by;
   if (r.status === 'cancelled' && r.cancel_reason && r.cancelled_by === 'driver') t.cancel_reason = r.cancel_reason;
   if (r.passengers) t.passengers = r.passengers;

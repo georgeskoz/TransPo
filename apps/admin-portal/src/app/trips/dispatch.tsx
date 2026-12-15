@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { errorText, type AdminTripDetail, type DispatchCandidate } from "@transpo/client";
+import { driverNumber, errorText, type AdminTripDetail, type DispatchCandidate } from "@transpo/client";
 import { adminClient } from "../api";
 import { tag, useLang } from "../i18n";
 
@@ -22,7 +22,7 @@ export function DispatchCard({ trip, onChanged }: { trip: AdminTripDetail; onCha
     adminClient().admin.dispatchCandidates(trip.id).then((r) => setDrivers(r.drivers)).catch((e) => setNotice(t.common.error(errorText(e, lang))));
   }, [trip.id, trip.status, trip.driver_id, open, lang, t]);
 
-  const name = (d: DispatchCandidate) => d.full_name ?? d.phone ?? d.id.slice(0, 8);
+  const name = (d: DispatchCandidate) => `${d.fleet_number != null ? `#${driverNumber(d.fleet_number)} ` : ""}${d.full_name ?? d.phone ?? d.id.slice(0, 8)}`;
   async function run(f: () => Promise<string>) {
     setBusy(true); setNotice(undefined);
     try { setNotice(await f()); onChanged(); } catch (e) { setNotice(t.common.error(errorText(e, lang))); } finally { setBusy(false); }

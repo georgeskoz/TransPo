@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { router } from 'expo-router';
 import { LegalLinks } from '@transpo/ui/src/legal';
-import { legalPath } from '@transpo/client';
+import { driverNumber, legalPath } from '@transpo/client';
 import { Banner, Button, Card, ContactSettings, DeleteAccount, MyRating, Field, Label, Row, Screen, Segmented, Title } from '@transpo/ui';
 import { stopTracking } from '@/src/background-location';
 import { useDriver } from '@/src/driver-context';
@@ -28,6 +28,7 @@ export default function AccountScreen() {
     <Screen>
       <Title>{s.account}</Title>
       <Card>
+        {driver?.fleet_number != null ? <Row label={s.driverId} value={`#${driverNumber(driver.fleet_number)}`} /> : null}
         {driver ? <Row label={s.status} value={s[driver.status]} /> : null}
         <Field label={s.yourName} value={name} onChangeText={(v) => { setName(v); setSaved(false); }} autoComplete="name" />
         <Button title={s.save} onPress={() => save({ full_name: name.trim() })} loading={busy} disabled={!name.trim()} />

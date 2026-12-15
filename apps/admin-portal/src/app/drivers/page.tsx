@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { errorText, type AdminDriver, type DriverAccountStatus, type TaxRemitterMode } from "@transpo/client";
+import { driverNumber, errorText, type AdminDriver, type DriverAccountStatus, type TaxRemitterMode } from "@transpo/client";
 import { adminClient } from "../api";
 import { tag, useLang } from "../i18n";
 import { RatingCell } from "../ratings/rating-cell";
@@ -17,6 +17,15 @@ export default function DriversPage() {
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
   const [busy, setBusy] = useState<string>();
+  const [q, setQ] = useState("");
+  // Search by driver ID ("07" or "#07"), name or phone.
+  const matches = (d: AdminDriver) => {
+    const s = q.trim().toLowerCase().replace(/^#/, "");
+    if (!s) return true;
+    if (/^\d+$/.test(s) && d.fleet_number === Number(s)) return true;
+    const digits = s.replace(/\D/g, "");
+    return (d.full_name ?? "").toLowerCase().includes(s) || (digits.length >= 3 && (d.phone ?? "").includes(digits));
+  };
 
   const load = useCallback(() => {
     setRows(undefined);
@@ -65,13 +74,15 @@ export default function DriversPage() {
             {f === "all" ? d_.all : STATUS_LABEL[f]}
           </button>
         ))}
+        <input aria-label={d_.search} placeholder={d_.search} value={q} onChange={(e) => setQ(e.target.value)} style={{ marginLeft: "auto", minWidth: 220 }} />
       </div>
       <div className="card">
         <table>
-          <thead><tr><th>{d_.cols.driver}</th><th>{d_.cols.type}</th><th>{d_.cols.documents}</th><th>{d_.cols.taxi}</th><th>{t.ratings.rating}</th><th>{d_.cols.status}</th><th title={d_.taxTitle}>{d_.cols.tax}</th><th>{d_.cols.joined}</th><th></th></tr></thead>
+          <thead><tr><th>{d_.cols.number}</th><th>{d_.cols.driver}</th><th>{d_.cols.type}</th><th>{d_.cols.documents}</th><th>{d_.cols.taxi}</th><th>{t.ratings.rating}</th><th>{d_.cols.status}</th><th title={d_.taxTitle}>{d_.cols.tax}</th><th>{d_.cols.joined}</th><th></th></tr></thead>
           <tbody>
-            {(rows ?? []).map((d) => (
+            {(rows ?? []).filter(matches).map((d) => (
               <tr key={d.id}>
+                <td><strong>{d.fleet_number != null ? `#${driverNumber(d.fleet_number)}` : "—"}</strong></td>
                 <td><Link href={`/driver?id=${d.id}`}><strong>{d.full_name ?? "—"}</strong></Link><br /><span className="sub">{d.phone ?? d.id.slice(0, 8)}</span></td>
                 <td>{CLASS_LABEL[d.driver_class]} · {d.vehicle_type}</td>
                 <td>{d_.docs(d.documents_verified, d.documents_pending, d.documents_rejected)}</td>
@@ -91,8 +102,8 @@ export default function DriversPage() {
                 </td>
               </tr>
             ))}
-            {rows && rows.length === 0 ? <tr><td colSpan={9}>{d_.empty}</td></tr> : null}
-            {!rows && !error ? <tr><td colSpan={9}>{t.common.loading}</td></tr> : null}
+            {rows && rows.length === 0 ? <tr><td colSpan={10}>{d_.empty}</td></tr> : null}
+            {!rows && !error ? <tr><td colSpan={10}>{t.common.loading}</td></tr> : null}
           </tbody>
         </table>
       </div>

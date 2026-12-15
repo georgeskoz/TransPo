@@ -59,7 +59,7 @@ const strings = {
     cameraDenied: 'Autorisez l’appareil photo dans les réglages', docVerified: 'Approuvé', docPending: 'En vérification', docRejected: 'Refusé', issuedOn: 'Date de délivrance (AAAA-MM-JJ)', photoHint: 'Photo nette, à plat, les quatre coins visibles',
     required: 'Obligatoire', meterTitle: 'Taximètre', start: 'Démarrer', stop: 'Terminer', waiting: 'Attente',
     accept: 'Accepter', decline: 'Refuser', earnings: 'Votre gain', pricingMode: 'Type de prix',
-    status: 'Statut', approved: 'Approuvé', pending_review: 'En révision', suspended: 'Suspendu',
+    status: 'Statut', approved: 'Approuvé', pending_review: 'En révision', suspended: 'Suspendu', driverId: 'No de chauffeur',
     // live trips
     tripStatus: { requested: 'Recherche d’un chauffeur', matched: 'Chauffeur en route', arrived: 'Chauffeur arrivé', in_progress: 'En course', picked_up: 'Colis récupéré', completed: 'Terminé', cancelled: 'Annulé', unfulfilled: 'Aucun chauffeur disponible' },
     cancelTrip: 'Annuler', etaMinutes: 'Arrivée dans', minutes: 'min', liveOffline: 'Connexion perdue, reconnexion…',
@@ -281,7 +281,7 @@ const strings = {
     cameraDenied: 'Allow camera access in Settings', docVerified: 'Approved', docPending: 'Being verified', docRejected: 'Rejected', issuedOn: 'Issue date (YYYY-MM-DD)', photoHint: 'Sharp photo, flat, all four corners visible',
     required: 'Required', meterTitle: 'Meter', start: 'Start', stop: 'End trip', waiting: 'Waiting',
     accept: 'Accept', decline: 'Decline', earnings: 'You earn', pricingMode: 'Pricing',
-    status: 'Status', approved: 'Approved', pending_review: 'Under review', suspended: 'Suspended',
+    status: 'Status', approved: 'Approved', pending_review: 'Under review', suspended: 'Suspended', driverId: 'Driver ID',
     tripStatus: { requested: 'Finding a driver', matched: 'Driver on the way', arrived: 'Driver has arrived', in_progress: 'On the way', picked_up: 'Package picked up', completed: 'Completed', cancelled: 'Cancelled', unfulfilled: 'No driver available' },
     cancelTrip: 'Cancel', etaMinutes: 'Arriving in', minutes: 'min', liveOffline: 'Connection lost, reconnecting…',
     cancelWhy: 'Why are you cancelling?', cancelNote: 'Tell us why', cancelNoteOptional: 'Comment (optional)', cancelConfirm: 'Cancel the trip', keepTrip: 'Keep the trip',
