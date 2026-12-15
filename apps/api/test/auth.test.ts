@@ -154,6 +154,8 @@ describe.skipIf(!url)('auth (PostGIS)', () => {
     // Re-using the old refresh token ends the session, including the newest token.
     expect((await post('/v1/auth/refresh', { refresh_token: s.refresh_token })).statusCode).toBe(401);
     expect((await post('/v1/auth/refresh', { refresh_token: r1.json().refresh_token })).statusCode).toBe(401);
+    // A demo-mode session left on the phone: 401 so the app signs out instead of retrying forever.
+    expect((await post('/v1/auth/refresh', { refresh_token: 'demo' })).statusCode).toBe(401);
     expect((await post('/v1/auth/refresh', { refresh_token: 'garbage.token' })).statusCode).toBe(401);
   });
 

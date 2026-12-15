@@ -568,8 +568,11 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
 
   // ------------------------------------------------------------------ refresh (rotating)
   app.post('/v1/auth/refresh', async (req, reply) => {
-    const { refresh_token } = RefreshBody.parse(req.body);
-    const [sid, secret] = refresh_token.split('.');
+    // A malformed token (e.g. the 'demo' session an older demo-mode build left on the phone) is a 401, not a
+    // 400: the apps end the session on 401 and show sign-in, but keep it and retry on anything else.
+    const parsed = RefreshBody.safeParse(req.body);
+    if (!parsed.success) return reply.status(401).send({ error: 'invalid_refresh_token' });
+    const [sid, secret] = parsed.data.refresh_token.split('.');
     if (!sid || !secret || !z.string().uuid().safeParse(sid).success) return reply.status(401).send({ error: 'invalid_refresh_token' });
     const s = (await db.query(`SELECT * FROM auth_sessions WHERE id = $1`, [sid])).rows[0];
     if (!s || s.revoked_at || s.expires_at <= now()) return reply.status(401).send({ error: 'session_ended' });
