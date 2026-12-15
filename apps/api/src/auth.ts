@@ -351,8 +351,15 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
     channel: 'sms' | 'email', destination: string, role: AppRole, locale: 'fr-CA' | 'en-CA', ip: string | null, brand?: string,
     scope: { purpose?: CodePurpose; userId?: string } = {},
   ): Promise<{ ok: true; id: string; code: string; resendAfter: number } | { ok: false; status: number; body: Record<string, string | number> }> {
+    // A test phone's own account also gets the fixed code for its email and confirmation codes, so a closed
+    // pilot can finish account setup before the email sender is set up.
+    let testPhone = channel === 'sms' && !!opts.testPhones?.has(destination);
+    if (!testPhone && scope.userId && opts.testPhones?.size) {
+      const owner = (await db.query(`SELECT phone_e164 AS phone FROM users WHERE id = $1`, [scope.userId])).rows[0] as { phone: string | null } | undefined;
+      testPhone = !!owner?.phone && opts.testPhones.has(owner.phone);
+    }
     const t = now().getTime();
-    const recent = await db.query(
+    const recent = testPhone ? { rows: [{ n: 0, oldest: null, newest: null }] } : await db.query(
       `SELECT count(*)::int AS n, min(created_at) AS oldest, max(created_at) AS newest FROM otp_challenges WHERE destination = $1 AND created_at > $2`,
       [destination, new Date(t - CODE_WINDOW_MIN * 60_000)]);
     const { n, oldest, newest } = recent.rows[0] as { n: number; oldest: Date | null; newest: Date | null };
@@ -360,17 +367,10 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
       const retry = Math.max(1, Math.ceil((oldest.getTime() + CODE_WINDOW_MIN * 60_000 - t) / 1000));
       return { ok: false, status: 429, body: { error: 'too_many_codes', retry_after: retry, detail: `Try again in ${Math.ceil(retry / 60)} minutes.` } };
     }
-    const cooldown = opts.resendCooldownSeconds ?? 0;
+    const cooldown = testPhone ? 0 : opts.resendCooldownSeconds ?? 0;
     if (cooldown > 0 && newest && newest.getTime() + cooldown * 1000 > t) {
       const retry = Math.max(1, Math.ceil((newest.getTime() + cooldown * 1000 - t) / 1000));
       return { ok: false, status: 429, body: { error: 'resend_too_soon', retry_after: retry, detail: `Wait ${retry} seconds before asking for another code.` } };
-    }
-    // A test phone's own account also gets the fixed code for its email and confirmation codes, so a closed
-    // pilot can finish account setup before the email sender is set up.
-    let testPhone = channel === 'sms' && !!opts.testPhones?.has(destination);
-    if (!testPhone && scope.userId && opts.testPhones?.size) {
-      const owner = (await db.query(`SELECT phone_e164 AS phone FROM users WHERE id = $1`, [scope.userId])).rows[0] as { phone: string | null } | undefined;
-      testPhone = !!owner?.phone && opts.testPhones.has(owner.phone);
     }
     const code = testPhone ? TEST_PHONE_CODE : String(randomInt(0, 1_000_000)).padStart(6, '0');
     const { rows } = await db.query(
