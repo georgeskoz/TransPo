@@ -339,13 +339,15 @@ function RiderAlertsCard({ m, onSaved, onError }: CardProps) {
 
 /** Same limits and defaults as the API (packages/dispatch/src/types.ts). */
 const OFFER_TIMEOUT_MIN = 10, OFFER_TIMEOUT_MAX = 60, CHAIN_RADIUS_MIN = 200, CHAIN_RADIUS_MAX = 50_000, OUT_OF_CITY_MAX_CENTS = 10_000;
-const DISPATCH_DEFAULTS = { offer_timeout_sec: 20, chain_enabled: true, chain_radius_m: null as number | null, out_of_city_cents: null as number | null };
+const SEARCH_KM_MIN = 1, SEARCH_KM_MAX = 50;
+const DISPATCH_DEFAULTS = { offer_timeout_sec: 20, chain_enabled: true, chain_radius_m: null as number | null, out_of_city_cents: null as number | null, search_radius_m: null as number | null, fleet_broadcast: true };
 
 function DispatchCard({ m, onSaved, onError }: CardProps) {
   const { t, x, $ } = useFmt();
   const cur = { ...DISPATCH_DEFAULTS, ...m.dispatch };
   const init = {
     sec: String(cur.offer_timeout_sec), chain: cur.chain_enabled,
+    searchKm: cur.search_radius_m == null ? "" : String(cur.search_radius_m / 1000), fleet: cur.fleet_broadcast !== false,
     radius: cur.chain_radius_m == null ? "" : String(cur.chain_radius_m),
     outOfCity: cur.out_of_city_cents == null ? "" : (cur.out_of_city_cents / 100).toFixed(2),
   };
@@ -355,6 +357,8 @@ function DispatchCard({ m, onSaved, onError }: CardProps) {
   const sec = Number(v.sec);
   // Empty = no limit / no charge.
   const radius = v.radius.trim() === "" ? null : Number(v.radius);
+  const searchKm = v.searchKm.trim() === "" ? null : Number(v.searchKm.replace(",", "."));
+  const searchOk = searchKm == null || (Number.isFinite(searchKm) && searchKm >= SEARCH_KM_MIN && searchKm <= SEARCH_KM_MAX);
   const outCents = v.outOfCity.trim() === "" ? null : Math.round(Number(v.outOfCity.replace(",", ".")) * 100);
   const secOk = Number.isInteger(sec) && sec >= OFFER_TIMEOUT_MIN && sec <= OFFER_TIMEOUT_MAX;
   const radiusOk = radius == null || (Number.isInteger(radius) && radius >= CHAIN_RADIUS_MIN && radius <= CHAIN_RADIUS_MAX);
@@ -362,7 +366,10 @@ function DispatchCard({ m, onSaved, onError }: CardProps) {
   async function save() {
     setBusy(true);
     try {
-      await patch(m, { dispatch: { offer_timeout_sec: sec, chain_enabled: v.chain, chain_radius_m: radius, out_of_city_cents: outCents || null }, reason: reason || undefined });
+      await patch(m, { dispatch: {
+        offer_timeout_sec: sec, chain_enabled: v.chain, chain_radius_m: radius, out_of_city_cents: outCents || null,
+        search_radius_m: searchKm == null ? null : Math.round(searchKm * 1000), fleet_broadcast: v.fleet,
+      }, reason: reason || undefined });
       await onSaved(x.dispatchSaved(m.market));
     } catch (e) { onError(e); } finally { setBusy(false); }
   }
@@ -373,6 +380,12 @@ function DispatchCard({ m, onSaved, onError }: CardProps) {
       <div className="field"><label htmlFor={`${m.market}-offer-sec`}>{x.dispatchTimeout}</label>
         <input id={`${m.market}-offer-sec`} inputMode="numeric" value={v.sec} onChange={(e) => setV({ ...v, sec: e.target.value })} /></div>
       {secOk ? null : <p className="err">{x.dispatchTimeoutRange(OFFER_TIMEOUT_MIN, OFFER_TIMEOUT_MAX)}</p>}
+      <div className="field"><label htmlFor={`${m.market}-search-km`}>{x.dispatchSearch}</label>
+        <input id={`${m.market}-search-km`} inputMode="decimal" value={v.searchKm} placeholder="5" onChange={(e) => setV({ ...v, searchKm: e.target.value })} /></div>
+      {searchOk ? null : <p className="err">{x.dispatchSearchRange(SEARCH_KM_MIN, SEARCH_KM_MAX)}</p>}
+      <label className="row" style={{ gap: 8, marginBottom: 12, flexWrap: "nowrap", alignItems: "flex-start" }}>
+        <input type="checkbox" checked={v.fleet} onChange={(e) => setV({ ...v, fleet: e.target.checked })} /> <span>{x.dispatchFleet}</span>
+      </label>
       <label className="row" style={{ gap: 8, marginBottom: 12, flexWrap: "nowrap", alignItems: "flex-start" }}>
         <input type="checkbox" checked={v.chain} onChange={(e) => setV({ ...v, chain: e.target.checked })} /> <span>{x.dispatchChain}</span>
       </label>
@@ -390,7 +403,7 @@ function DispatchCard({ m, onSaved, onError }: CardProps) {
       {JSON.stringify(v) !== JSON.stringify(init) ? (
         <>
           <Reason value={reason} onChange={setReason} />
-          <div className="row"><button onClick={save} disabled={busy || !secOk || !radiusOk || !outOk}>{t.common.save}</button><button className="secondary" onClick={() => setV(init)}>{t.common.cancel}</button></div>
+          <div className="row"><button onClick={save} disabled={busy || !secOk || !radiusOk || !outOk || !searchOk}>{t.common.save}</button><button className="secondary" onClick={() => setV(init)}>{t.common.cancel}</button></div>
         </>
       ) : null}
     </div>

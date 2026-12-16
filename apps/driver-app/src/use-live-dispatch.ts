@@ -17,7 +17,7 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
   const [offer, setOffer] = useState<LiveOffer>();
   const [trips, setTrips] = useState<LiveTrip[]>([]);
   const [connected, setConnected] = useState(false);
-  const [notice, setNotice] = useState<'offerExpired' | 'offerCancelled' | 'driverCancelledEnded' | 'driverCancelledRedispatched'>();
+  const [notice, setNotice] = useState<'offerExpired' | 'offerCancelled' | 'offerTaken' | 'driverCancelledEnded' | 'driverCancelledRedispatched'>();
   // Trips just finished, waiting for the driver to rate the customer (or skip).
   const [toRate, setToRate] = useState<LiveTrip[]>([]);
   const conn = useRef<LiveConnection | null>(null);
@@ -35,7 +35,7 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
         if (m.type === 'offer') { setNotice(undefined); show({ trip: m.trip, eta_sec: m.eta_sec, expires_at: m.expires_at, timeout_sec: m.timeout_sec, chained: !!m.chained }); }
         else if (m.type === 'offer_withdrawn') {
           if (current.current?.trip.id !== m.trip_id) return;
-          setNotice(m.reason === 'trip_cancelled' ? 'offerCancelled' : 'offerExpired');
+          setNotice(m.reason === 'trip_cancelled' ? 'offerCancelled' : m.reason === 'taken' ? 'offerTaken' : 'offerExpired');
           show(undefined);
         } else setTrips((list) => applyTripMessage(list, m).filter(isActive));
       },

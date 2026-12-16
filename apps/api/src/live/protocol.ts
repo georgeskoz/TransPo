@@ -79,7 +79,7 @@ export type ServerMessage =
   | { type: 'hello'; role: 'driver' | 'rider'; trips: LiveTrip[] }
   /** chained: the driver has a passenger aboard and would take this ride right after that drop-off. */
   | { type: 'offer'; trip: LiveTrip; eta_sec: number; batched: boolean; chained?: boolean; expires_at: number; timeout_sec: number }
-  | { type: 'offer_withdrawn'; trip_id: string; reason: 'timeout' | 'trip_cancelled' | 'disconnected' }
+  | { type: 'offer_withdrawn'; trip_id: string; reason: 'timeout' | 'trip_cancelled' | 'disconnected' | 'taken' }
   | { type: 'trip'; trip: LiveTrip }
   | { type: 'driver_location'; trip_id: string; lat: number; lng: number; heading: number | null; eta_sec: number | null }
   /** Rider: the running meter of their taxi, relayed from the driver app (at most every few seconds). */

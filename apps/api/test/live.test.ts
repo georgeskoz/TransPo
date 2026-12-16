@@ -258,6 +258,24 @@ describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
     await post('/v1/drivers/me/mode', { mode: 'taxi' }, bearer(D.ottawa));
   });
 
+  it('offers the whole fleet at once when nobody is within the search radius; the first to accept gets it', async () => {
+    const KANATA = { lat: 45.3088, lng: -75.8987 }; // ~19 km from Parliament
+    const ORLEANS = { lat: 45.4697, lng: -75.5153 }; // ~15 km the other way
+    const rider = await connect('rider', RIDER);
+    const a = await connect('driver', D.ottawa, KANATA);
+    const b = await connect('driver', D.ottawa2, ORLEANS);
+    const trip = await requestTrip({ service_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE });
+    // Both far drivers get it at the same time.
+    const [oa] = await Promise.all([a.next((m) => m.type === 'offer'), b.next((m) => m.type === 'offer')]);
+    a.send({ type: 'offer_response', trip_id: oa.trip.id, accept: true });
+    const matched = await rider.next((m) => m.type === 'trip' && m.trip.status === 'matched');
+    expect(matched.trip.driver_id).toBe(D.ottawa);
+    expect((await b.next((m) => m.type === 'offer_withdrawn')).reason).toBe('taken');
+    // Taken by someone else is not counted against the other driver.
+    const rec = await db.query(`SELECT result FROM driver_offers WHERE trip_id = $1 AND driver_id = $2`, [trip.id, D.ottawa2]);
+    expect(rec.rows).toHaveLength(0);
+  });
+
   it('skips drivers who are offline and taxi trips for delivery-only couriers', async () => {
     const rider = await connect('rider', RIDER);
     const courier = await connect('driver', D.courier, RIDEAU_CENTRE);

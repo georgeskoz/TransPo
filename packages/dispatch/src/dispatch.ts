@@ -137,7 +137,7 @@ export async function rankTaxiCandidates(
 }
 
 export type DispatchOutcome =
-  | { status: 'matched'; driver_id: string; eta_sec: number; batched: boolean; chained?: boolean }
+  | { status: 'matched'; driver_id: string; eta_sec: number; batched: boolean; chained?: boolean; fleet_wide?: boolean }
   | { status: 'no_drivers_nearby' }
   | { status: 'unfulfilled_retry'; offered: string[] };
 
@@ -196,4 +196,50 @@ export function haversineM(a: { lat: number; lng: number }, b: { lat: number; ln
   const dLng = toRad(b.lng - a.lng);
   const h = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * Math.sin(dLng / 2) ** 2;
   return 2 * R * Math.asin(Math.sqrt(h));
+}
+
+/**
+ * Fleet-wide offer (nobody free within the search radius: night, far pickup): the ride goes to every
+ * eligible driver at once, whatever the distance; the first to accept gets it and the offer is taken
+ * back from the others. `drivers` are already filtered (eligible, fresh GPS, not tried this trip).
+ * Locked drivers (answering another offer) are skipped.
+ */
+export async function offerFleetWide(
+  req: DispatchRequest, drivers: DriverState[], deps: { store: DriverStateStore; eta: EtaProvider; channel: OfferChannel }, cfg: DispatchConfig = DEFAULT_CONFIG,
+): Promise<DispatchOutcome> {
+  const pool = drivers.filter((d) => isEligible(d, req)).sort((a, b) => haversineM(a, req.pickup) - haversineM(b, req.pickup)).slice(0, cfg.fleet_broadcast_max);
+  if (!pool.length) return { status: 'no_drivers_nearby' };
+  let etas: number[];
+  try { etas = (await deps.eta.matrix(pool, [req.pickup])).map((r) => r[0] ?? Infinity); } catch { etas = pool.map(() => Infinity); }
+  const locked: { d: DriverState; eta: number }[] = [];
+  for (let i = 0; i < pool.length; i++) {
+    const d = pool[i]!;
+    if (await deps.store.tryLock(d.driver_id, req.trip_id, cfg.offer_timeout_sec + 3)) {
+      const e = etas[i]!;
+      locked.push({ d, eta: Number.isFinite(e) ? e : Math.round((haversineM(d, req.pickup) * 1.3) / 1000 / 30 * 3600) });
+    }
+  }
+  if (!locked.length) return { status: 'no_drivers_nearby' };
+  const offered = locked.map((x) => x.d.driver_id);
+  return new Promise<DispatchOutcome>((resolve) => {
+    let winner: string | undefined;
+    let left = locked.length;
+    for (const { d, eta } of locked) {
+      const id = d.driver_id;
+      void deps.channel.offer(id, { trip_id: req.trip_id, eta_sec: eta, batched: false }, cfg.offer_timeout_sec, { concurrent: true })
+        .catch(() => 'declined' as const)
+        .then(async (r) => {
+          if (r === 'accepted' && !winner) {
+            winner = id;
+            await deps.channel.withdrawOthers?.(req.trip_id, id);
+            await deps.store.setActiveTrip(id, req.service_type);
+            resolve({ status: 'matched', driver_id: id, eta_sec: eta, batched: false, fleet_wide: true });
+          } else {
+            if (r === 'accepted') await deps.channel.taken?.(id, req.trip_id); // a moment too late
+            await deps.store.unlock(id, req.trip_id);
+          }
+          if (--left === 0 && !winner) resolve({ status: 'unfulfilled_retry', offered });
+        });
+    }
+  });
 }
