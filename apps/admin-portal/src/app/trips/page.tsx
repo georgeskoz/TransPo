@@ -174,6 +174,23 @@ function TripPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
           </ul>
         </div>
       ) : null}
+      {t.no_driver ? (
+        <div className="card">
+          <h2>{tt.noDriver.title}</h2>
+          <p><strong>{tt.noDriver.reasons[t.no_driver.reason] ?? t.no_driver.reason}</strong></p>
+          {t.no_driver.diagnosis ? (
+            <ul className="todo">
+              {t.no_driver.diagnosis.drivers.map((d) => (
+                <li key={d.driver_id} style={{ padding: "6px 0", borderBottom: "1px solid var(--line)" }}>
+                  <Link href={`/driver?id=${d.driver_id}`}>{d.driver_number != null ? `#${String(d.driver_number).padStart(2, "0")} ` : ""}{d.name ?? d.driver_id.slice(0, 8)}</Link>
+                  {" · "}<strong>{tt.noDriver.issues[d.issue] ?? d.issue}</strong>
+                  {d.distance_m != null || d.seen_sec_ago != null ? <span className="sub"> · {tt.noDriver.detail(d.distance_m != null ? (d.distance_m / 1000).toFixed(1) : null, d.seen_sec_ago ?? null)}</span> : null}
+                </li>
+              ))}
+            </ul>
+          ) : <p className="sub">{tt.noDriver.old}</p>}
+        </div>
+      ) : null}
       <DispatchCard trip={t} onChanged={() => { setVersion((v) => v + 1); onChanged(); }} />
     </div>
   );

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  GAZETTEER, createGeoProvider, decodePolyline, fitViewport, fromScreen, googleProvider, mapboxProvider,
+  GAZETTEER, createGeoProvider, decodePolyline, demoProvider, fitViewport, fromScreen, googleProvider, mapboxProvider,
   resolveJurisdiction, toScreen,
 } from '../src/index';
 
@@ -125,5 +125,31 @@ describe('google provider', () => {
     const r = await geo.route({ lat: 0, lng: 0 }, { lat: 1, lng: 1 });
     expect(r).toMatchObject({ distance_m: 4200, duration_s: 540 });
     expect(r.path).toHaveLength(2);
+  });
+});
+
+describe('turn-by-turn steps (driver navigation)', () => {
+  it('asks Google for steps in the driver language and maps its manoeuvres', async () => {
+    const { calls, f } = recorder([{
+      routes: [{
+        distanceMeters: 900, duration: '120s', polyline: { encodedPolyline: '_p~iF~ps|U_ulLnnqC' },
+        legs: [{ steps: [
+          { distanceMeters: 400, startLocation: { latLng: { latitude: 45.1, longitude: -75.1 } }, endLocation: { latLng: { latitude: 45.2, longitude: -75.2 } }, navigationInstruction: { maneuver: 'DEPART', instructions: 'Prendre la direction nord' } },
+          { distanceMeters: 500, startLocation: { latLng: { latitude: 45.2, longitude: -75.2 } }, endLocation: { latLng: { latitude: 45.3, longitude: -75.3 } }, navigationInstruction: { maneuver: 'TURN_RIGHT', instructions: 'Tourner à droite' } },
+        ] }],
+      }],
+    }]);
+    const geo = googleProvider('key', f);
+    const r = await geo.route({ lat: 45.1, lng: -75.1 }, { lat: 45.3, lng: -75.3 }, { steps: true, locale: 'fr' });
+    expect((calls[0]!.init!.headers as Record<string, string>)['X-Goog-FieldMask']).toContain('navigationInstruction');
+    expect(JSON.parse(calls[0]!.init!.body as string).languageCode).toBe('fr');
+    expect(r.steps!.map((x) => x.maneuver)).toEqual(['depart', 'turn_right', 'arrive']);
+    expect(r.steps![1]).toMatchObject({ instruction: 'Tourner à droite', distance_m: 500, start: { lat: 45.2, lng: -75.2 } });
+  });
+
+  it('gives a demo route one step to the destination, in English or French', async () => {
+    const r = await demoProvider().route({ lat: 45.4, lng: -75.7 }, { lat: 45.43, lng: -75.71 }, { steps: true, locale: 'en' });
+    expect(r.steps![0]!.instruction).toBe('Head to the destination');
+    expect(r.steps!.at(-1)!.maneuver).toBe('arrive');
   });
 });

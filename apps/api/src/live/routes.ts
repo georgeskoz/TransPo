@@ -200,7 +200,12 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
         socket.send(JSON.stringify({ type: 'error', error: 'bad_message' } satisfies ServerMessage));
         return;
       }
-      if (msg.type === 'ping') { socket.send(JSON.stringify({ type: 'pong' } satisfies ServerMessage)); return; }
+      if (msg.type === 'ping') {
+        socket.send(JSON.stringify({ type: 'pong' } satisfies ServerMessage));
+        // A parked driver's phone sends no new GPS fix: the open app keeps them matchable.
+        if (who.role === 'driver') { const id = who.id; chain = chain.then(() => hub.store.touch(id)).catch(() => undefined); }
+        return;
+      }
       if (who.role !== 'driver') return; // riders only listen
       const driverId = who.id;
       const at = Date.now();
@@ -260,11 +265,20 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
       added = hub.addSocket('rider', who.id, socket);
       await added;
       const active = await dispatcher.activeTripsFor('rider', who.id);
-      socket.send(JSON.stringify({ type: 'hello', role: 'rider', trips: await Promise.all(active.map((r) => dispatcher.riderTrip(r))) } satisfies ServerMessage));
+      // Plus rides that ended while the app was closed and still wait for the rider (receipt, tip, rating).
+      const ended = await dispatcher.endedTripsForRider(who.id);
+      socket.send(JSON.stringify({ type: 'hello', role: 'rider', trips: await Promise.all([...active, ...ended].map((r) => dispatcher.riderTrip(r))) } satisfies ServerMessage));
     }
     ready = true;
     queue.splice(0).forEach(handle);
   });
+  });
+
+  /** Driver home screen: is everything in place to receive ride offers (approval, inspection, GPS...)? */
+  app.get('/v1/drivers/me/readiness', async (req, reply) => {
+    const me = await requireDriver(req, reply, db);
+    if (!me) return reply;
+    return dispatcher.readiness(me.driverId);
   });
 
   // Background location (the app may be suspended with the socket closed).

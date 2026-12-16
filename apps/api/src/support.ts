@@ -108,7 +108,7 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
     if (!trip) return reply.status(404).send({ error: 'trip_not_found' });
     const extra = (await db.query(
       `SELECT t.quote, t.final_quote, t.meter, t.distance_m, t.wait_seconds, t.conditions,
-              t.passengers, t.delay_level, t.delay_flagged_at, t.matched_at, t.arrived_at,
+              t.passengers, t.delay_level, t.delay_flagged_at, t.matched_at, t.arrived_at, t.unfulfilled_reason, t.dispatch_diagnosis,
               ST_Y(t.pickup_point::geometry) AS pickup_lat, ST_X(t.pickup_point::geometry) AS pickup_lng,
               ST_Y(t.dropoff_point::geometry) AS dropoff_lat, ST_X(t.dropoff_point::geometry) AS dropoff_lng,
               v.plate, v.make, v.model,
@@ -152,6 +152,8 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
       trail,
       staff_actions: staffActions,
       cancellations,
+      /** "No driver available": why, and each online driver the dispatcher checked (null for older trips). */
+      no_driver: extra.unfulfilled_reason ? { reason: extra.unfulfilled_reason, diagnosis: extra.dispatch_diagnosis ?? null } : null,
     };
   });
 

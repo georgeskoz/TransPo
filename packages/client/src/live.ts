@@ -64,7 +64,15 @@ export interface LiveTrip {
   /** Rider, once completed: what was charged (taxi: the meter), and whether an in-app tip can be added (fare paid by card, no tip yet). */
   final_cents?: number | null;
   tip_allowed?: boolean;
+  /** Rider, once a driver is assigned: their first name and car (plate, make, model, colour). */
+  driver?: { first_name: string | null; vehicle: { make: string; model: string; colour: string | null; plate: string } | null };
+  /** Rider, while the driver is on the way: seconds to the pickup (updated by driver_location messages). */
+  eta_sec?: number | null;
+  /** Status unfulfilled: why nobody took it. */
+  unfulfilled_reason?: UnfulfilledReason;
 }
+
+export type UnfulfilledReason = 'area_closed' | 'no_drivers_online' | 'no_drivers_nearby' | 'drivers_busy' | 'no_answer';
 
 /** A running taxi meter. `at` is epoch ms. */
 export interface LiveMeter { distance_m: number; wait_seconds: number; fare_cents: number; at: number }
@@ -187,7 +195,7 @@ export function applyTripMessage(trips: LiveTrip[], msg: LiveServerMessage): Liv
   if (msg.type === 'driver_location') {
     const at = { lat: msg.lat, lng: msg.lng };
     return trips.map((t) => (t.id === msg.trip_id
-      ? { ...t, driver_location: at, driver_heading: msg.heading ?? t.driver_heading ?? null, driver_trail: appendTrail(t.driver_trail ?? [], at) }
+      ? { ...t, driver_location: at, driver_heading: msg.heading ?? t.driver_heading ?? null, driver_trail: appendTrail(t.driver_trail ?? [], at), eta_sec: msg.eta_sec ?? t.eta_sec ?? null }
       : t));
   }
   if (msg.type === 'meter') {

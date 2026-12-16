@@ -318,6 +318,16 @@ export interface Receipt {
   tip_after_trip_cents: number;
   refunds: { amount_cents: number; reason: string; status: string; created_at: string }[];
   net_paid_cents: number;
+  /** The fare was charged in the app (card, Apple Pay, Google Pay). false: paid to the driver (cash). */
+  paid_in_app?: boolean;
+  /** A tip can still be added (paid in the app, no tip yet). */
+  tip_allowed?: boolean;
+}
+
+export interface DriverReadiness {
+  ready: boolean;
+  checks: { approved: boolean; online: boolean; taxi_approved: boolean; inspection: boolean; permits: boolean; connected: boolean; gps: boolean };
+  seen_sec_ago: number | null;
 }
 
 export interface DriverVehicle {
@@ -453,7 +463,14 @@ export interface AdminTripRow {
 }
 export type TripStatusName = 'requested' | 'matched' | 'arrived' | 'in_progress' | 'picked_up' | 'completed' | 'cancelled' | 'unfulfilled';
 
+/** Why a request ended with "No driver available", and each online driver checked (staff only). */
+export interface NoDriverDiagnosis {
+  reason: 'area_closed' | 'no_drivers_online' | 'no_drivers_nearby' | 'drivers_busy' | 'no_answer';
+  diagnosis: { at: string; drivers: { driver_id: string; driver_number: number | null; name: string | null; issue: string; distance_m?: number; seen_sec_ago?: number }[] } | null;
+}
+
 export interface AdminTripDetail extends AdminTripRow {
+  no_driver?: NoDriverDiagnosis | null;
   pickup: { lat: number; lng: number }; dropoff: { lat: number; lng: number };
   vehicle: { plate: string; make: string; model: string } | null;
   parcel: { tier: string; recipient_name: string | null; pod_method: string | null; picked_up_at: string | null; delivered_at: string | null } | null;
@@ -1234,6 +1251,11 @@ export function createClient(opts: ClientOptions = {}) {
     },
     getDriver(): Promise<DriverProfile> {
       return demo ? Promise.resolve({ ...demoDriver }) : call('/v1/drivers/me');
+    },
+    /** Driver: is everything in place to receive ride offers (approval, inspection, permits, GPS, connection)? */
+    async readiness(): Promise<DriverReadiness> {
+      if (demo) return { ready: true, checks: { approved: true, online: true, taxi_approved: true, inspection: true, permits: true, connected: true, gps: true }, seen_sec_ago: 0 };
+      return call('/v1/drivers/me/readiness');
     },
     async setMode(mode: DriverMode): Promise<{ active_mode: DriverMode }> {
       if (!demo) return call('/v1/drivers/me/mode', { method: 'POST', body: JSON.stringify({ mode }) });

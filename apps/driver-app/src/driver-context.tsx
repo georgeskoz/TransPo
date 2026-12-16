@@ -5,6 +5,7 @@ import { deviceStore, localeStore } from './session-store';
 import { usePush, type PushState } from './push';
 import { stopTracking } from './background-location';
 import { useAccountSetup, useLocaleChoice, type AccountSetup } from '@transpo/ui';
+import { createGeoProvider, type GeoProvider } from '@transpo/geo';
 
 /** The driver's market, for which legal documents apply (CA-QC: Pro Taxi documents and driver contract). */
 export const MARKET = process.env.EXPO_PUBLIC_MARKET || 'CA-QC';
@@ -14,6 +15,8 @@ interface Ctx {
   setLocale: (l: Locale) => void;
   s: Strings;
   api: TransPoClient;
+  /** Routes and map images for in-app navigation, through the TransPo API (no maps key in the app). */
+  geo: GeoProvider;
   /** undefined while loading, null when signed out. */
   account: Account | null | undefined;
   setAccount: (a: Account | null) => void;
@@ -40,6 +43,11 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
     onSignedOut: () => { setAccount(null); setDriver(undefined); },
   }), []);
   const langStore = useMemo(() => localeStore('transpo.driver.lang'), []);
+  const geo = useMemo(() => createGeoProvider({
+    provider: process.env.EXPO_PUBLIC_API_URL ? 'api' : process.env.EXPO_PUBLIC_MAP_PROVIDER,
+    apiUrl: process.env.EXPO_PUBLIC_API_URL,
+    attribution: process.env.EXPO_PUBLIC_MAP_ATTRIBUTION ?? 'Google',
+  }), []);
   const { locale, choose: setLocale, syncAccount } = useLocaleChoice(api, langStore, setAccount);
 
   /** Loads the session, then the driver profile (null if the driver has not created one). */
@@ -64,10 +72,10 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
   const pushState = usePush(api, t(locale), !!account, () => { try { router.navigate('/'); } catch { /* not mounted yet */ } });
 
   const value = useMemo<Ctx>(() => ({
-    locale, setLocale, s: t(locale), api, account, setAccount, setup, driver, refresh, setDriver,
+    locale, setLocale, s: t(locale), api, geo, account, setAccount, setup, driver, refresh, setDriver,
     signOut: async () => { await stopTracking(); await api.auth.signOut(); },
     pushState,
-  }), [locale, api, account, setup, driver, refresh, pushState]);
+  }), [locale, api, geo, account, setup, driver, refresh, pushState]);
   return <DriverContext.Provider value={value}>{children}</DriverContext.Provider>;
 }
 

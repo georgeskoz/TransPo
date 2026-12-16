@@ -67,6 +67,12 @@ export interface LiveTrip {
   /** Rider, once completed: what was charged (taxi: the meter), and whether an in-app tip can be added (fare paid by card, no tip yet). */
   final_cents?: number | null;
   tip_allowed?: boolean;
+  /** Rider, once a driver is assigned: their first name and car (plate, make, model, colour). */
+  driver?: { first_name: string | null; vehicle: { make: string; model: string; colour: string | null; plate: string } | null };
+  /** Rider, while the driver is on the way: seconds to the pickup (also in every driver_location message). */
+  eta_sec?: number | null;
+  /** Status unfulfilled: why nobody took it (no driver online, none nearby, all busy, nobody answered, area closed). */
+  unfulfilled_reason?: 'area_closed' | 'no_drivers_online' | 'no_drivers_nearby' | 'drivers_busy' | 'no_answer';
 }
 
 export type ServerMessage =

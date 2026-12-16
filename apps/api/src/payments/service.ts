@@ -636,6 +636,9 @@ export class PaymentsService {
       `SELECT r.amount_cents, r.reason, r.status, r.created_at, p.kind FROM refunds r JOIN payments p ON p.id = r.payment_id
         WHERE r.trip_id = $1 AND r.status <> 'failed' ORDER BY r.created_at`, [tripId])).rows;
     const tipCents = tip?.status === 'captured' ? tip.captured_cents : 0;
+    // Paid in the app (card, Apple Pay, Google Pay): the fare was captured on the card. Only then a tip.
+    const fare = await this.payment(tripId, 'fare');
+    const paidInApp = fare?.status === 'captured';
     const refunded = refunds.reduce((s, x) => s + x.amount_cents, 0);
     const extras = this.cfg.receiptExtras ? await this.cfg.receiptExtras(tripId).catch(() => null) : null;
     return {
@@ -644,6 +647,8 @@ export class PaymentsService {
       tip_after_trip_cents: tipCents,
       refunds: refunds.map((x) => ({ amount_cents: x.amount_cents, reason: x.reason, status: x.status, created_at: x.created_at, kind: x.kind })),
       net_paid_cents: r.payload.total_cents + tipCents - refunded,
+      paid_in_app: paidInApp,
+      tip_allowed: paidInApp && !tip,
     };
   }
 

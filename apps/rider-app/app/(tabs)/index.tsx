@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Switch, Text, View } from 'react-native';
+import { isActive } from '@transpo/client';
 import { Banner, Button, Card, Label, Screen, Segmented, colors } from '@transpo/ui';
 import { errorText, money, type Place, type QuoteResponse } from '@transpo/client';
 import { useApp } from '@/src/app-context';
@@ -9,7 +10,7 @@ import { TripPlanner } from '@/src/trip-planner';
 import { QuoteSummary } from '@/src/components';
 
 export default function RideScreen() {
-  const { s, api, addTrip, locale , brandAt } = useApp();
+  const { s, api, addTrip, locale, brandAt, live, dismissed, dismissTrip } = useApp();
   const [from, setFrom] = useState<Place>();
   const [to, setTo] = useState<Place>();
   const [airport, setAirport] = useState(false);
@@ -38,15 +39,44 @@ export default function RideScreen() {
     try { setQuote(await api.quote(req)); } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
   }
 
-  async function confirm() {
+  async function book() {
     if (!req || !quote) return;
-    setBusy(true);
-    try {
-      const trip = await bookTrip(api, s, { ...req, pickup_address: from!.label, dropoff_address: to!.label });
-      setTripId(trip.id);
-      addTrip({ ...trip, summary: `${from!.label} → ${to!.label}` });
-      setDone(`${s.requested} · ${s.estimate} ${money(quote.estimate.total_cents, locale)}`);
-    } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
+    const trip = await bookTrip(api, s, { ...req, pickup_address: from!.label, dropoff_address: to!.label });
+    if (tripId) dismissTrip(tripId); // the ended request makes way for the new one
+    setTripId(trip.id);
+    addTrip({ ...trip, summary: `${from!.label} → ${to!.label}` });
+    setDone(`${s.requested} · ${s.estimate} ${money(quote.estimate.total_cents, locale)}`);
+  }
+
+  async function confirm() {
+    setBusy(true); setError(undefined);
+    try { await book(); } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
+  }
+
+  // After "No driver available" or a cancel: back to the addresses (kept), to change them and ask again.
+  function changeTrip() {
+    if (tripId) dismissTrip(tripId);
+    setTripId(undefined); setDone(undefined); setQuote(undefined); setError(undefined);
+  }
+
+  // The ride on screen: the one booked here, or (app reopened) an open or just-finished one from the live feed.
+  const shownId = tripId ?? Object.values(live).find((t) => !dismissed.includes(t.id) && (isActive(t) || t.status === 'completed') && t.service_type === 'taxi')?.id;
+  const shown = shownId ? live[shownId] : undefined;
+  // Closed from the end-of-ride screen: start fresh.
+  const closed = !!tripId && dismissed.includes(tripId);
+  const reset = useRef(changeTrip);
+  reset.current = changeTrip;
+  useEffect(() => { if (closed) { reset.current(); setFrom(undefined); setTo(undefined); } }, [closed]);
+
+  if (shownId && !closed && (tripId || shown)) {
+    return (
+      <Screen>
+        {api.demo ? <Banner text={s.demoMode} /> : null}
+        {error ? <Banner tone="danger" text={error} /> : null}
+        <TripTracker id={shownId} onRequestAgain={tripId && req && quote ? book : undefined} onChangeTrip={tripId ? changeTrip : undefined} />
+        {done ? <Text style={{ color: colors.muted, textAlign: 'center' }}>{done}</Text> : null}
+      </Screen>
+    );
   }
 
   return (
@@ -77,8 +107,6 @@ export default function RideScreen() {
 
       {error ? <Banner tone="danger" text={error} /> : null}
       {quote ? <QuoteSummary q={quote} /> : null}
-      {done ? <Banner text={done} /> : null}
-      {done && tripId ? <TripTracker id={tripId} /> : null}
 
       {!quote ? (
         <Button title={s.getQuote} onPress={getQuote} disabled={!req} loading={busy} />

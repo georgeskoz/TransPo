@@ -6,13 +6,24 @@ import { useApp } from './app-context';
 import { MapPreview } from './map';
 import { TipPrompt } from './tip';
 import { RatePrompt } from './rate';
+import { TripReceipt } from './receipt';
 
 const CANCELLABLE = ['requested', 'matched', 'arrived'];
 const ON_THE_ROAD = ['matched', 'arrived', 'in_progress', 'picked_up'];
 
-/** Live status of one trip: searching, driver on the way (live on the map, with ETA), arrived, aboard, done. */
-export function TripTracker({ id }: { id: string }) {
-  const { s, api, live, liveConnected, trips, cancelTrip, newDriver, loadTrail, pushState, locale, brand } = useApp();
+/**
+ * Live status of one trip: searching, driver on the way (live on the map, with ETA, name, car and
+ * plate), arrived, aboard (meter), then the end of the ride (final fare, receipt, tip, rating).
+ * After "No driver available" or a cancel, the rider can request again or change the trip.
+ */
+export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
+  id: string;
+  /** Same trip, new request (after no driver / a cancel). */
+  onRequestAgain?: () => Promise<void> | void;
+  /** Back to the addresses, to change pickup or destination. */
+  onChangeTrip?: () => void;
+}) {
+  const { s, api, live, liveConnected, trips, cancelTrip, newDriver, loadTrail, pushState, locale, brand, dismissTrip } = useApp();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [asking, setAsking] = useState(false);
@@ -43,21 +54,50 @@ export function TripTracker({ id }: { id: string }) {
     return () => clearInterval(t);
   }, [waitIso]);
   const waitLeft = waitIso ? Math.max(0, Math.ceil((new Date(waitIso).getTime() - now) / 1000)) : 0;
+  async function again() {
+    if (!onRequestAgain) return;
+    setBusy(true); setError(undefined);
+    try { await onRequestAgain(); } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
+  }
+  const ended = status === 'unfulfilled' || status === 'cancelled';
+  const etaMin = trip?.eta_sec != null ? Math.max(1, Math.round(trip.eta_sec / 60)) : null;
+  const car = trip?.driver?.vehicle;
   const driverReason = status === 'cancelled' && trip?.cancelled_by === 'driver' ? trip.cancel_reason : undefined;
   const cancelledText = driverReason === 'too_many_passengers' ? s.cancelledTooMany : driverReason === 'items_dont_fit' ? s.cancelledItems
     : driverReason === 'rider_no_show' ? s.cancelledNoShow : s.cancelledByDriver;
 
   return (
     <Card style={{ borderColor: tone, borderWidth: 2 }}>
+      {trip && onTheRoad ? (
+        // The car moving on the map in real time, framed on where it is heading (pickup, then destination).
+        <MapPreview pickup={trip.pickup} dropoff={trip.dropoff} driver={trip.driver_location} heading={trip.driver_heading} trail={trip.driver_trail}
+          height={300} follow={trip.driver_location ? (status === 'in_progress' || status === 'picked_up' ? trip.dropoff : trip.pickup) : undefined} />
+      ) : null}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
         <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: tone }} />
-        <Text style={{ fontSize: 18, fontWeight: '800' }}>{s.tripStatus[status]}</Text>
+        <Text style={{ fontSize: 18, fontWeight: '800', flex: 1 }}>{status === 'completed' ? s.rideComplete : s.tripStatus[status]}</Text>
+        {etaMin != null && (status === 'matched' || status === 'in_progress' || status === 'picked_up') ? (
+          <Text style={{ fontSize: 22, fontWeight: '800', color: colors.brand }} accessibilityLabel={`${status === 'matched' ? s.etaMinutes : s.atDestinationIn} ${etaMin} ${s.minutes}`}>{etaMin} {s.minutes}</Text>
+        ) : null}
       </View>
-      {trip?.driver_number != null && ON_THE_ROAD.includes(status) && trip.service_type === 'taxi' ? (
-        // The number painted on the roof light, so the rider spots the right taxi ("Pro Taxi #07").
-        <Text style={{ fontSize: 16, fontWeight: '700' }}>{brand.name} #{driverNumber(trip.driver_number)}</Text>
+      {etaMin != null && (status === 'in_progress' || status === 'picked_up') ? <Text style={{ color: colors.muted }}>{s.atDestinationIn} {etaMin} {s.minutes}</Text> : null}
+      {trip?.driver_id && ON_THE_ROAD.includes(status) ? (
+        // Who is coming: name, roof-light number ("Pro Taxi #07"), car and plate.
+        <View style={{ backgroundColor: colors.bg, borderRadius: 12, padding: 12, gap: 4 }}>
+          <Text style={{ color: colors.muted, fontSize: 13 }}>{s.yourDriverIs}</Text>
+          <Text style={{ fontSize: 18, fontWeight: '800' }}>
+            {trip.driver?.first_name ?? ''}{trip.driver?.first_name && trip.driver_number != null && trip.service_type === 'taxi' ? ' · ' : ''}
+            {trip.driver_number != null && trip.service_type === 'taxi' ? `${brand.name} #${driverNumber(trip.driver_number)}` : ''}
+          </Text>
+          {car ? <Text style={{ fontSize: 15 }}>{[car.colour, car.make, car.model].filter(Boolean).join(' ')}</Text> : null}
+          {car ? (
+            <View style={{ alignSelf: 'flex-start', borderWidth: 2, borderColor: colors.ink, borderRadius: 6, paddingHorizontal: 10, paddingVertical: 2 }} accessibilityLabel={`${s.vehiclePlate} ${car.plate}`}>
+              <Text style={{ fontSize: 20, fontWeight: '900', letterSpacing: 2 }}>{car.plate}</Text>
+            </View>
+          ) : null}
+          {trip.driver_rating ? <RatingBadge label={s.driverRating} rating={trip.driver_rating} s={s} locale={locale} /> : null}
+        </View>
       ) : null}
-      {trip?.driver_rating && ON_THE_ROAD.includes(status) ? <RatingBadge label={s.driverRating} rating={trip.driver_rating} s={s} locale={locale} /> : null}
       {status === 'cancelled' && trip?.cancelled_by === 'driver' ? <Text style={{ color: colors.muted }}>{cancelledText}</Text> : null}
       {trip?.passengers && CANCELLABLE.includes(status) ? <Text style={{ color: colors.muted }}>{s.passengers} · {trip.passengers}</Text> : null}
       {waitLeft > 0 ? (
@@ -73,8 +113,11 @@ export function TripTracker({ id }: { id: string }) {
       ) : null}
       {status === 'matched' && trip?.queued ? <Text style={{ color: colors.muted }}>{s.driverFinishingTrip}</Text> : null}
       {trip?.dispatch_charge_cents && ON_THE_ROAD.includes(status) ? <Text style={{ color: colors.muted }}>{s.outOfCityCharge} · {money(trip.dispatch_charge_cents, locale)}</Text> : null}
-      {status === 'matched' && trip?.eta_sec != null ? (
-        <Text style={{ fontSize: 16 }}>{s.etaMinutes} {Math.max(1, Math.round(trip.eta_sec / 60))} {s.minutes}</Text>
+      {status === 'unfulfilled' ? (
+        <View style={{ gap: 4 }}>
+          <Text style={{ fontSize: 15 }}>{s.noDriverReason[trip?.unfulfilled_reason ?? 'no_drivers_nearby']}</Text>
+          <Text style={{ color: colors.muted }}>{s.noCharge}</Text>
+        </View>
       ) : null}
       {status === 'in_progress' && trip?.service_type === 'taxi' ? (
         // The driver's running meter (what will be charged), or the estimate until the first reading arrives.
@@ -87,20 +130,23 @@ export function TripTracker({ id }: { id: string }) {
         ) : <Text style={{ color: colors.muted }}>{s.meterRunning} · {s.estimate} {money(trip.total_cents, locale)}</Text>
       ) : null}
       {status === 'completed' && trip ? (
-        // End of the ride: the final amount (the meter for taxis), then an optional tip on the card.
+        // End of the ride: the final amount (the meter for taxis), the receipt (fees, taxes, payment),
+        // a tip only when paid in the app (card, Apple Pay, Google Pay), and the rating.
         <View style={{ gap: 10 }}>
           <View style={{ alignItems: 'center' }}>
             <Text style={{ color: colors.muted }}>{s.finalFare}</Text>
-            <Text style={{ fontSize: 32, fontWeight: '800', fontVariant: ['tabular-nums'] }}>{money(trip.final_cents ?? trip.meter?.fare_cents ?? trip.total_cents, locale)}</Text>
+            <Text style={{ fontSize: 40, fontWeight: '800', fontVariant: ['tabular-nums'] }}>{money(trip.final_cents ?? trip.meter?.fare_cents ?? trip.total_cents, locale)}</Text>
+            {trip.driver?.first_name || trip.driver_number != null ? (
+              <Text style={{ color: colors.muted }}>{trip.driver?.first_name ?? ''}{trip.driver_number != null && trip.service_type === 'taxi' ? ` · ${brand.name} #${driverNumber(trip.driver_number)}` : ''}</Text>
+            ) : null}
           </View>
-          {trip.tip_allowed ? (
-            <TipPrompt tripId={id} fareCents={trip.final_cents ?? trip.meter?.fare_cents ?? trip.total_cents} />
-          ) : trip.final_cents == null && !api.demo ? <Text style={{ color: colors.muted, textAlign: 'center' }}>{s.tipCashNote}</Text> : null}
+          {api.demo ? (
+            trip.tip_allowed ? <TipPrompt tripId={id} fareCents={trip.final_cents ?? trip.meter?.fare_cents ?? trip.total_cents} /> : null
+          ) : <TripReceipt tripId={id} auto />}
+          {!api.demo && trip.tip_allowed === false && trip.final_cents == null ? <Text style={{ color: colors.muted, textAlign: 'center' }}>{s.tipCashNote}</Text> : null}
           <RatePrompt tripId={id} />
+          <Button variant="secondary" title={s.closeLabel} onPress={() => dismissTrip(id)} />
         </View>
-      ) : null}
-      {trip && onTheRoad ? (
-        <MapPreview pickup={trip.pickup} dropoff={trip.dropoff} driver={trip.driver_location} heading={trip.driver_heading} trail={trip.driver_trail} />
       ) : null}
       {pushState === 'denied' && CANCELLABLE.includes(status) ? (
         <Pressable onPress={() => { void Linking.openSettings(); }} accessibilityRole="button">
@@ -123,6 +169,9 @@ export function TripTracker({ id }: { id: string }) {
         <>
           {error ? <Banner tone="danger" text={error} /> : null}
           {canCancel && !late ? <Button variant="secondary" title={s.cancelTrip} onPress={() => setAsking(true)} /> : null}
+          {ended && onRequestAgain ? <Button title={s.requestAgain} onPress={again} loading={busy} /> : null}
+          {ended && onChangeTrip ? <Button variant="secondary" title={s.changeTrip} onPress={onChangeTrip} disabled={busy} /> : null}
+          {ended && !onChangeTrip ? <Button variant="secondary" title={s.closeLabel} onPress={() => dismissTrip(id)} /> : null}
         </>
       )}
     </Card>

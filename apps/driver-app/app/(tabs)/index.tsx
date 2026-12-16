@@ -1,12 +1,14 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { Linking, Pressable, Text, View } from 'react-native';
+import { Linking, Modal, Pressable, Text, View } from 'react-native';
 import { Banner, Button, Card, Label, RatingPrompt, Screen, Segmented, colors } from '@transpo/ui';
-import { ApiError, errorText, type DriverMode, type InspectionForm } from '@transpo/client';
+import { ApiError, errorText, nextStep, type DriverMode, type DriverReadiness, type InspectionForm } from '@transpo/client';
 import { inspectionStatusText } from '@/src/inspection-status';
 import { useDriver } from '@/src/driver-context';
 import { useLiveDispatch } from '@/src/use-live-dispatch';
-import { ActiveTripCard, OfferCard } from '@/src/live-cards';
+import { ActiveTripCard, OfferCard, stepLabel } from '@/src/live-cards';
+import { NavigationView } from '@/src/navigation';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
 export default function HomeScreen() {
   const { s, api, driver, setDriver, locale, pushState } = useDriver();
@@ -20,6 +22,40 @@ export default function HomeScreen() {
   useFocusEffect(useCallback(() => {
     if (canTaxi) api.inspection().then(setInspection).catch(() => setInspection(null));
   }, [api, canTaxi, driver?.active_mode]));
+
+  // "Can I get rides?": each condition dispatch needs, checked by the API every 30 s while online.
+  const online = !!driver && driver.active_mode !== 'offline';
+  const [readiness, setReadiness] = useState<DriverReadiness>();
+  useEffect(() => {
+    if (!online || api.demo) { setReadiness(undefined); return; }
+    let gone = false;
+    const load = () => api.readiness().then((r) => { if (!gone) setReadiness(r); }).catch(() => undefined);
+    const first = setTimeout(load, 3000); // after the first GPS fix
+    const t = setInterval(load, 30_000);
+    return () => { gone = true; clearTimeout(first); clearInterval(t); };
+  }, [online, api, live.connected, inspection?.status]);
+
+  // In-app navigation: opens by itself when a ride is accepted and when the passenger is aboard.
+  const [navId, setNavId] = useState<string>();
+  const [navBusy, setNavBusy] = useState(false);
+  const seen = useRef<Record<string, string>>({});
+  useEffect(() => {
+    for (const t of live.trips) {
+      const before = seen.current[t.id];
+      seen.current[t.id] = t.status;
+      if (before !== t.status && !t.queued && (t.status === 'matched' || t.status === 'in_progress' || t.status === 'picked_up')) setNavId(t.id);
+    }
+    if (navId && !live.trips.some((t) => t.id === navId)) setNavId(undefined);
+  }, [live.trips, navId]);
+  const navTrip = live.trips.find((t) => t.id === navId);
+  // The trip's next step from the navigation screen (taxis; deliveries need their proof on the card).
+  const navStep = navTrip ? nextStep(navTrip) : null;
+  const navAction = navTrip && navStep && navTrip.service_type === 'taxi' && !navTrip.queued ? async () => {
+    setNavBusy(true);
+    try { await live.advance(navTrip, navStep); if (navStep === 'completed' || navStep === 'arrived') setNavId(undefined); }
+    catch (e) { setNotice(errorText(e, locale)); setNavId(undefined); }
+    finally { setNavBusy(false); }
+  } : undefined;
 
   if (!driver) return <Screen><Text>…</Text></Screen>;
 
@@ -77,6 +113,17 @@ export default function HomeScreen() {
         </Card>
       ) : null}
 
+      {readiness && driver.status === 'approved' ? (
+        <Card>
+          <Text style={{ fontSize: 16, fontWeight: '700', color: readiness.ready ? colors.parcel : colors.danger }}>
+            {readiness.ready ? `✓ ${s.readyTitle}` : s.notReadyTitle}
+          </Text>
+          {!readiness.ready ? (Object.keys(readiness.checks) as (keyof DriverReadiness['checks'])[]).filter((k) => !readiness.checks[k]).map((k) => (
+            <Text key={k} style={{ fontSize: 15 }}>✗ {s.readiness[k]}</Text>
+          )) : null}
+        </Card>
+      ) : null}
+
       {/* The live feed only accepts approved drivers: a driver still in review is not "disconnected". */}
       {!api.demo && driver.status === 'approved' && !live.connected ? <Banner tone="warn" text={s.liveOffline} /> : null}
       {live.notice ? <Banner tone="warn" text={s[live.notice]} /> : null}
@@ -93,7 +140,17 @@ export default function HomeScreen() {
       {live.offer ? <OfferCard key={live.offer.trip.id} offer={live.offer} s={s} locale={locale} onRespond={live.respond} /> : null}
 
       {live.trips.length ? <Label>{s.activeTrips}</Label> : null}
-      {live.trips.map((t) => <ActiveTripCard key={t.id} trip={t} api={api} s={s} locale={locale} onAdvance={live.advance} onCancel={live.cancel} />)}
+      {live.trips.map((t) => <ActiveTripCard key={t.id} trip={t} api={api} s={s} locale={locale} onAdvance={live.advance} onCancel={live.cancel} onNavigate={() => setNavId(t.id)} />)}
+
+      <Modal visible={!!navTrip} animationType="slide" presentationStyle="fullScreen" onRequestClose={() => setNavId(undefined)}>
+        {navTrip ? (
+          <SafeAreaView style={{ flex: 1, backgroundColor: colors.brand }} edges={['top']}>
+            <NavigationView trip={navTrip} position={live.position} api={api} s={s} locale={locale}
+              actionLabel={navAction ? stepLabel(navTrip, s) : undefined} onAction={navAction ? () => { void navAction(); } : undefined} actionBusy={navBusy}
+              onClose={() => setNavId(undefined)} />
+          </SafeAreaView>
+        ) : null}
+      </Modal>
 
       {/* After drop-off: rate the customer (1-5 stars, optional comment for staff), or skip. */}
       {live.toRate.map((t) => (

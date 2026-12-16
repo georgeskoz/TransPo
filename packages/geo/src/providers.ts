@@ -1,6 +1,6 @@
 import { SERVICE_BBOX, SERVICE_CENTER, resolveJurisdiction } from './jurisdiction';
 import { decodePolyline, haversineM, thin } from './viewport';
-import type { GeoPlace, GeoProvider, LatLng, MapImageRequest, RoutePreview, SearchOptions, Suggestion } from './types';
+import type { GeoPlace, GeoProvider, LatLng, MapImageRequest, RoutePreview, RouteStep, SearchOptions, Suggestion } from './types';
 
 type Fetch = typeof fetch;
 
@@ -39,6 +39,34 @@ function straightRoute(a: LatLng, b: LatLng): RoutePreview {
   const distance_m = Math.round(haversineM(a, b) * 1.3);
   const path = Array.from({ length: 11 }, (_, i) => ({ lat: a.lat + ((b.lat - a.lat) * i) / 10, lng: a.lng + ((b.lng - a.lng) * i) / 10 }));
   return { distance_m, duration_s: Math.round((distance_m / 1000 / 30) * 3600), path };
+}
+
+/** Demo navigation: one step straight to the destination. */
+function straightSteps(a: LatLng, b: LatLng, distance_m: number, locale: 'fr' | 'en' = 'fr'): RouteStep[] {
+  return [
+    { instruction: locale === 'en' ? 'Head to the destination' : 'Dirigez-vous vers la destination', maneuver: 'depart', distance_m, start: a, end: b },
+    { instruction: locale === 'en' ? 'You have arrived' : 'Vous êtes arrivé', maneuver: 'arrive', distance_m: 0, start: b, end: b },
+  ];
+}
+
+/** Google Routes maneuver names to ours. */
+export function googleManeuver(m: string | undefined): string {
+  if (!m) return 'straight';
+  const x = m.toLowerCase();
+  if (x.startsWith('roundabout')) return 'roundabout';
+  if (x.startsWith('ramp')) return 'ramp';
+  if (x.startsWith('fork')) return x.endsWith('left') ? 'slight_left' : 'slight_right';
+  if (x.startsWith('uturn')) return 'uturn';
+  return { turn_left: 'turn_left', turn_right: 'turn_right', turn_slight_left: 'slight_left', turn_slight_right: 'slight_right', turn_sharp_left: 'sharp_left', turn_sharp_right: 'sharp_right', merge: 'merge', depart: 'depart', straight: 'straight', name_change: 'straight', ferry: 'ferry' }[x] ?? 'straight';
+}
+
+/** Mapbox maneuver type + modifier to ours. */
+export function mapboxManeuver(type: string, modifier?: string): string {
+  if (type === 'arrive' || type === 'depart' || type === 'merge') return type;
+  if (type === 'roundabout' || type === 'rotary' || type === 'roundabout turn' || type === 'exit roundabout' || type === 'exit rotary') return 'roundabout';
+  if (type === 'on ramp' || type === 'off ramp') return 'ramp';
+  const m = (modifier ?? 'straight').replace(' ', '_');
+  return m === 'left' ? 'turn_left' : m === 'right' ? 'turn_right' : m === 'uturn' ? 'uturn' : m;
 }
 
 function coordLabel(p: LatLng) {
@@ -105,7 +133,10 @@ export function demoProvider(): GeoProvider {
       if (near && near.d < 250) return { label: near.p.label, address: near.p.address, ...at };
       return { label: coordLabel(at), ...at };
     },
-    async route(a, b) { return straightRoute(a, b); },
+    async route(a, b, o = {}) {
+      const r = straightRoute(a, b);
+      return o.steps ? { ...r, steps: straightSteps(a, b, r.distance_m, o.locale) } : r;
+    },
     mapImageUrl: () => undefined,
   };
 }
@@ -153,12 +184,22 @@ export function mapboxProvider(token: string, f: Fetch = fetch): GeoProvider {
       return x ? { ...toPlace(x), ...at } : { label: coordLabel(at), ...at };
     },
     async route(a, b, o = {}) {
-      const u = new URLSearchParams({ access_token: token, geometries: 'geojson', overview: 'simplified' });
-      const r = await json<{ routes: { distance: number; duration: number; geometry: { coordinates: [number, number][] } }[] }>(
+      const u = new URLSearchParams({ access_token: token, geometries: 'geojson', overview: o.steps ? 'full' : 'simplified' });
+      if (o.steps) { u.set('steps', 'true'); u.set('language', o.locale ?? 'fr'); }
+      type MbStep = { distance: number; geometry?: { coordinates: [number, number][] }; maneuver: { type: string; modifier?: string; instruction: string; location: [number, number] } };
+      const r = await json<{ routes: { distance: number; duration: number; geometry: { coordinates: [number, number][] }; legs?: { steps: MbStep[] }[] }[] }>(
         f, `${api}/directions/v5/mapbox/driving/${a.lng},${a.lat};${b.lng},${b.lat}?${u}`, { signal: o.signal });
       const x = r.routes[0];
       if (!x) throw new GeoError('not_found', 'no_route');
-      return { distance_m: Math.round(x.distance), duration_s: Math.round(x.duration), path: thin(x.geometry.coordinates.map(([lng, lat]) => ({ lat, lng }))) };
+      const out: RoutePreview = { distance_m: Math.round(x.distance), duration_s: Math.round(x.duration), path: thin(x.geometry.coordinates.map(([lng, lat]) => ({ lat, lng })), o.steps ? 400 : undefined) };
+      if (o.steps) {
+        out.steps = (x.legs ?? []).flatMap((l) => l.steps).map((st) => {
+          const [lng, lat] = st.maneuver.location;
+          const last = st.geometry?.coordinates.at(-1) ?? st.maneuver.location;
+          return { instruction: st.maneuver.instruction, maneuver: mapboxManeuver(st.maneuver.type, st.maneuver.modifier), distance_m: Math.round(st.distance), start: { lat, lng }, end: { lat: last[1], lng: last[0] } };
+        });
+      }
+      return out;
     },
     mapImageUrl({ center, zoom, width, height }: MapImageRequest) {
       const w = Math.min(1280, Math.round(width)), h = Math.min(1280, Math.round(height));
@@ -217,15 +258,29 @@ export function googleProvider(key: string, f: Fetch = fetch): GeoProvider {
     },
     async route(a, b, o = {}) {
       const ll = (p: LatLng) => ({ location: { latLng: { latitude: p.lat, longitude: p.lng } } });
-      const r = await json<{ routes?: { distanceMeters: number; duration: string; polyline: { encodedPolyline: string } }[] }>(
+      type GLoc = { latLng?: { latitude: number; longitude: number } };
+      type GStep = { distanceMeters?: number; startLocation?: GLoc; endLocation?: GLoc; navigationInstruction?: { maneuver?: string; instructions?: string } };
+      const mask = 'routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline'
+        + (o.steps ? ',routes.legs.steps.distanceMeters,routes.legs.steps.startLocation,routes.legs.steps.endLocation,routes.legs.steps.navigationInstruction' : '');
+      const r = await json<{ routes?: { distanceMeters: number; duration: string; polyline: { encodedPolyline: string }; legs?: { steps?: GStep[] }[] }[] }>(
         f, 'https://routes.googleapis.com/directions/v2:computeRoutes', {
           method: 'POST', signal: o.signal,
-          headers: headers('routes.distanceMeters,routes.duration,routes.polyline.encodedPolyline'),
-          body: JSON.stringify({ origin: ll(a), destination: ll(b), travelMode: 'DRIVE', routingPreference: 'TRAFFIC_AWARE' }),
+          headers: headers(mask),
+          body: JSON.stringify({ origin: ll(a), destination: ll(b), travelMode: 'DRIVE', routingPreference: 'TRAFFIC_AWARE', ...(o.steps ? { languageCode: o.locale ?? 'fr' } : {}) }),
         });
       const x = r.routes?.[0];
       if (!x) throw new GeoError('not_found', 'no_route');
-      return { distance_m: x.distanceMeters, duration_s: parseInt(x.duration, 10), path: thin(decodePolyline(x.polyline.encodedPolyline)) };
+      const out: RoutePreview = { distance_m: x.distanceMeters, duration_s: parseInt(x.duration, 10), path: thin(decodePolyline(x.polyline.encodedPolyline), o.steps ? 400 : undefined) };
+      if (o.steps) {
+        const pt = (l: GLoc | undefined, d: LatLng) => (l?.latLng ? { lat: l.latLng.latitude, lng: l.latLng.longitude } : d);
+        const steps = (x.legs ?? []).flatMap((l) => l.steps ?? []).map((st) => ({
+          instruction: st.navigationInstruction?.instructions ?? '', maneuver: googleManeuver(st.navigationInstruction?.maneuver),
+          distance_m: Math.round(st.distanceMeters ?? 0), start: pt(st.startLocation, a), end: pt(st.endLocation, b),
+        }));
+        steps.push({ instruction: o.locale === 'en' ? 'You have arrived' : 'Vous êtes arrivé', maneuver: 'arrive', distance_m: 0, start: b, end: b });
+        out.steps = steps;
+      }
+      return out;
     },
     mapImageUrl({ center, zoom, width, height }: MapImageRequest) {
       // Google tiles are 256 px, so its zoom is one more than ours. Max 640×640 at scale 2.
@@ -265,7 +320,7 @@ export function apiProvider(baseUrl: string, f: Fetch = fetch, attribution?: str
       return json<GeoPlace>(f, `${base}/v1/geo/reverse?${q({ lat: at.lat, lng: at.lng, locale: o.locale })}`, { signal: o.signal });
     },
     route(a, b, o = {}) {
-      return json<RoutePreview>(f, `${base}/v1/geo/route?${q({ from: `${a.lat},${a.lng}`, to: `${b.lat},${b.lng}` })}`, { signal: o.signal });
+      return json<RoutePreview>(f, `${base}/v1/geo/route?${q({ from: `${a.lat},${a.lng}`, to: `${b.lat},${b.lng}`, ...(o.steps ? { steps: 1, locale: o.locale } : {}) })}`, { signal: o.signal });
     },
     mapImageUrl({ center, zoom, width, height }: MapImageRequest) {
       return `${base}/v1/geo/map?${q({ lat: center.lat.toFixed(5), lng: center.lng.toFixed(5), zoom, w: Math.round(width), h: Math.round(height) })}`;

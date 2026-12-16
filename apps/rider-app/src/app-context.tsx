@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { applyTripMessage, createClient, demoBrand, mergeTrail, t, type Account, type Brand, type LiveTrip, type Locale, type RiderCancelReason, type Strings, type Trip, type TransPoClient } from '@transpo/client';
 import { router } from 'expo-router';
+import { AppState } from 'react-native';
 import { deviceStore, localeStore } from './session-store';
 import { usePush, type PushState } from './push';
 import { createGeoProvider, type GeoProvider } from '@transpo/geo';
@@ -33,6 +34,9 @@ interface Ctx {
   newDriver: (id: string) => Promise<void>;
   /** Load the driver's path so far (after opening the app mid-trip). */
   loadTrail: (id: string) => Promise<void>;
+  /** Ended rides the rider closed (receipt seen, rated or skipped): not shown again on the Ride tab. */
+  dismissed: string[];
+  dismissTrip: (id: string) => void;
   pushState: PushState | undefined;
   /** The market's brand: Pro Taxi (powered by TransPo) in Quebec, TransPo elsewhere. */
   brand: Brand;
@@ -111,6 +115,27 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     return () => conn.close();
   }, [api, signedIn]);
 
+  // Back from the background: the socket may have missed the end of the ride (or a status change),
+  // so read each open trip again.
+  const liveRef = React.useRef(live);
+  liveRef.current = live;
+  useEffect(() => {
+    if (api.demo) return;
+    const sub = AppState.addEventListener('change', (next) => {
+      if (next !== 'active') return;
+      for (const t of Object.values(liveRef.current)) {
+        if (!['requested', 'matched', 'arrived', 'in_progress', 'picked_up'].includes(t.status)) continue;
+        api.getTrip(t.id).then((tr) => {
+          setLive((prev) => ({ ...prev, [t.id]: { ...prev[t.id], ...tr } }));
+          setTrips((prev) => prev.map((x) => (x.id === t.id ? { ...x, status: tr.status } : x)));
+        }).catch(() => undefined);
+      }
+    });
+    return () => sub.remove();
+  }, [api]);
+  const [dismissed, setDismissed] = useState<string[]>([]);
+  const dismissTrip = useCallback((id: string) => setDismissed((d) => (d.includes(id) ? d : [...d, id])), []);
+
   // Push: "driver on the way", "driver is here", "delivered". Tapping one opens My trips.
   const pushState = usePush(api, t(locale), !!account, () => { try { router.navigate('/trips'); } catch { /* not mounted yet */ } });
 
@@ -138,9 +163,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       locale, setLocale, s: t(locale), api, geo, account, setAccount, reloadAccount, setup,
       signOut: () => api.auth.signOut(),
       trips, addTrip: (x) => setTrips((prev) => [x, ...prev]), live, liveConnected, cancelTrip, newDriver, loadTrail, pushState,
-      brand, setBrand, brandAt,
+      brand, setBrand, brandAt, dismissed, dismissTrip,
     }),
-    [locale, api, geo, account, reloadAccount, setup, trips, live, liveConnected, cancelTrip, newDriver, loadTrail, pushState, brand, brandAt],
+    [locale, api, geo, account, reloadAccount, setup, trips, live, liveConnected, cancelTrip, newDriver, loadTrail, pushState, brand, brandAt, dismissed, dismissTrip],
   );
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }

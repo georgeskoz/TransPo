@@ -71,8 +71,17 @@ function Notes({ label, text }: { label: string; text?: string | null }) {
   );
 }
 
-export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel }: {
+/** The label of the driver's next step on a trip ("Arrived", "Start trip", "Complete trip"...). */
+export function stepLabel(trip: LiveTrip, s: Strings): string {
+  const step = nextStep(trip);
+  const taxi = trip.service_type === 'taxi';
+  return step === 'completed' ? (taxi ? s.stepCompleteTaxi : s.stepDeliver) : step ? s[STEP_LABEL[step]] : '';
+}
+
+export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNavigate }: {
   trip: LiveTrip; s: Strings; locale: Locale; api: TransPoClient;
+  /** Open in-app turn-by-turn navigation to the pickup (or the destination). */
+  onNavigate?: () => void;
   onAdvance: (t: LiveTrip, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', proof?: { pin?: string; photo_key?: string }) => Promise<void>;
   onCancel: (t: LiveTrip, reason: DriverCancelReason, note?: string) => Promise<void>;
 }) {
@@ -148,6 +157,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel }: {
       {trip.payout_cents != null ? <Row label={taxi ? `${s.earnings} (${s.estimate.toLowerCase()})` : s.earnings} value={money(trip.payout_cents, locale)} /> : null}
       {taxi ? <TaxiMeter trip={trip} api={api} s={s} locale={locale} /> : null}
       <Text style={{ color: colors.muted }}>→ {fmt(headedTo)}</Text>
+      {onNavigate && !trip.queued ? <Button variant="secondary" title={`🧭 ${s.startNavigation}`} onPress={onNavigate} /> : null}
       {pinAllowed ? <Field label={s.deliveryPin} hint={rule === 'pin_or_photo' ? s.proofEitherHint : undefined} value={pin} onChangeText={setPin} keyboardType="number-pad" maxLength={4} /> : null}
       {photoAllowed ? (
         <View style={{ gap: 8 }}>
