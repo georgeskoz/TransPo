@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Image, Platform, Text, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { Banner, Button, CancelReasonPicker, Card, Field, RatingBadge, Row, colors } from '@transpo/ui';
-import { ApiError, driverCancelEndsTrip, driverReasonsFor, errorText, money, nextStep, type DriverCancelReason, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
+import { ApiError, driverCancelEndsTrip, driverReasonsFor, errorText, money, nextStep, type DriverCancelReason, type DropoffPayment, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
 import { TaxiMeter } from './taxi-meter';
 import type { LiveOffer } from './use-live-dispatch';
 
@@ -82,7 +82,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
   trip: LiveTrip; s: Strings; locale: Locale; api: TransPoClient;
   /** Open in-app turn-by-turn navigation to the pickup (or the destination). */
   onNavigate?: () => void;
-  onAdvance: (t: LiveTrip, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', proof?: { pin?: string; photo_key?: string }) => Promise<void>;
+  onAdvance: (t: LiveTrip, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', proof?: { pin?: string; photo_key?: string }, payment?: DropoffPayment) => Promise<void>;
   onCancel: (t: LiveTrip, reason: DriverCancelReason, note?: string) => Promise<void>;
 }) {
   const [cancelling, setCancelling] = useState(false);
@@ -130,6 +130,14 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
     try { await onCancel(trip, reason, note); } catch (e) { setError(explain(e)); setBusy(false); }
   }
 
+  // Taxi at the destination: paid in cash ends the trip with the amount the driver took.
+  async function paidCash(cents: number) {
+    setBusy(true); setError(undefined);
+    try { await onAdvance(trip, 'completed', undefined, { method: 'cash', collected_cents: cents }); }
+    catch (e) { setError(explain(e)); }
+    finally { setBusy(false); }
+  }
+
   async function go() {
     if (!step) return;
     setBusy(true); setError(undefined);
@@ -155,7 +163,8 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
       {beforePickup ? <Notes label={s.pickupNotes} text={trip.parcel?.pickup_instructions} /> : null}
       {!beforePickup ? <Notes label={s.dropoffNotes} text={trip.parcel?.dropoff_instructions ?? trip.parcel?.instructions} /> : null}
       {trip.payout_cents != null ? <Row label={taxi ? `${s.earnings} (${s.estimate.toLowerCase()})` : s.earnings} value={money(trip.payout_cents, locale)} /> : null}
-      {taxi ? <TaxiMeter trip={trip} api={api} s={s} locale={locale} /> : null}
+      {taxi ? <TaxiMeter trip={trip} api={api} s={s} locale={locale}
+        onCash={step === 'completed' && !trip.queued ? (c) => { void paidCash(c); } : undefined} cashBusy={busy} /> : null}
       <Text style={{ color: colors.muted }}>→ {fmt(headedTo)}</Text>
       {onNavigate && !trip.queued ? <Button variant="secondary" title={`🧭 ${s.startNavigation}`} onPress={onNavigate} /> : null}
       {pinAllowed ? <Field label={s.deliveryPin} hint={rule === 'pin_or_photo' ? s.proofEitherHint : undefined} value={pin} onChangeText={setPin} keyboardType="number-pad" maxLength={4} /> : null}

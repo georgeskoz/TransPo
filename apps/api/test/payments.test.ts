@@ -239,6 +239,26 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     expect(final.driver_payout.platform_fee_cents).toBe(Math.round(final.fare_cents * 0.2));
   });
 
+  it('paid in cash: releases the card hold, receipt says cash, no tip, no transfer, fee owed on the trip', async () => {
+    const trip = await ride();
+    await meterRanFor(trip.id, 10);
+    const done = await post(`/v1/trips/${trip.id}/status`, { status: 'completed', meter: { distance_m: 3_000, wait_seconds: 0 }, payment: { method: 'cash', collected_cents: 2500 } }, h.driver);
+    expect(done.statusCode).toBe(200);
+    expect(done.json().status).toBe('completed');
+    expect(done.json().payment.status).toBe('cash');
+    const pay = await paymentRow(trip.id);
+    expect(pay.status).toBe('cancelled');
+    expect(gateway.intents.get(pay.stripe_payment_intent_id)!.captured_cents ?? 0).toBe(0);
+    const row = (await db.query(`SELECT payment_method, cash_collected_cents, charged_cents, platform_fee_cents FROM trips WHERE id = $1`, [trip.id])).rows[0];
+    expect(row).toMatchObject({ payment_method: 'cash', cash_collected_cents: 2500 });
+    expect(row.platform_fee_cents).toBeGreaterThan(0);
+    const receipt = (await get(`/v1/trips/${trip.id}/receipt`, h.rider)).json();
+    expect(receipt).toMatchObject({ payment_method: 'cash', paid_in_app: false, tip_allowed: false, fare_basis: 'meter', total_cents: row.charged_cents });
+    expect((await db.query(`SELECT count(*)::int AS n FROM driver_transfers WHERE trip_id = $1`, [trip.id])).rows[0].n).toBe(0);
+    const staff = (await get(`/v1/admin/trips/${trip.id}`, h.staff)).json();
+    expect(staff.cash).toEqual({ collected_cents: 2500, fee_owed_cents: row.platform_fee_cents });
+  });
+
   it('charges a meter above the hold: the hold in full, the rest as a second charge, and pays the driver from both', async () => {
     const trip = await ride();
     await meterRanFor(trip.id, 40);

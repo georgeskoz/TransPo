@@ -11,10 +11,18 @@ export type PushData =
   | { type: 'trip'; trip_id: string; status: string };
 
 // While the app is open the live socket already shows offers and trip changes on screen,
-// so notifications that arrive in the foreground stay silent.
+// so pushes that arrive in the foreground stay silent. The exception is the app's own ring for a
+// new offer (offer-ring.ts): it plays its sound, without a banner.
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({ shouldShowBanner: false, shouldShowList: false, shouldPlaySound: false, shouldSetBadge: false }),
+  handleNotification: async (n) => {
+    const ring = (n.request.content.data as { ring?: boolean } | undefined)?.ring === true;
+    return { shouldShowBanner: false, shouldShowList: false, shouldPlaySound: ring, shouldSetBadge: false };
+  },
 });
+
+/** Offer sound file (bundled by the expo-notifications plugin, see app.json) and its Android channel. */
+export const OFFER_SOUND = 'offer_ring.wav';
+export const OFFER_CHANNEL = 'offer_ring';
 
 /** EAS project id: app.json extra.eas.projectId (set by `eas init`) or EXPO_PUBLIC_EAS_PROJECT_ID. */
 function projectId(): string | undefined {
@@ -25,6 +33,13 @@ function projectId(): string | undefined {
 /** Android channels: offers ring loudly (they expire in seconds); trip updates are ordinary. */
 async function setupChannels(s: Strings) {
   if (Platform.OS !== 'android') return;
+  // A channel's sound can't change once created, so the ringing offer sound has its own channel.
+  await Notifications.setNotificationChannelAsync(OFFER_CHANNEL, {
+    name: s.channelOffers, importance: Notifications.AndroidImportance.MAX, sound: OFFER_SOUND,
+    vibrationPattern: [0, 600, 300, 600, 300, 600], enableVibrate: true,
+    lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,
+    audioAttributes: { usage: Notifications.AndroidAudioUsage.NOTIFICATION_RINGTONE, contentType: Notifications.AndroidAudioContentType.SONIFICATION },
+  });
   await Notifications.setNotificationChannelAsync('offers', {
     name: s.channelOffers, importance: Notifications.AndroidImportance.MAX, sound: 'default',
     vibrationPattern: [0, 400, 200, 400], lockscreenVisibility: Notifications.AndroidNotificationVisibility.PUBLIC,

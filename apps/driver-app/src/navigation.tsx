@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Image, Pressable, Text, View } from 'react-native';
+import { Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Button, colors } from '@transpo/ui';
 import { km, type LiveTrip, type Locale, type LocationFix, type Strings, type TransPoClient } from '@transpo/client';
 import { haversineM, toScreen, type LatLng, type RouteStep, type Viewport } from '@transpo/geo';
 import { useDriver } from './driver-context';
-import { MeterChip, MeterDisplay, useTaxiMeter } from './taxi-meter';
+import { CashPayment, MeterChip, MeterDisplay, useTaxiMeter } from './taxi-meter';
 
 /** Off the planned route by more than this: ask for a new one. */
 const OFF_ROUTE_M = 70;
@@ -55,10 +55,12 @@ function Segment({ a, b, color, width }: { a: { x: number; y: number }; b: { x: 
  * the time and distance left. Re-routes when the driver leaves the route. On a running taxi ride
  * the meter shrinks to a fare chip; tapping it opens the full meter with the trip's main action.
  */
-export function NavigationView({ trip, position, api, s, locale, actionLabel, onAction, actionBusy, onClose }: {
+export function NavigationView({ trip, position, api, s, locale, actionLabel, onAction, actionBusy, onCash, cashError, onClose }: {
   trip: LiveTrip; position: LocationFix | undefined; api: TransPoClient; s: Strings; locale: Locale;
   /** The trip's next step (Arrived, Start trip, Complete trip...), shown when arriving and in the full meter. */
   actionLabel?: string; onAction?: () => void; actionBusy?: boolean;
+  /** Taxi at the destination: "Paid in cash" in the full meter ends the trip with the amount taken. */
+  onCash?: (collectedCents: number) => void; cashError?: string;
   onClose: () => void;
 }) {
   const { geo } = useDriver();
@@ -128,11 +130,14 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
   if (meterOpen && taxiRunning) {
     // Full meter, all options: amount, distance, waiting time, total, and the trip's next step.
     return (
-      <View style={{ flex: 1, backgroundColor: colors.ink, padding: 16, gap: 16, justifyContent: 'center' }}>
+      <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.ink }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, padding: 16, gap: 16, justifyContent: 'center' }}>
         <MeterDisplay m={meter} s={s} locale={locale} big />
         {actionLabel && onAction ? <Button title={actionLabel} onPress={onAction} loading={actionBusy} /> : null}
+        {onCash ? <CashPayment m={meter} s={s} locale={locale} busy={actionBusy} error={cashError} onConfirm={onCash} /> : null}
         <Button variant="secondary" title={s.meterMinimize} onPress={() => setMeterOpen(false)} />
-      </View>
+      </ScrollView>
+      </KeyboardAvoidingView>
     );
   }
 

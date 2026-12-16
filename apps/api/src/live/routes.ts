@@ -57,6 +57,8 @@ const StatusBody = z.object({
   photo_key: z.string().max(200).optional(),
   /** Taxi: the phone meter's reading at drop-off. Checked against the GPS trail; the rider pays the checked meter. */
   meter: z.object({ distance_m: z.number().int().min(0).max(1_000_000), wait_seconds: z.number().int().min(0).max(86_400) }).optional(),
+  /** Taxi drop-off: paid in cash to the driver (the card hold is released). collected_cents = what the driver took. */
+  payment: z.object({ method: z.enum(['card', 'cash']), collected_cents: z.number().int().min(0).max(10_000_000).optional() }).optional(),
 });
 const FixBody = z.object({
   lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180),
@@ -415,7 +417,15 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
       if (checked.source === 'device_adjusted' || checked.source === 'none') app.log.warn({ trip: id, meter: checked }, 'meter reading not backed by the GPS trail');
     }
     let payment: Awaited<ReturnType<PaymentsService['settleTrip']>> | undefined;
-    if (body.status === 'completed' && deps.payments) {
+    const cash = body.status === 'completed' && row.service_type === 'taxi' && body.payment?.method === 'cash';
+    if (cash && deps.payments) {
+      payment = await deps.payments.settleCash(id, meter, body.payment?.collected_cents).catch((e) => {
+        app.log.error(e);
+        return { status: 'settle_failed' as const };
+      });
+    } else if (cash) {
+      await db.query(`UPDATE trips SET payment_method = 'cash', cash_collected_cents = $2 WHERE id = $1`, [id, body.payment?.collected_cents ?? null]);
+    } else if (body.status === 'completed' && deps.payments) {
       // A failed capture never blocks the drop-off; it shows up for staff in the payment summary.
       payment = await deps.payments.settleTrip(id, meter).catch((e) => {
         app.log.error(e);

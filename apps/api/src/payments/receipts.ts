@@ -22,6 +22,8 @@ export function buildReceipt(
     requested_at: Date; completed_at: Date | null; distance_m: number; quote: Quote; final_quote: (Quote & { fare_basis?: string }) | null;
     meter?: { distance_m: number; wait_seconds: number; source: string } | null;
     charged_cents: number | null; jurisdiction_code: string; driver_name: string | null;
+    /** 'cash' = paid to the driver at drop-off; otherwise paid in the app. */
+    payment_method?: string | null;
     driver_gst_hst_number: string | null; driver_qst_number: string | null;
   },
   opts: {
@@ -48,6 +50,7 @@ export function buildReceipt(
   const quebec = isQuebec(t.jurisdiction_code);
   const passenger = t.service_type === 'taxi';
   const pricingType = qcPricingType(q, t.service_type);
+  const cash = t.payment_method === 'cash';
   return {
     trip_id: t.id,
     /** Name at the top of the receipt (Pro Taxi in Quebec), with "Powered by TransPo" under it. */
@@ -80,6 +83,8 @@ export function buildReceipt(
     fare_basis: t.final_quote?.fare_basis ?? (t.service_type === 'taxi' ? 'estimate' : 'upfront'),
     /** Taxi: what the meter measured. */
     meter: t.meter ? { distance_m: t.meter.distance_m, wait_seconds: t.meter.wait_seconds } : null,
+    /** 'cash' (paid to the driver) or 'card' (paid in the app). */
+    payment_method: cash ? 'cash' : 'card',
     supplier,
     tax_remitter: opts.remitter,
     /** The platform that takes the payment in the app; regulatory fees are collected and remitted by it. */
@@ -94,7 +99,7 @@ export function buildReceipt(
       pricing_type_short: QC_PRICING_TYPES[pricingType].short,
       // F = GST applies, P = QST applies; FP = both.
       tax_mention: 'FP',
-      payment_mention: 'Paiement : carte de crédit (application)',
+      payment_mention: cash ? 'Paiement : argent comptant' : 'Paiement : carte de crédit (application)',
       document_label: 'Facture originale – Payée',
     } : null,
   };

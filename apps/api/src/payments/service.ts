@@ -323,6 +323,23 @@ export class PaymentsService {
     return { status: 'captured' as const, charged_cents: fresh.captured_cents + (extra?.status === 'captured' ? extra.captured_cents : 0), ...(extra ? { extra_status: extra.status } : {}) };
   }
 
+  /**
+   * Taxi ride paid in cash to the driver: the card hold is released, the fare is the meter, the
+   * receipt says cash, and no transfer is made. TransPo's fee stays on the trip (platform_fee_cents),
+   * owed by the driver. No in-app tip (the receipt's tip_allowed is false: nothing was captured).
+   */
+  async settleCash(tripId: string, meter: MeterReading | null, collectedCents?: number) {
+    await this.releaseTrip(tripId);
+    const trip = await this.trip(tripId);
+    const p = await this.pricing(trip, meter);
+    const f = finalCharge(trip.service_type, trip.quote, p.metered);
+    await this.db.query(
+      `UPDATE trips SET final_quote = $2, charged_cents = $3, platform_fee_cents = $4, payment_method = 'cash', cash_collected_cents = $5 WHERE id = $1`,
+      [tripId, { ...f.quote, fare_basis: f.basis }, f.amount_cents, f.quote.driver_payout.platform_fee_cents, collectedCents ?? f.amount_cents]);
+    await this.issueReceipt(tripId);
+    return { status: 'cash' as const, charged_cents: f.amount_cents };
+  }
+
   /** The part of a metered fare above the card hold, charged once to the rider's default card. */
   private async chargeExtra(trip: TripRow, amountCents: number, account: StripeAccountKey) {
     const existing = await this.payment(trip.id, 'fare_extra');
@@ -573,7 +590,7 @@ export class PaymentsService {
     if (existing) return;
     const t = (await this.db.query(
       `SELECT t.id, t.service_type, t.operator_type, t.pickup_address, t.dropoff_address, t.requested_at, t.completed_at, t.distance_m,
-              t.quote, t.final_quote, t.charged_cents, t.meter, t.market_setting_id, j.code AS jurisdiction_code,
+              t.quote, t.final_quote, t.charged_cents, t.meter, t.market_setting_id, t.payment_method, j.code AS jurisdiction_code,
               du.full_name AS driver_name, d.gst_hst_number AS driver_gst_hst_number, d.qst_number AS driver_qst_number
          FROM trips t JOIN jurisdictions j ON j.id = t.jurisdiction_id
          LEFT JOIN drivers d ON d.id = t.driver_id LEFT JOIN users du ON du.id = d.user_id
@@ -648,6 +665,7 @@ export class PaymentsService {
       refunds: refunds.map((x) => ({ amount_cents: x.amount_cents, reason: x.reason, status: x.status, created_at: x.created_at, kind: x.kind })),
       net_paid_cents: r.payload.total_cents + tipCents - refunded,
       paid_in_app: paidInApp,
+      payment_method: r.payload.payment_method ?? (paidInApp ? 'card' : null),
       tip_allowed: paidInApp && !tip,
     };
   }
