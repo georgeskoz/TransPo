@@ -10,13 +10,13 @@ export type PushData =
   | { type: 'offer'; trip_id: string; expires_at: number }
   | { type: 'trip'; trip_id: string; status: string };
 
-// While the app is open the live socket already shows offers and trip changes on screen,
-// so pushes that arrive in the foreground stay silent. The exception is the app's own ring for a
-// new offer (offer-ring.ts): it plays its sound, without a banner.
+// While the app is open the live socket already shows offers and trip changes on screen, so most
+// pushes that arrive in the foreground stay silent. An offer push still rings and shows: the server
+// only sends one when it thinks the app is not on screen, so the socket may not have shown it.
 Notifications.setNotificationHandler({
   handleNotification: async (n) => {
-    const ring = (n.request.content.data as { ring?: boolean } | undefined)?.ring === true;
-    return { shouldShowBanner: false, shouldShowList: false, shouldPlaySound: ring, shouldSetBadge: false };
+    const offer = (n.request.content.data as { type?: string } | undefined)?.type === 'offer';
+    return { shouldShowBanner: offer, shouldShowList: offer, shouldPlaySound: offer, shouldSetBadge: false };
   },
 });
 
@@ -79,7 +79,16 @@ export function usePush(api: TransPoClient, s: Strings, signedIn: boolean, onTap
     if (!signedIn) return;
     const run = () => registerForPush(api, s).then((r) => setState(r.state)).catch(() => setState('error'));
     void run();
-    const sub = Notifications.addPushTokenListener(() => { void run(); });
+    // Asking for the Expo token fires this listener with the same device token on every call, so
+    // re-register only when the OS hands out a different one (otherwise it loops without end).
+    let last: string | undefined;
+    void Notifications.getDevicePushTokenAsync().then((t) => { last = String(t.data); }).catch(() => undefined);
+    const sub = Notifications.addPushTokenListener((t) => {
+      const next = String(t.data);
+      if (next === last) return;
+      last = next;
+      void run();
+    });
     return () => sub.remove();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [api, signedIn]);

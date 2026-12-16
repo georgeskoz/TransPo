@@ -26,7 +26,7 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
   const show = (o: LiveOffer | undefined) => {
     current.current = o; setOffer(o);
     // A new job rings and vibrates until it is answered, withdrawn or expires.
-    if (o) startOfferRing(o.trip.service_type === 'taxi' ? `🚕 ${s.newOffer}` : `📦 ${s.newOffer}`, o.expires_at);
+    if (o) startOfferRing(o.expires_at);
     else stopOfferRing();
   };
   useEffect(() => () => stopOfferRing(), []);

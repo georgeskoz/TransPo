@@ -883,10 +883,20 @@ export function createClient(opts: ClientOptions = {}) {
     expires_at: Date.now() + r.expires_in * 1000,
   });
 
+  const REQUEST_TIMEOUT_MS = 45_000;
   async function raw<T>(path: string, init: RequestInit = {}, token?: string): Promise<{ res: Response; body: T & { error?: string; detail?: string } }> {
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     if (token) headers.authorization = `Bearer ${token}`;
-    const res = await f(`${base}${path}`, { ...init, headers: { ...headers, ...(init.headers as Record<string, string>) } });
+    // A request that never answers (weak signal, server down) fails after 45 s, so no button spins forever.
+    const ctl = init.signal ? null : new AbortController();
+    const timer = ctl ? setTimeout(() => ctl.abort(), REQUEST_TIMEOUT_MS) : null;
+    let res: Response;
+    try {
+      res = await f(`${base}${path}`, { ...init, ...(ctl ? { signal: ctl.signal } : {}), headers: { ...headers, ...(init.headers as Record<string, string>) } });
+    } catch (e) {
+      if (ctl?.signal.aborted) throw new ApiError(0, 'network_timeout');
+      throw e;
+    } finally { if (timer) clearTimeout(timer); }
     const body = res.status === 204 ? ({} as never)
       : (res.headers.get('content-type') ?? '').includes('text/csv') ? ({ csv: await res.text() } as never)
       : await res.json().catch(() => ({}));

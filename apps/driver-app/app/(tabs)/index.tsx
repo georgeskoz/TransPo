@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { Linking, Modal, Pressable, Text, View } from 'react-native';
+import { Linking, Modal, Pressable, Switch, Text, View } from 'react-native';
 import { Banner, Button, Card, Label, RatingPrompt, Screen, Segmented, colors } from '@transpo/ui';
 import { ApiError, errorText, nextStep, type DriverMode, type DriverReadiness, type InspectionForm } from '@transpo/client';
 import { inspectionStatusText } from '@/src/inspection-status';
@@ -15,6 +15,8 @@ export default function HomeScreen() {
   const { s, api, driver, setDriver, locale, pushState } = useDriver();
   const [notice, setNotice] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const lastWork = useRef<DriverMode | undefined>(undefined);
+  useEffect(() => { if (driver && driver.active_mode !== 'offline') lastWork.current = driver.active_mode; }, [driver]);
   // Offers, active trips and GPS streaming (simulated in demo mode).
   const live = useLiveDispatch(api, !!driver && driver.active_mode !== 'offline', s);
   // Pro Taxi daily vehicle inspection: refreshed each time the tab shows (taxi drivers only).
@@ -69,6 +71,9 @@ export default function HomeScreen() {
   if (!driver) return <Screen><Text>…</Text></Screen>;
 
   const taxiLocked = !driver.can_drive_taxi;
+  // Going online resumes the last kind of work (or the widest one allowed).
+  const allowed: DriverMode = !taxiLocked && driver.can_deliver_parcel ? 'both' : !taxiLocked ? 'taxi' : 'parcel';
+  const workMode: DriverMode = lastWork.current ?? allowed;
   const lockReason = driver.driver_class === 'delivery_only' ? s.taxiLockedDelivery : s.taxiLockedPending;
 
   async function choose(mode: DriverMode) {
@@ -100,18 +105,30 @@ export default function HomeScreen() {
           <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: statusTone }} />
           <Text style={{ fontSize: 16, fontWeight: '700' }}>{s.status}: {s[driver.status]}</Text>
         </View>
-        <Segmented<DriverMode>
-          value={driver.active_mode}
-          onChange={choose}
-          onLockedPress={() => setNotice(`${s.taxiLocked}. ${lockReason}`)}
-          options={[
-            { value: 'offline', label: s.offline, accent: colors.muted },
-            { value: 'parcel', label: s.parcel, accent: colors.parcel, locked: !driver.can_deliver_parcel },
-            { value: 'taxi', label: s.taxi, accent: colors.taxi, locked: taxiLocked },
-            { value: 'both', label: s.both, locked: taxiLocked || !driver.can_deliver_parcel },
-          ]}
-        />
-        {busy ? <Text style={{ color: colors.muted }}>…</Text> : null}
+        {/* Online / Offline: one big switch. The kind of work is chosen below, only while online. */}
+        <Pressable onPress={() => { void choose(online ? 'offline' : workMode); }} disabled={busy} accessibilityRole="switch"
+          accessibilityState={{ checked: online, busy }} accessibilityLabel={online ? s.online : s.offline}
+          style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 14, borderRadius: 14,
+            backgroundColor: online ? colors.parcel : colors.line }}>
+          <Text style={{ fontSize: 22, fontWeight: '800', color: online ? '#fff' : colors.ink }}>{online ? s.online : s.offline}</Text>
+          <Switch value={online} onValueChange={(on) => { void choose(on ? workMode : 'offline'); }} disabled={busy}
+            trackColor={{ true: '#065F46', false: colors.muted }} />
+        </Pressable>
+        {online ? (
+          <View style={{ gap: 6 }}>
+            <Text style={{ color: colors.muted, fontWeight: '600' }}>{s.workType}</Text>
+            <Segmented<DriverMode>
+              value={driver.active_mode}
+              onChange={choose}
+              onLockedPress={() => setNotice(`${s.taxiLocked}. ${lockReason}`)}
+              options={[
+                { value: 'parcel', label: s.parcel, accent: colors.parcel, locked: !driver.can_deliver_parcel },
+                { value: 'taxi', label: s.taxi, accent: colors.taxi, locked: taxiLocked },
+                { value: 'both', label: s.both, locked: taxiLocked || !driver.can_deliver_parcel },
+              ]}
+            />
+          </View>
+        ) : null}
       </Card>
 
       {/* Where the car is: the area around the driver (follows the GPS while online). */}

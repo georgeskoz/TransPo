@@ -12,6 +12,9 @@
       "bundleIdentifier": "ca.transpo.driver",
       "config": {
         "usesNonExemptEncryption": false
+      },
+      "entitlements": {
+        "com.apple.developer.usernotifications.time-sensitive": true
       }
     },
     "android": {
@@ -62,7 +65,16 @@
         "expo-notifications",
         {
           "color": "#1E3A8A",
-          "sounds": ["./assets/sounds/offer_ring.wav"]
+          "sounds": [
+            "./assets/sounds/offer_ring.wav"
+          ]
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": false,
+          "enableBackgroundPlayback": true
         }
       ]
     ],

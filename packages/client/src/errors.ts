@@ -183,6 +183,7 @@ const fr = {
   redis_unreachable: 'Service indisponible. Réessayez dans un instant.',
   request_failed: 'La demande a échoué. Réessayez.',
   network: 'Connexion impossible. Vérifiez votre réseau.',
+  network_timeout: 'Connexion impossible. Vérifiez votre réseau.',
   unknown: 'Une erreur est survenue. Réessayez.',
 };
 
@@ -353,6 +354,7 @@ const en: typeof fr = {
   redis_unreachable: 'Service unavailable. Try again in a moment.',
   request_failed: 'The request failed. Try again.',
   network: 'Cannot connect. Check your network.',
+  network_timeout: 'Cannot connect. Check your network.',
   unknown: 'Something went wrong. Try again.',
 };
 

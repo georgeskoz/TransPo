@@ -20,6 +20,8 @@ services:
     env_file: .env.test
     environment:
       NODE_ENV: development
+      # Real push notifications through Expo (development mode would only log them).
+      PUSH_PROVIDER: expo
       PORT: "3000"
       TRUST_PROXY: "1"
       REDIS_URL: redis://redis:6379
