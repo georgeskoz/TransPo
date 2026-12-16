@@ -83,12 +83,18 @@ export class LiveHub {
       },
     });
     this.channel = {
-      offer: async (driverId, payload, timeoutSec) => {
+      offer: async (driverId, payload, timeoutSec, opts) => {
         const offeredAt = new Date();
-        const r = await this.broker.offer(driverId, payload, timeoutSec);
+        const r = await this.broker.offer(driverId, payload, timeoutSec, opts);
         await this.clearOffer(driverId, payload.trip_id);
-        await this.onOfferResult?.(driverId, payload.trip_id, r, offeredAt).catch((e) => this.log('offer record failed', e));
+        // Taken by another driver first (fleet-wide offer): not this driver's answer.
+        if (r !== 'withdrawn') await this.onOfferResult?.(driverId, payload.trip_id, r, offeredAt).catch((e) => this.log('offer record failed', e));
         return r;
+      },
+      withdrawOthers: (tripId, keep) => this.broker.withdrawOthers(tripId, keep),
+      taken: async (driverId, tripId) => {
+        await this.clearOffer(driverId, tripId);
+        await this.toDriver(driverId, { type: 'offer_withdrawn', trip_id: tripId, reason: 'taken' });
       },
     };
     this.ready = this.start();

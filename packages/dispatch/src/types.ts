@@ -77,7 +77,8 @@ export interface DriverStateStore {
   chainableDrivers?(): Promise<string[]>;
 }
 
-export type OfferResult = 'accepted' | 'declined' | 'timeout';
+/** 'withdrawn': another driver took the ride first (fleet-wide offer): not the driver's answer, not recorded. */
+export type OfferResult = 'accepted' | 'declined' | 'timeout' | 'withdrawn';
 
 export interface OfferPayload {
   trip_id: string; eta_sec: number; batched?: boolean;
@@ -86,7 +87,11 @@ export interface OfferPayload {
 }
 
 export interface OfferChannel {
-  offer(driverId: string, payload: OfferPayload, timeoutSec: number): Promise<OfferResult>;
+  offer(driverId: string, payload: OfferPayload, timeoutSec: number, opts?: { concurrent?: boolean }): Promise<OfferResult>;
+  /** Fleet-wide offer: another driver took the ride, take it back from everyone else. */
+  withdrawOthers?(tripId: string, keepDriverId: string): void | Promise<void>;
+  /** Fleet-wide offer: this driver accepted a moment after the winner; tell them it is taken. */
+  taken?(driverId: string, tripId: string): void | Promise<void>;
 }
 
 export interface DispatchConfig {
@@ -114,19 +119,29 @@ export interface DispatchConfig {
   chain_radius_m: number | null;
   chain_max_remaining_sec: number | null;
   chain_dropoff_sec: number;
+  /**
+   * When nobody is free within the search radius (max_ring_k), offer the ride to every eligible
+   * online driver at once, whatever the distance (night, far pickups); the first to accept gets it.
+   */
+  fleet_broadcast: boolean;
+  /** Most drivers one fleet-wide offer goes to. */
+  fleet_broadcast_max: number;
 }
 
 /** Limits staff can set per market in Paramètres (API check and portal form). */
 export const OFFER_TIMEOUT_MIN = 10, OFFER_TIMEOUT_MAX = 60;
 export const CHAIN_RADIUS_MIN = 200, CHAIN_RADIUS_MAX = 50_000;
+/** Search radius staff can set per market (metres). */
+export const SEARCH_RADIUS_MIN = 1_000, SEARCH_RADIUS_MAX = 50_000;
+/** Ring distance (H3 res 8) that covers a radius in metres. */
+export const ringsFor = (metres: number) => Math.max(1, Math.ceil(metres / 800));
 /** Out-of-city dispatch charge: at most $100 (a typo guard; the amount itself is staff's). */
 export const OUT_OF_CITY_MAX_CENTS = 10_000;
 
 export const DEFAULT_CONFIG: DispatchConfig = {
   h3_resolution: 8,
-  // res 8 average edge ~0.46 km (~0.8 km between cell centres), so k=12 reaches roughly 10 km: a small
-  // fleet (Pro Taxi, ~20 cars across Gatineau) is often farther than 4 km from a pickup.
-  max_ring_k: 12,
+  // res 8 average edge ~0.46 km (~0.8 km between cell centres): ring k reaches about k x 0.8 km.
+  max_ring_k: 6, // default ~5 km; staff set the search radius per market (market_settings.dispatch.search_radius_m)
   top_n_for_matrix: 12,
   offer_timeout_sec: 20, // Mr. Kozah 2026-12-14: 20 s per driver, then the next closest
   acceptance_weight_sec: 10,
@@ -139,4 +154,6 @@ export const DEFAULT_CONFIG: DispatchConfig = {
   chain_radius_m: null,
   chain_max_remaining_sec: null,
   chain_dropoff_sec: 60,
+  fleet_broadcast: true,
+  fleet_broadcast_max: 50,
 };

@@ -400,8 +400,15 @@ export interface MarketPatch {
   pickup_rules?: PickupRulesSettings;
   reason?: string;
 }
-/** chain_radius_m null = no distance limit; out_of_city_cents null = no out-of-city charge. */
-export interface DispatchSettings { offer_timeout_sec: number; chain_enabled: boolean; chain_radius_m: number | null; out_of_city_cents: number | null }
+/**
+ * chain_radius_m null = no distance limit; out_of_city_cents null = no out-of-city charge.
+ * search_radius_m: how far around the pickup to look (null = default ~5 km). fleet_broadcast: nobody
+ * within it, offer to the whole fleet at once (first to accept). Both absent on older settings.
+ */
+export interface DispatchSettings {
+  offer_timeout_sec: number; chain_enabled: boolean; chain_radius_m: number | null; out_of_city_cents: number | null;
+  search_radius_m?: number | null; fleet_broadcast?: boolean;
+}
 export interface TariffPatch {
   base_fare_cents: number; per_km_cents: number; per_min_wait_cents: number; min_fare_cents: number;
   multiplier: number; max_surge_multiplier: number; reason?: string;

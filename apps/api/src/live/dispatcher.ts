@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import {
-  CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, DEFAULT_CONFIG, chainDropoff, haversineM, noShowAllowedAt, pickupRules, seatsNeeded, fitsParty, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, dispatchParcel, dispatchTaxi, taxiLicensingFromEnv, taxiPermitRules,
-  type DispatchConfig, type TaxiLicensingConfig, type DispatchOutcome, type DriverStateStore,
+  CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, DEFAULT_CONFIG, chainDropoff, haversineM, noShowAllowedAt, offerFleetWide, ringsFor, SEARCH_RADIUS_MIN, SEARCH_RADIUS_MAX, pickupRules, seatsNeeded, fitsParty, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, dispatchParcel, dispatchTaxi, taxiLicensingFromEnv, taxiPermitRules,
+  type DispatchConfig, type DispatchRequest, type DriverState, type TaxiLicensingConfig, type DispatchOutcome, type DriverStateStore,
 } from '@transpo/dispatch';
 import { allPermitsVerified } from '@transpo/onboarding';
 import type { Repo } from '../repo';
@@ -411,13 +411,21 @@ export class Dispatcher {
         const now = await this.trip(tripId);
         if (!now || now.status !== 'requested') return null;
       }
-      const outcome = row.service_type === 'taxi'
+      let outcome = row.service_type === 'taxi'
         ? await dispatchTaxi({ trip_id: tripId, service_type: 'taxi', pickup, required_permits: required, alternative_permits: alternatives, min_seats: seatsNeeded(row.passengers) }, deps, cfg)
         : await dispatchParcel({
           trip_id: tripId, service_type: 'parcel', pickup, required_permits: [], parcel_id: tripId,
           dropoff: { lat: row.dropoff_lat, lng: row.dropoff_lng }, size_units: SIZE_UNITS[row.parcel_size ?? 'small'], is_express: !!row.is_express,
         }, deps, cfg);
 
+      // Nobody free within the market's search radius (night, far pickup): the whole fleet at once, first to accept.
+      if (outcome.status === 'no_drivers_nearby' && cfg.fleet_broadcast) {
+        const req: DispatchRequest = row.service_type === 'taxi'
+          ? { trip_id: tripId, service_type: 'taxi', pickup, required_permits: required, alternative_permits: alternatives, min_seats: seatsNeeded(row.passengers) }
+          : { trip_id: tripId, service_type: 'parcel', pickup, required_permits: [] };
+        const fleet = await this.fleetDrivers(tried);
+        if (fleet.length) outcome = await offerFleetWide(req, fleet, deps, cfg);
+      }
       if (outcome.status === 'matched') {
         await this.hub.store.unlock(outcome.driver_id, tripId);
         const { rows } = await this.db.query(
@@ -464,7 +472,7 @@ export class Dispatcher {
       const [pc, dc] = await Promise.all([this.repo.jurisdictionChain(pickup.lat, pickup.lng), this.repo.jurisdictionChain(row.dropoff_lat, row.dropoff_lng)]);
       rules = taxiPermitRules(pc.map((c) => c.code), dc.map((c) => c.code), this.licensing);
     }
-    const reach = this.cfg.max_ring_k * 800 + 400;
+    const reach = (await this.configFor(row.id)).max_ring_k * 800 + 400;
     const now = Date.now();
     const drivers: DriverDiagnosis[] = [];
     for (const d of online) {
@@ -504,6 +512,22 @@ export class Dispatcher {
           : drivers.every((x) => x.issue === 'busy') ? 'drivers_busy'
             : 'no_drivers_nearby';
     return { reason, drivers, at: new Date(now).toISOString() };
+  }
+
+  /** Every online driver with a fresh GPS fix who has not had this trip yet (fleet-wide offer). */
+  async fleetDrivers(skip: Set<string>): Promise<DriverState[]> {
+    const { rows } = await this.db.query(
+      `SELECT d.id FROM drivers d JOIN users u ON u.id = d.user_id WHERE d.active_mode <> 'offline' AND d.status = 'approved' AND u.disabled_at IS NULL LIMIT 500`);
+    const ids = rows.map((r) => r.id as string).filter((id) => !skip.has(id));
+    const now = Date.now();
+    const out: DriverState[] = [];
+    for (const id of ids) {
+      const seen = await this.hub.store.seenAt(id);
+      if (seen == null || now - seen > this.hub.store.staleAfter) continue;
+      const st = await this.hub.store.get(id);
+      if (st) out.push(st);
+    }
+    return out;
   }
 
   /**
@@ -548,6 +572,9 @@ export class Dispatcher {
     if (!d) return this.cfg;
     const cfg = { ...this.cfg };
     const fixed = this.opts.config ?? {}; // set in code (tests): wins over the market
+    // Search radius around the pickup (metres), tuned by staff (smaller at rush hour).
+    if (fixed.max_ring_k == null && Number.isInteger(d.search_radius_m) && d.search_radius_m >= SEARCH_RADIUS_MIN && d.search_radius_m <= SEARCH_RADIUS_MAX) cfg.max_ring_k = ringsFor(d.search_radius_m);
+    if (fixed.fleet_broadcast == null && typeof d.fleet_broadcast === 'boolean') cfg.fleet_broadcast = d.fleet_broadcast;
     if (fixed.offer_timeout_sec == null && Number.isInteger(d.offer_timeout_sec) && d.offer_timeout_sec >= OFFER_TIMEOUT_MIN && d.offer_timeout_sec <= OFFER_TIMEOUT_MAX) cfg.offer_timeout_sec = d.offer_timeout_sec;
     if (fixed.chain_enabled == null && typeof d.chain_enabled === 'boolean') cfg.chain_enabled = d.chain_enabled;
     // null in the market = no distance limit.

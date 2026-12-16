@@ -5,7 +5,7 @@ import type pg from 'pg';
 import { z } from 'zod';
 import { isAdminStaff, requireRole } from './auth';
 import { NEARBY_MAX_M, NEARBY_MIN_M } from './push';
-import { DELAY_MAX, DELAY_MIN, NO_SHOW_WAIT_MAX, NO_SHOW_WAIT_MIN, CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, OUT_OF_CITY_MAX_CENTS } from '@transpo/dispatch';
+import { DELAY_MAX, DELAY_MIN, NO_SHOW_WAIT_MAX, NO_SHOW_WAIT_MIN, CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, OUT_OF_CITY_MAX_CENTS, SEARCH_RADIUS_MAX, SEARCH_RADIUS_MIN } from '@transpo/dispatch';
 import { parsePeriod, toCsv, type Report } from './quebec/reports';
 
 const TZ = 'America/Toronto';
@@ -44,6 +44,10 @@ const MarketPatch = z.object({
     chain_enabled: z.boolean(),
     /** null = no distance limit (the default). */
     chain_radius_m: z.number().int().min(CHAIN_RADIUS_MIN).max(CHAIN_RADIUS_MAX).nullable(),
+    /** How far around the pickup to look for drivers, metres (null = default, ~5 km). Smaller at rush hour. */
+    search_radius_m: z.number().int().min(SEARCH_RADIUS_MIN).max(SEARCH_RADIUS_MAX).nullable(),
+    /** Nobody within the radius: offer the ride to the whole fleet at once, first to accept gets it. */
+    fleet_broadcast: z.boolean(),
     /** Out-of-city dispatch charge, cents (tax treatment as the meter). null = none. */
     out_of_city_cents: z.number().int().min(0).max(OUT_OF_CITY_MAX_CENTS).nullable(),
   }).partial().optional(),
