@@ -61,7 +61,8 @@
       [
         "expo-notifications",
         {
-          "color": "#1E3A8A"
+          "color": "#1E3A8A",
+          "sounds": ["./assets/sounds/offer_ring.wav"]
         }
       ]
     ],

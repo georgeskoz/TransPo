@@ -109,6 +109,7 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
     const extra = (await db.query(
       `SELECT t.quote, t.final_quote, t.meter, t.distance_m, t.wait_seconds, t.conditions,
               t.passengers, t.delay_level, t.delay_flagged_at, t.matched_at, t.arrived_at, t.unfulfilled_reason, t.dispatch_diagnosis,
+              t.payment_method, t.cash_collected_cents, t.platform_fee_cents,
               ST_Y(t.pickup_point::geometry) AS pickup_lat, ST_X(t.pickup_point::geometry) AS pickup_lng,
               ST_Y(t.dropoff_point::geometry) AS dropoff_lat, ST_X(t.dropoff_point::geometry) AS dropoff_lng,
               v.plate, v.make, v.model,
@@ -153,6 +154,8 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
       staff_actions: staffActions,
       cancellations,
       /** "No driver available": why, and each online driver the dispatcher checked (null for older trips). */
+      /** Paid in cash to the driver: what they collected, and TransPo's fee they owe. */
+      cash: extra.payment_method === 'cash' ? { collected_cents: extra.cash_collected_cents, fee_owed_cents: extra.platform_fee_cents } : null,
       no_driver: extra.unfulfilled_reason ? { reason: extra.unfulfilled_reason, diagnosis: extra.dispatch_diagnosis ?? null } : null,
     };
   });

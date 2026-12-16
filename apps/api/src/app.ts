@@ -505,23 +505,27 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     }
     if (wantsTaxi) {
       // Quebec: rides go in a car on the répondant's register (CTQ), so a Quebec taxi driver needs a verified one.
-      const qc = (await opts.db.query(
+      // Both checks at once: each is a round trip to the database, and the driver is waiting on the switch.
+      const [qcRes, block] = await Promise.all([opts.db.query(
         `SELECT EXISTS (SELECT 1 FROM driver_permits p JOIN jurisdictions j ON j.id = p.jurisdiction_id
                          WHERE p.driver_id = d.id AND p.verified_status = 'verified' AND (j.code = 'CA-QC' OR j.code LIKE 'CA-QC-%')) AS serves_qc,
                 v.registered_at IS NOT NULL AND v.struck_off_at IS NULL AS car_ok
-           FROM drivers d LEFT JOIN vehicles v ON v.id = d.current_vehicle_id WHERE d.id = $1`, [driverId])).rows[0];
+           FROM drivers d LEFT JOIN vehicles v ON v.id = d.current_vehicle_id WHERE d.id = $1`, [driverId]),
+        // Pro Taxi daily vehicle inspection: a valid certification for the car on file (Quebec by default).
+        inspections.taxiBlock(driverId)]);
+      const qc = qcRes.rows[0];
       if (qc?.serves_qc && !qc.car_ok) {
         return reply.status(403).send({ error: 'vehicle_not_registered', detail: 'Your car must be verified before you take rides in Quebec.' });
       }
-    }
-    if (wantsTaxi) {
-      // Pro Taxi daily vehicle inspection: a valid certification for the car on file (Quebec by default).
-      const block = await inspections.taxiBlock(driverId);
       if (block) return reply.status(403).send({ error: block });
     }
     const updated = await repo.setDriverMode(driverId, mode); // DB CHECK constraints are the final backstop
-    await qcBilling.shiftChanged(driverId, mode !== 'offline');
-    await live.dispatcher.refreshDriver(driverId);
+    await Promise.all([
+      qcBilling.shiftChanged(driverId, mode !== 'offline'),
+      // Dispatch sees the new mode at once; the full profile (permits, inspection, acceptance) is
+      // re-read in the background, so the switch answers in a fraction of a second.
+      live.dispatcher.switchMode(driverId, mode),
+    ]);
     return updated;
   });
 

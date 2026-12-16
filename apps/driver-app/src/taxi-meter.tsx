@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import { colors } from '@transpo/ui';
+import { Banner, Button, Field, colors } from '@transpo/ui';
 import { km, money, type LiveTrip, type Locale, type Strings, type TransPoClient, type TripMeterRates } from '@transpo/client';
 import { blendTariff, quote, tariffAt, type MeterReading, type Quote } from '@transpo/pricing';
 import { relayTripMeter, setTripMeterPeriods, startTripMeter, watchTripMeter } from './trip-meter';
@@ -86,8 +86,46 @@ export function MeterChip({ m, s, locale, onPress }: { m: TaxiMeterState; s: Str
   );
 }
 
-/** The meter on the trip card. Before "Start trip" it shows the estimate. */
-export function TaxiMeter({ trip, api, s, locale }: { trip: LiveTrip; api: TransPoClient; s: Strings; locale: Locale }) {
+/** "12,50" or "12.50" → 1250 cents; null when it isn't an amount. */
+export function parseCents(text: string): number | null {
+  const t = text.replace(/[\s$]/g, '').replace(',', '.');
+  if (!/^\d{1,6}(\.\d{0,2})?$/.test(t)) return null;
+  return Math.round(Number(t) * 100);
+}
+
+/**
+ * "Paid in cash": the driver confirms (or corrects) the amount taken and ends the trip in one tap.
+ * The card hold is released, the receipt says cash, and the driver is free for the next fare.
+ */
+export function CashPayment({ m, s, locale, busy, error, onConfirm }: {
+  m: TaxiMeterState; s: Strings; locale: Locale; busy?: boolean; error?: string; onConfirm: (collectedCents: number) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState('');
+  const total = m.q?.total_cents ?? null;
+  const cents = text ? parseCents(text) : total;
+  if (!open) {
+    return <Button variant="secondary" title={`💵 ${s.cashPaid}`} onPress={() => { setText(''); setOpen(true); }} disabled={busy} />;
+  }
+  return (
+    <View style={{ backgroundColor: '#fff', borderRadius: 12, padding: 12, gap: 8 }}>
+      <Text style={{ fontSize: 17, fontWeight: '800', color: colors.ink }}>💵 {s.cashPaid}</Text>
+      <Field label={s.cashAmount} value={text} onChangeText={setText} keyboardType="decimal-pad"
+        placeholder={total != null ? (total / 100).toFixed(2) : ''} hint={s.cashHint} />
+      {text && cents == null ? <Banner tone="warn" text={s.cashAmountInvalid} /> : null}
+      {error ? <Banner tone="danger" text={error} /> : null}
+      <Button title={cents != null ? `${s.cashConfirm} · ${money(cents, locale)}` : s.cashConfirm} onPress={() => { if (cents != null) onConfirm(cents); }}
+        loading={busy} disabled={cents == null} />
+      <Button variant="secondary" title={s.closeLabel} onPress={() => setOpen(false)} disabled={busy} />
+    </View>
+  );
+}
+
+/** The meter on the trip card. Before "Start trip" it shows the estimate. With onCash: the "Paid in cash" option. */
+export function TaxiMeter({ trip, api, s, locale, onCash, cashBusy, cashError }: {
+  trip: LiveTrip; api: TransPoClient; s: Strings; locale: Locale;
+  onCash?: (collectedCents: number) => void; cashBusy?: boolean; cashError?: string;
+}) {
   const m = useTaxiMeter(trip, api);
   if (!m.running) {
     return (
@@ -97,5 +135,10 @@ export function TaxiMeter({ trip, api, s, locale }: { trip: LiveTrip; api: Trans
       </View>
     );
   }
-  return <MeterDisplay m={m} s={s} locale={locale} />;
+  return (
+    <View style={{ gap: 8 }}>
+      <MeterDisplay m={m} s={s} locale={locale} />
+      {onCash ? <CashPayment m={m} s={s} locale={locale} busy={cashBusy} error={cashError} onConfirm={onCash} /> : null}
+    </View>
+  );
 }

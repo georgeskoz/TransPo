@@ -261,6 +261,9 @@ export interface CardSetup {
   customer_session_client_secret: string | null;
 }
 
+/** Taxi drop-off: how the rider paid. Cash releases the card hold; collected_cents = what the driver took. */
+export interface DropoffPayment { method: 'card' | 'cash'; collected_cents?: number }
+
 export interface ReceiptLine { code: string; label: string; label_fr?: string; label_en?: string; amount_cents: number }
 
 /** Revenu Québec mandatory-billing mentions on a Quebec ride's invoice. */
@@ -320,6 +323,8 @@ export interface Receipt {
   net_paid_cents: number;
   /** The fare was charged in the app (card, Apple Pay, Google Pay). false: paid to the driver (cash). */
   paid_in_app?: boolean;
+  /** 'cash' = paid to the driver at drop-off. */
+  payment_method?: 'card' | 'cash' | null;
   /** A tip can still be added (paid in the app, no tip yet). */
   tip_allowed?: boolean;
 }
@@ -1178,9 +1183,9 @@ export function createClient(opts: ClientOptions = {}) {
      * the recipient's PIN, or the storage key of a doorstep photo from uploadProofPhoto().
      * Taxis send the phone meter's reading at drop-off; the API checks it against the GPS trail and the rider pays the meter.
      */
-    async updateTripStatus(id: string, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', proof?: string | { pin?: string; photo_key?: string }, meter?: { distance_m: number; wait_seconds: number }): Promise<LiveTrip> {
+    async updateTripStatus(id: string, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', proof?: string | { pin?: string; photo_key?: string }, meter?: { distance_m: number; wait_seconds: number }, payment?: DropoffPayment): Promise<LiveTrip> {
       const p = typeof proof === 'string' ? { pin: proof } : proof ?? {};
-      if (!demo) return call(`/v1/trips/${id}/status`, { method: 'POST', body: JSON.stringify({ status, ...p, meter }) });
+      if (!demo) return call(`/v1/trips/${id}/status`, { method: 'POST', body: JSON.stringify({ status, ...p, meter, payment }) });
       try { return demoLive!.advance(id, status, p); } catch (e) { throw new ApiError(422, (e as Error).message); }
     },
     /** Courier: upload the doorstep photo for a parcel being carried; pass the key to updateTripStatus. */

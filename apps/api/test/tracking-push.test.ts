@@ -276,7 +276,7 @@ describe.skipIf(!url)('live GPS and push notifications', () => {
     await settle();
     const offerPush = sentTo(DRIVER_TOKEN);
     expect(offerPush).toHaveLength(1);
-    expect(offerPush[0]).toMatchObject({ title: 'Nouvelle course', priority: 'high', channelId: 'offers', data: { type: 'offer', trip_id: trip.id } });
+    expect(offerPush[0]).toMatchObject({ title: 'Nouvelle course', priority: 'high', channelId: 'offer_ring', sound: 'offer_ring.wav', data: { type: 'offer', trip_id: trip.id } });
     expect(offerPush[0]!.ttl).toBeLessThanOrEqual(3);
 
     // The OS kills the socket; the offer stays open. The driver taps the notification.

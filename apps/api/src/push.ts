@@ -9,9 +9,10 @@ export interface PushMessage {
   title: string;
   body: string;
   data?: Record<string, unknown>;
-  sound?: 'default' | null;
+  /** 'default', or a sound file bundled in the app (iOS; Android plays its channel's sound). */
+  sound?: string | null;
   priority?: 'default' | 'normal' | 'high';
-  /** Android notification channel, created by the app ('offers' or 'trips'). */
+  /** Android notification channel, created by the app ('offer_ring', 'offers' or 'trips'). */
   channelId?: string;
   /** Seconds the push service keeps trying; offers are worthless after they expire. */
   ttl?: number;
@@ -256,7 +257,8 @@ export class Notifier {
       const ttl = Math.max(1, Math.round((expiresAt - Date.now()) / 1000));
       await this.toUser(user, 'driver', (l) => PUSH_TEXT.offer(l, trip.service_type, Math.max(1, Math.round(etaSec / 60)), trip.pickup_address ?? null), {
         data: { type: 'offer', trip_id: trip.id, expires_at: expiresAt },
-        priority: 'high', channelId: 'offers', ttl, interruptionLevel: 'time-sensitive', collapseId: `offer-${trip.id}`,
+        // The driver app's ringing sound and its channel (driver builds before it fall back to the default sound).
+        priority: 'high', channelId: 'offer_ring', sound: 'offer_ring.wav', ttl, interruptionLevel: 'time-sensitive', collapseId: `offer-${trip.id}`,
       });
     })());
   }

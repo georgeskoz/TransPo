@@ -320,9 +320,33 @@ export class Dispatcher {
 
   /** Re-read a driver after a mode change or a permit decision. */
   async refreshDriver(driverId: string) {
+    const gen = this.bumpGen(driverId);
     const p = await this.loadProfile(driverId);
-    if (p) await this.hub.setProfile(p);
+    // A newer mode switch landed while this one was reading: it has the fresher state.
+    if (p && gen === this.profileGen.get(driverId)) await this.hub.setProfile(p);
     return p;
+  }
+
+  private profileGen = new Map<string, number>();
+  private bumpGen(driverId: string) {
+    const n = (this.profileGen.get(driverId) ?? 0) + 1;
+    this.profileGen.set(driverId, n);
+    return n;
+  }
+
+  /**
+   * Mode switch (offline / parcel / taxi / both): when the driver's profile is already cached, only its
+   * mode changes now and the full re-read runs in the background. Otherwise it is read before answering.
+   */
+  async switchMode(driverId: string, mode: DriverProfileState['active_mode']) {
+    const cached = await this.hub.profile(driverId);
+    if (!cached) { await this.refreshDriver(driverId); return; }
+    const gen = this.bumpGen(driverId);
+    await this.hub.setProfile({ ...cached, active_mode: mode });
+    const full = this.loadProfile(driverId)
+      .then(async (p) => { if (p && gen === this.profileGen.get(driverId)) await this.hub.setProfile(p); })
+      .catch((e) => console.error('driver profile refresh failed', driverId, e));
+    this.idle.push(full);
   }
 
   /**

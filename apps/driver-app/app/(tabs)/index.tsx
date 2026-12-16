@@ -8,6 +8,7 @@ import { useDriver } from '@/src/driver-context';
 import { useLiveDispatch } from '@/src/use-live-dispatch';
 import { ActiveTripCard, OfferCard, stepLabel } from '@/src/live-cards';
 import { NavigationView } from '@/src/navigation';
+import { HomeMap } from '@/src/home-map';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 export default function HomeScreen() {
@@ -56,6 +57,14 @@ export default function HomeScreen() {
     catch (e) { setNotice(errorText(e, locale)); setNavId(undefined); }
     finally { setNavBusy(false); }
   } : undefined;
+  // Full meter on the navigation screen: "Paid in cash" ends the ride with the amount taken.
+  const [cashError, setCashError] = useState<string>();
+  const navCash = navTrip && navStep === 'completed' && navTrip.service_type === 'taxi' && !navTrip.queued ? async (cents: number) => {
+    setNavBusy(true); setCashError(undefined);
+    try { await live.advance(navTrip, 'completed', undefined, { method: 'cash', collected_cents: cents }); setNavId(undefined); }
+    catch (e) { setCashError(errorText(e, locale)); }
+    finally { setNavBusy(false); }
+  } : undefined;
 
   if (!driver) return <Screen><Text>…</Text></Screen>;
 
@@ -64,6 +73,9 @@ export default function HomeScreen() {
 
   async function choose(mode: DriverMode) {
     if (!driver) return;
+    // The switch moves at once; the server confirms (or refuses, and it moves back).
+    const before = driver.active_mode;
+    setDriver({ ...driver, active_mode: mode });
     setBusy(true); setNotice(undefined);
     try {
       const r = await api.setMode(mode);
@@ -73,6 +85,7 @@ export default function HomeScreen() {
       // The API (and the database) refuse taxi for delivery-only or unverified drivers. Other refusals
       // (account not approved yet, Quebec car not verified yet) say what is missing.
       const locked = e instanceof ApiError && (e.code === 'taxi_not_permitted' || e.code === 'taxi_not_approved');
+      setDriver({ ...driver, active_mode: before });
       setNotice(locked ? `${s.taxiLocked}. ${lockReason}` : errorText(e, locale));
     } finally { setBusy(false); }
   }
@@ -100,6 +113,9 @@ export default function HomeScreen() {
         />
         {busy ? <Text style={{ color: colors.muted }}>…</Text> : null}
       </Card>
+
+      {/* Where the car is: the area around the driver (follows the GPS while online). */}
+      <HomeMap position={live.position} online={online} />
 
       {notice ? <Banner tone="warn" text={notice} /> : null}
 
@@ -147,6 +163,7 @@ export default function HomeScreen() {
           <SafeAreaView style={{ flex: 1, backgroundColor: colors.brand }} edges={['top']}>
             <NavigationView trip={navTrip} position={live.position} api={api} s={s} locale={locale}
               actionLabel={navAction ? stepLabel(navTrip, s) : undefined} onAction={navAction ? () => { void navAction(); } : undefined} actionBusy={navBusy}
+              onCash={navCash ? (c) => { void navCash(c); } : undefined} cashError={cashError}
               onClose={() => setNavId(undefined)} />
           </SafeAreaView>
         ) : null}
