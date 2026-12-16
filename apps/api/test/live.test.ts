@@ -182,6 +182,8 @@ describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
     const matched = await rider.next((m) => m.type === 'trip' && m.trip.status === 'matched');
     expect(matched.trip.driver_id).toBe(D.ottawa);
     expect(matched.trip.payout_cents).toBeUndefined(); // riders never see the driver's payout
+    expect(matched.trip.eta_sec).toBeGreaterThan(0); // minutes to pickup from the first message
+    expect(matched.trip.driver).toMatchObject({ vehicle: null });
     await driver.next((m) => m.type === 'trip' && m.trip.status === 'matched');
 
     driver.send({ type: 'location', lat: 45.4245, lng: -75.6965 });
@@ -224,6 +226,36 @@ describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
     await far.next((m) => m.type === 'offer_withdrawn' && m.reason === 'timeout', 3000);
     const done = await rider.next((m) => m.type === 'trip' && m.trip.status === 'unfulfilled', 3000);
     expect(done.trip.id).toBe(trip.id);
+    expect(done.trip.unfulfilled_reason).toBe('no_answer');
+    const row = (await db.query(`SELECT unfulfilled_reason, dispatch_diagnosis FROM trips WHERE id = $1`, [trip.id])).rows[0];
+    expect(row.unfulfilled_reason).toBe('no_answer');
+    const issues = Object.fromEntries(row.dispatch_diagnosis.drivers.map((d: Msg) => [d.driver_id, d.issue]));
+    expect(issues[D.ottawa]).toBe('offered_no_answer');
+    expect(issues[D.ottawa2]).toBe('offered_no_answer');
+  });
+
+  it('keeps a parked driver matchable through app keep-alives, and says why when nobody could take a ride', async () => {
+    const rider = await connect('rider', RIDER);
+    const parked = await connect('driver', D.ottawa, RIDEAU_CENTRE);
+    // No GPS fix for 2 minutes (the phone has not moved): the app's ping keeps the position fresh.
+    parked.send({ type: 'ping' });
+    await parked.next((m) => m.type === 'pong');
+    const ready = await app.inject({ method: 'GET', url: '/v1/drivers/me/readiness', headers: bearer(D.ottawa) });
+    expect(ready.json()).toMatchObject({ ready: true, checks: { approved: true, online: true, gps: true, connected: true, inspection: true } });
+
+    // A driver online without any GPS fix yet: the diagnosis names it.
+    await connect('driver', D.ottawa2);
+    await post('/v1/drivers/me/mode', { mode: 'offline' }, bearer(D.ottawa));
+    const trip = await requestTrip({ service_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE });
+    const done = await rider.next((m) => m.type === 'trip' && m.trip.status === 'unfulfilled');
+    expect(done.trip.id).toBe(trip.id);
+    expect(done.trip.unfulfilled_reason).toBe('no_drivers_nearby');
+    const detail = (await db.query(`SELECT dispatch_diagnosis FROM trips WHERE id = $1`, [trip.id])).rows[0].dispatch_diagnosis;
+    expect(detail.drivers.find((d: Msg) => d.driver_id === D.ottawa2)?.issue).toBe('no_gps');
+    expect(detail.drivers.find((d: Msg) => d.driver_id === D.ottawa)).toBeUndefined(); // offline: not counted
+    const noGps = await app.inject({ method: 'GET', url: '/v1/drivers/me/readiness', headers: bearer(D.ottawa2) });
+    expect(noGps.json()).toMatchObject({ ready: false, checks: { gps: false, connected: true } });
+    await post('/v1/drivers/me/mode', { mode: 'taxi' }, bearer(D.ottawa));
   });
 
   it('skips drivers who are offline and taxi trips for delivery-only couriers', async () => {
@@ -282,6 +314,11 @@ describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
     const ws = socket(RIDER);
     open.push(ws);
     const hello = await new Client(ws).next((m) => m.type === 'hello');
-    expect(hello.trips).toEqual([expect.objectContaining({ id: trip.id, status: 'matched', driver_id: D.ottawa, driver_location: RIDEAU_CENTRE })]);
+    const active = hello.trips.filter((t: Msg) => t.status !== 'completed');
+    expect(active).toEqual([expect.objectContaining({ id: trip.id, status: 'matched', driver_id: D.ottawa, driver_location: RIDEAU_CENTRE })]);
+    // Rides that ended in the last hours and are not rated yet come too (receipt, tip, rating after reopening the app).
+    const ended = hello.trips.filter((t: Msg) => t.status === 'completed');
+    expect(ended.length).toBeGreaterThan(0);
+    expect(ended.length).toBeLessThanOrEqual(3);
   });
 });

@@ -569,6 +569,22 @@ const fr = {
     historyCols: { when: 'Quand', who: 'Qui', what: 'Quoi', before: 'Avant', after: 'Après', reason: 'Raison' },
     noChanges: 'Aucune modification pour l’instant.',
   },
+  noDriver: {
+    title: 'Aucun chauffeur disponible : pourquoi',
+    reasons: {
+      area_closed: 'Zone fermée aux taxis (TAXI_CLOSED_AREAS ou règle de frontière)', no_drivers_online: 'Aucun chauffeur en ligne',
+      no_drivers_nearby: 'Chauffeurs en ligne, mais aucun ne pouvait prendre la course', drivers_busy: 'Tous les chauffeurs étaient occupés',
+      no_answer: 'Offerte, mais aucun chauffeur n\'a accepté à temps',
+    } as Record<string, string>,
+    issues: {
+      offered_no_answer: 'Offre refusée ou sans réponse', not_approved: 'Compte non approuvé', taxi_not_approved: 'Taxi non approuvé',
+      inspection_missing: 'Inspection du jour manquante', parcel_not_allowed: 'Livraison non permise', wrong_mode: 'Mauvais mode (taxi / colis)',
+      no_permit: 'Pas de permis pour ce lieu de prise en charge', too_few_seats: 'Pas assez de places', no_gps: 'Aucune position GPS reçue',
+      gps_stale: 'GPS trop ancien (application fermée ?)', busy: 'Déjà en course', too_far: 'Trop loin', eligible: 'Admissible (verrouillé ou trop loin dans le classement)',
+    } as Record<string, string>,
+    detail: (km: string | null, sec: number | null) => [km ? `${km} km` : null, sec != null ? `GPS il y a ${sec} s` : null].filter(Boolean).join(' · '),
+    old: 'Course antérieure au diagnostic.',
+  },
   cancel: {
     title: 'Annulations', none: 'Aucune annulation.',
     reasons: {
@@ -1148,6 +1164,22 @@ const en: PortalStrings = {
     },
     historyCols: { when: 'When', who: 'Who', what: 'What', before: 'Before', after: 'After', reason: 'Reason' },
     noChanges: 'No changes yet.',
+  },
+  noDriver: {
+    title: 'No driver available: why',
+    reasons: {
+      area_closed: 'Area closed to taxis (TAXI_CLOSED_AREAS or border rule)', no_drivers_online: 'No driver online',
+      no_drivers_nearby: 'Drivers online, but none could take the ride', drivers_busy: 'All drivers were busy',
+      no_answer: 'Offered, but no driver accepted in time',
+    } as Record<string, string>,
+    issues: {
+      offered_no_answer: 'Offer declined or not answered', not_approved: 'Account not approved', taxi_not_approved: 'Taxi not approved',
+      inspection_missing: "Today's inspection missing", parcel_not_allowed: 'Deliveries not allowed', wrong_mode: 'Wrong mode (taxi / parcel)',
+      no_permit: 'No permit for this pickup', too_few_seats: 'Too few seats', no_gps: 'No GPS position received',
+      gps_stale: 'GPS too old (app closed?)', busy: 'Already on a ride', too_far: 'Too far', eligible: 'Eligible (locked or ranked too far down)',
+    } as Record<string, string>,
+    detail: (km: string | null, sec: number | null) => [km ? `${km} km` : null, sec != null ? `GPS ${sec} s ago` : null].filter(Boolean).join(' · '),
+    old: 'Trip from before the diagnosis.',
   },
   cancel: {
     title: 'Cancellations', none: 'No cancellations.',

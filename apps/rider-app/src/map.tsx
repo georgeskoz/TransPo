@@ -61,8 +61,12 @@ function nearEdge(v: Viewport, at: LatLng): boolean {
  * under the finger. The base map is a static image from the provider (no native map SDK,
  * so it runs in Expo Go and on web); demo mode draws a schematic with the river.
  */
-export function MapPreview({ pickup, dropoff, path, onTap, hint, driver, heading, trail }: {
+export function MapPreview({ pickup, dropoff, path, onTap, hint, driver, heading, trail, height = HEIGHT, follow }: {
   pickup?: LatLng; dropoff?: LatLng; path?: LatLng[]; onTap?: (p: LatLng) => void; hint?: string;
+  /** Map height in points (default 220). */
+  height?: number;
+  /** Live trip: frame only the driver and where they are heading (pickup, then drop-off), closer in. */
+  follow?: LatLng;
   /** Live trip: the driver's position, heading and where they have driven. */
   driver?: LatLng | null; heading?: number | null; trail?: LatLng[];
 }) {
@@ -70,15 +74,16 @@ export function MapPreview({ pickup, dropoff, path, onTap, hint, driver, heading
   const held = useRef<{ key: string; v: Viewport } | undefined>(undefined);
   const [width, setWidth] = useState(0);
   const [zoomDelta, setZoomDelta] = useState(0);
-  const pts = [pickup, dropoff].filter((p): p is LatLng => !!p);
+  const HEIGHT_ = height;
+  const pts = (follow ? [follow] : [pickup, dropoff]).filter((p): p is LatLng => !!p);
   useEffect(() => setZoomDelta(0), [pickup?.lat, pickup?.lng, dropoff?.lat, dropoff?.lng]);
   if (driver) pts.push(driver);
-  const fit = fitViewport(path && path.length > 1 ? [...pts, ...path] : pts, width || 1, HEIGHT, SERVICE_CENTER);
+  const fit = fitViewport(path && path.length > 1 ? [...pts, ...path] : pts, width || 1, HEIGHT_, SERVICE_CENTER);
   let v: Viewport = { ...fit, zoom: Math.max(8, Math.min(17, fit.zoom + zoomDelta)) };
   if (driver) {
     // Keep the map still while the car moves inside it: a new base image only when the driver
     // nears the edge (each static map image is a paid request).
-    const key = `${width}|${pickup?.lat},${pickup?.lng}|${dropoff?.lat},${dropoff?.lng}|${zoomDelta}`;
+    const key = `${width}|${HEIGHT_}|${pickup?.lat},${pickup?.lng}|${dropoff?.lat},${dropoff?.lng}|${follow?.lat},${follow?.lng}|${zoomDelta}`;
     if (!held.current || held.current.key !== key || nearEdge(held.current.v, driver)) held.current = { key, v };
     v = held.current.v;
   }
@@ -92,11 +97,11 @@ export function MapPreview({ pickup, dropoff, path, onTap, hint, driver, heading
 
   return (
     <View onLayout={(e) => setWidth(Math.round(e.nativeEvent.layout.width))}
-      style={{ height: HEIGHT, borderRadius: 12, overflow: 'hidden', backgroundColor: '#E8EEF3', borderWidth: 1, borderColor: colors.line }}>
+      style={{ height: HEIGHT_, borderRadius: 12, overflow: 'hidden', backgroundColor: '#E8EEF3', borderWidth: 1, borderColor: colors.line }}>
       {width > 0 ? (
         // Responder events (not Pressable) so locationX/Y are view-relative on native and web alike.
         <View style={{ flex: 1 }} onStartShouldSetResponder={() => !!onTap} onResponderRelease={press} accessibilityHint={hint}>
-          {url ? <Image source={{ uri: url }} style={{ position: 'absolute', width, height: HEIGHT }} /> : <Polyline v={v} path={RIVER} color="#9CC3E6" width={10} />}
+          {url ? <Image source={{ uri: url }} style={{ position: 'absolute', width, height: HEIGHT_ }} /> : <Polyline v={v} path={RIVER} color="#9CC3E6" width={10} />}
           {path && path.length > 1 ? <Polyline v={v} path={path} color={colors.brand} width={4} /> : null}
           {trail && trail.length > 1 ? <Polyline v={v} path={trail} color={colors.ink} width={3} /> : null}
           {pickup ? <Pin v={v} at={pickup} label="A" color={colors.brand} /> : null}

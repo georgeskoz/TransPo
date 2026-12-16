@@ -68,9 +68,34 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
   }, [tracking, s]);
 
   const active = appState === 'active';
+  // Where the car is now (for in-app navigation), and the last fix sent.
+  const [position, setPosition] = useState<LocationFix>();
+  const lastFix = useRef<LocationFix | undefined>(undefined);
+  const send = useCallback((f: LocationFix) => {
+    lastFix.current = f;
+    setPosition(f);
+    conn.current?.send({ type: 'location', lat: f.lat, lng: f.lng, heading: f.heading, speed_kmh: f.speed_kmh, accuracy_m: f.accuracy_m });
+  }, []);
+
+  // Online and parked: the OS sends no new fix while the phone doesn't move, so the driver would drop
+  // off the dispatch map after a minute. Send a position as soon as the socket is up, then every 20 s.
+  useEffect(() => {
+    if (!tracking || !active || !connected || api.demo) return;
+    let gone = false;
+    const beat = async () => {
+      const p = lastFix.current && Date.now() - (lastFix.current.timestamp ?? 0) < 120_000
+        ? { ...lastFix.current }
+        : await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }).then(toFix).catch(() => Location.getLastKnownPositionAsync().then((x) => (x ? toFix(x) : undefined)).catch(() => undefined));
+      if (!gone && p) send(p);
+    };
+    void beat();
+    const t = setInterval(() => { void beat(); }, 20_000);
+    return () => { gone = true; clearInterval(t); };
+  }, [tracking, active, connected, api.demo, send]);
+
   useEffect(() => {
     if (!tracking || !active) return;
-    const viaSocket = (f: LocationFix) => conn.current?.send({ type: 'location', lat: f.lat, lng: f.lng, heading: f.heading, speed_kmh: f.speed_kmh, accuracy_m: f.accuracy_m });
+    const viaSocket = send;
     if (gps === 'background') {
       if (!connected) return; // the task posts over HTTP meanwhile
       setForegroundSink(viaSocket);
@@ -88,7 +113,7 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
       .then((x) => { if (stopped) x.remove(); else sub = x; })
       .catch(() => undefined);
     return () => { stopped = true; sub?.remove(); };
-  }, [tracking, active, gps, connected]);
+  }, [tracking, active, gps, connected, send]);
 
   const respond = useCallback((accept: boolean) => {
     const o = current.current;
@@ -116,5 +141,5 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
 
   const rated = useCallback((tripId: string) => setToRate((l) => l.filter((x) => x.id !== tripId)), []);
 
-  return { offer, trips, connected, notice, respond, advance, cancel, gps, toRate, rated };
+  return { offer, trips, connected, notice, respond, advance, cancel, gps, toRate, rated, position };
 }

@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import {
-  CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, DEFAULT_CONFIG, chainDropoff, noShowAllowedAt, pickupRules, seatsNeeded, fitsParty, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, dispatchParcel, dispatchTaxi, taxiLicensingFromEnv, taxiPermitRules,
+  CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, DEFAULT_CONFIG, chainDropoff, haversineM, noShowAllowedAt, pickupRules, seatsNeeded, fitsParty, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, dispatchParcel, dispatchTaxi, taxiLicensingFromEnv, taxiPermitRules,
   type DispatchConfig, type TaxiLicensingConfig, type DispatchOutcome, type DriverStateStore,
 } from '@transpo/dispatch';
 import { allPermitsVerified } from '@transpo/onboarding';
@@ -30,6 +30,23 @@ const DISPATCH_LEASE_MS = 20 * 60_000;
 const TEST_DRIVER_MARKETS = [['CA-QC', 'CA'], ['CA-ON-OTTAWA', 'CA-ON', 'CA']];
 import type { LiveTrip } from './protocol';
 import { driverRatingSql, publicRating, riderRatingSql } from '../ratings';
+
+/** What the rider is told when nobody took the request. */
+export type UnfulfilledReason = 'area_closed' | 'no_drivers_online' | 'no_drivers_nearby' | 'drivers_busy' | 'no_answer';
+
+/** Staff view: why one online driver got no offer (or that they did and let it go). */
+export interface DriverDiagnosis {
+  driver_id: string;
+  driver_number: number | null;
+  name: string | null;
+  issue: 'offered_no_answer' | 'not_approved' | 'taxi_not_approved' | 'inspection_missing' | 'parcel_not_allowed' | 'wrong_mode'
+    | 'no_permit' | 'too_few_seats' | 'no_gps' | 'gps_stale' | 'busy' | 'too_far' | 'eligible';
+  distance_m?: number;
+  /** Seconds since the last GPS fix or app keep-alive. */
+  seen_sec_ago?: number;
+}
+
+export interface DispatchDiagnosis { reason: UnfulfilledReason; drivers: DriverDiagnosis[]; at: string }
 
 export interface DispatcherOptions {
   config?: Partial<DispatchConfig>;
@@ -71,6 +88,11 @@ export interface TripRow {
   pickup_rules?: Record<string, unknown> | null;
   /** Latest cancel reason, once cancelled. */
   cancel_reason?: string | null;
+  /** Why nobody took it (status unfulfilled). */
+  unfulfilled_reason?: UnfulfilledReason | null;
+  /** The assigned driver as the rider sees them: first name and car. */
+  driver_first_name?: string | null;
+  vehicle_make?: string | null; vehicle_model?: string | null; vehicle_colour?: string | null; vehicle_plate?: string | null;
 }
 
 /**
@@ -96,9 +118,14 @@ const TRIP_SQL = `
          CASE WHEN t.driver_id IS NOT NULL THEN ${driverRatingSql('t.driver_id')} END AS driver_rating,
          ${riderRatingSql('t.customer_id')} AS rider_rating,
          (SELECT fleet_number FROM drivers WHERE id = t.driver_id) AS driver_number,
+         t.unfulfilled_reason,
+         (SELECT split_part(btrim(u.full_name), ' ', 1) FROM drivers d JOIN users u ON u.id = d.user_id WHERE d.id = t.driver_id) AS driver_first_name,
+         v.make AS vehicle_make, v.model AS vehicle_model, v.colour AS vehicle_colour, v.plate AS vehicle_plate,
          (t.service_type = 'taxi' AND t.status = 'matched' AND EXISTS (
             SELECT 1 FROM trips o WHERE o.driver_id = t.driver_id AND o.id <> t.id AND o.service_type = 'taxi' AND o.status = 'in_progress')) AS queued
-    FROM trips t LEFT JOIN parcels p ON p.trip_id = t.id`;
+    FROM trips t LEFT JOIN parcels p ON p.trip_id = t.id
+    -- The car: the one used for the ride once it started, else the driver's current car.
+    LEFT JOIN vehicles v ON v.id = COALESCE(t.vehicle_id, (SELECT current_vehicle_id FROM drivers WHERE id = t.driver_id))`;
 
 export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocation?: { lat: number; lng: number } | null): LiveTrip {
   const t: LiveTrip = {
@@ -137,6 +164,14 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
   if (r.queued) t.queued = true;
   if (r.dispatch_charge?.amount_cents) t.dispatch_charge_cents = r.dispatch_charge.amount_cents;
   if (audience === 'rider' && r.driver_id && driverLocation !== undefined) t.driver_location = driverLocation;
+  // Who is coming: first name and the car, so the rider spots the right one.
+  if (audience === 'rider' && r.driver_id && ['matched', 'arrived', 'in_progress', 'picked_up', 'completed'].includes(r.status)) {
+    t.driver = {
+      first_name: r.driver_first_name || null,
+      vehicle: r.vehicle_plate ? { make: r.vehicle_make ?? '', model: r.vehicle_model ?? '', colour: r.vehicle_colour ?? null, plate: r.vehicle_plate } : null,
+    };
+  }
+  if (r.status === 'unfulfilled' && r.unfulfilled_reason) t.unfulfilled_reason = r.unfulfilled_reason;
   if (audience === 'rider' && r.status === 'completed') {
     // Tips come after the ride, on the card that paid the fare; rides paid outside the app get none.
     t.final_cents = r.charged_cents ?? null;
@@ -166,8 +201,13 @@ export class Dispatcher {
   }
 
   /** A trip as its rider sees it, with the driver's live position. */
-  async riderTrip(r: TripRow): Promise<LiveTrip> {
-    return toLiveTrip(r, 'rider', r.driver_id ? await this.hub.location(r.driver_id) : undefined);
+  async riderTrip(r: TripRow, etaSec?: number | null): Promise<LiveTrip> {
+    const t = toLiveTrip(r, 'rider', r.driver_id ? await this.hub.location(r.driver_id) : undefined);
+    // Minutes to the pickup from the first message on (not only once the car moves).
+    if (r.driver_id && (r.status === 'matched' || r.status === 'arrived')) {
+      t.eta_sec = etaSec !== undefined ? etaSec : r.status === 'matched' ? await this.hub.pickupEta(r.driver_id, r.id, { lat: r.pickup_lat, lng: r.pickup_lng }).catch(() => null) : 0;
+    }
+    return t;
   }
 
   async trip(id: string): Promise<TripRow | null> {
@@ -179,6 +219,17 @@ export class Dispatcher {
     const col = role === 'driver' ? 't.driver_id' : 't.customer_id';
     const statuses = role === 'driver' ? ['matched', 'arrived', 'in_progress', 'picked_up'] : ['requested', 'matched', 'arrived', 'in_progress', 'picked_up'];
     const { rows } = await this.db.query(`${TRIP_SQL} WHERE ${col} = $1 AND t.status = ANY($2) ORDER BY t.requested_at`, [id, statuses]);
+    return rows;
+  }
+
+  /**
+   * Rider rides that ended in the last 3 hours and still wait for the rider (receipt, tip, rating):
+   * sent on (re)connect, so a rider whose app was closed at drop-off still sees the end of the ride.
+   */
+  async endedTripsForRider(customerId: string): Promise<TripRow[]> {
+    const { rows } = await this.db.query(
+      `${TRIP_SQL} WHERE t.customer_id = $1 AND t.status = 'completed' AND t.completed_at > now() - interval '3 hours'
+         AND NOT EXISTS (SELECT 1 FROM trip_ratings r WHERE r.trip_id = t.id) ORDER BY t.completed_at DESC LIMIT 3`, [customerId]);
     return rows;
   }
 
@@ -235,6 +286,28 @@ export class Dispatcher {
       passenger_seats: d.passenger_seats ?? null,
       acceptance_rate: await this.acceptanceRate(driverId),
     };
+  }
+
+  /**
+   * The driver's own "can I get rides?" check for the home screen: each condition matching needs,
+   * so a driver who is online but never offered a ride sees what is missing.
+   */
+  async readiness(driverId: string) {
+    const d = await this.repo.getDriver(driverId);
+    const p = await this.refreshDriver(driverId);
+    const seen = await this.hub.store.seenAt(driverId);
+    const now = Date.now();
+    const wantsTaxi = d?.active_mode === 'taxi' || d?.active_mode === 'both';
+    const checks = {
+      approved: d?.status === 'approved',
+      online: !!d && d.active_mode !== 'offline',
+      taxi_approved: !wantsTaxi || !!d?.taxi_approved,
+      inspection: !wantsTaxi || !d?.taxi_approved || !!p?.can_drive_taxi,
+      permits: !wantsTaxi || !!p?.permits.some((x) => x.endsWith(':taxi')),
+      connected: await this.hub.isConnected(driverId),
+      gps: seen != null && now - seen <= this.hub.store.staleAfter,
+    };
+    return { ready: Object.values(checks).every(Boolean), checks, seen_sec_ago: seen != null ? Math.round((now - seen) / 1000) : null };
   }
 
   /** Share of offers accepted over 30 days; 0.9 until the driver has answered 5 offers. */
@@ -318,7 +391,7 @@ export class Dispatcher {
       // Taxis pick up on their own side of a border; booked return pickups across it only
       // where TAXI_RETURN_PICKUP allows them (see packages/dispatch/src/border.ts).
       const rules = taxiPermitRules(pc.map((c) => c.code), dc.map((c) => c.code), this.licensing);
-      if (!rules) return this.finishUnfulfilled(row);
+      if (!rules) return this.finishUnfulfilled(row, { reason: 'area_closed', drivers: [], at: new Date().toISOString() });
       required = rules.required;
       alternatives = rules.alternatives;
     }
@@ -331,6 +404,7 @@ export class Dispatcher {
     const cfg = await this.configFor(tripId);
     const rounds = this.opts.rounds ?? 3;
 
+    let diagnosis: DispatchDiagnosis | undefined;
     for (let round = 0; round < rounds; round++) {
       if (round > 0) {
         await sleep(this.opts.retryDelayMs ?? 15_000);
@@ -367,8 +441,69 @@ export class Dispatcher {
         return outcome;
       }
       if (outcome.status === 'unfulfilled_retry') outcome.offered.forEach((id) => tried.add(id));
+      // Nobody matched this round: look at every online driver (this also refreshes a driver whose
+      // cached profile is out of date, e.g. inspection signed since they connected).
+      diagnosis = await this.diagnose(row, tried).catch((e) => { console.error('dispatch diagnosis failed', tripId, e); return undefined; });
     }
-    return this.finishUnfulfilled(row);
+    return this.finishUnfulfilled(row, diagnosis);
+  }
+
+  /**
+   * Why no online driver took this trip. Each driver in a working mode is checked against the same
+   * rules as matching (approval, taxi approval and daily inspection, mode, permits, seats, fresh GPS,
+   * free, within reach); drivers offered the trip who let it go count as "no answer".
+   */
+  async diagnose(row: TripRow, offered: Set<string>): Promise<DispatchDiagnosis> {
+    const taxi = row.service_type === 'taxi';
+    const pickup = { lat: row.pickup_lat, lng: row.pickup_lng };
+    const { rows: online } = await this.db.query(
+      `SELECT d.id, d.fleet_number, u.full_name, d.active_mode, d.taxi_approved FROM drivers d JOIN users u ON u.id = d.user_id
+        WHERE d.active_mode <> 'offline' AND u.disabled_at IS NULL ORDER BY d.id LIMIT 200`);
+    let rules: { required: string[]; alternatives: string[][] } | null = { required: [], alternatives: [] };
+    if (taxi) {
+      const [pc, dc] = await Promise.all([this.repo.jurisdictionChain(pickup.lat, pickup.lng), this.repo.jurisdictionChain(row.dropoff_lat, row.dropoff_lng)]);
+      rules = taxiPermitRules(pc.map((c) => c.code), dc.map((c) => c.code), this.licensing);
+    }
+    const reach = this.cfg.max_ring_k * 800 + 400;
+    const now = Date.now();
+    const drivers: DriverDiagnosis[] = [];
+    for (const d of online) {
+      const base = { driver_id: d.id as string, driver_number: (d.fleet_number as number | null) ?? null, name: (d.full_name as string | null) ?? null };
+      const p = await this.loadProfile(d.id);
+      if (p) {
+        const cached = await this.hub.profile(d.id);
+        if (!cached || JSON.stringify({ ...cached, acceptance_rate: 0 }) !== JSON.stringify({ ...p, acceptance_rate: 0 })) await this.hub.setProfile(p);
+      }
+      const seen = await this.hub.store.seenAt(d.id);
+      const st = await this.hub.store.get(d.id);
+      const dist = st ? Math.round(haversineM(st, pickup)) : undefined;
+      const seenAgo = seen != null ? Math.round((now - seen) / 1000) : undefined;
+      const extra = { ...(dist != null ? { distance_m: dist } : {}), ...(seenAgo != null ? { seen_sec_ago: seenAgo } : {}) };
+      const issue = ((): DriverDiagnosis['issue'] => {
+        if (offered.has(d.id)) return 'offered_no_answer';
+        if (!p) return 'not_approved';
+        if (taxi && !p.can_drive_taxi) return d.taxi_approved ? 'inspection_missing' : 'taxi_not_approved';
+        if (!taxi && !p.can_deliver_parcel) return 'parcel_not_allowed';
+        if (!(taxi ? ['taxi', 'both'] : ['parcel', 'both']).includes(p.active_mode)) return 'wrong_mode';
+        if (taxi && rules) {
+          const has = (set: string[]) => set.every((x) => p.permits.includes(x));
+          if (!(has(rules.required) || rules.alternatives.some(has))) return 'no_permit';
+        }
+        if (taxi && !fitsParty(p.passenger_seats, seatsNeeded(row.passengers))) return 'too_few_seats';
+        if (seen == null || !st) return 'no_gps';
+        if (now - seen > this.hub.store.staleAfter) return 'gps_stale';
+        if (taxi ? st.active_trip_type !== 'none' : st.active_trip_type === 'taxi') return 'busy';
+        if (dist != null && dist > reach) return 'too_far';
+        return 'eligible';
+      })();
+      drivers.push({ ...base, issue, ...extra });
+    }
+    const reason: UnfulfilledReason = !rules ? 'area_closed'
+      : !drivers.length ? 'no_drivers_online'
+        : drivers.some((x) => x.issue === 'offered_no_answer') ? 'no_answer'
+          : drivers.every((x) => x.issue === 'busy') ? 'drivers_busy'
+            : 'no_drivers_nearby';
+    return { reason, drivers, at: new Date(now).toISOString() };
   }
 
   /**
@@ -420,10 +555,14 @@ export class Dispatcher {
     return cfg;
   }
 
-  private async finishUnfulfilled(row: TripRow) {
-    const { rows } = await this.db.query(`UPDATE trips SET status = 'unfulfilled' WHERE id = $1 AND status = 'requested' RETURNING id`, [row.id]);
+  private async finishUnfulfilled(row: TripRow, diagnosis?: DispatchDiagnosis) {
+    const reason = diagnosis?.reason ?? 'no_drivers_nearby';
+    const { rows } = await this.db.query(
+      `UPDATE trips SET status = 'unfulfilled', unfulfilled_reason = $2, dispatch_diagnosis = $3 WHERE id = $1 AND status = 'requested' RETURNING id`,
+      [row.id, reason, diagnosis ?? null]);
     if (rows.length) {
-      await this.publish({ ...row, status: 'unfulfilled' });
+      if (diagnosis?.drivers.length) console.warn('no driver for trip', row.id, JSON.stringify(diagnosis.drivers.map((d) => `${d.driver_number ?? d.driver_id}:${d.issue}`)));
+      await this.publish({ ...row, status: 'unfulfilled', unfulfilled_reason: reason });
       this.opts.onUnfulfilled?.(row.id);
     }
     return { status: 'no_drivers_nearby' } as const;
@@ -435,7 +574,7 @@ export class Dispatcher {
     // Queued before the socket messages, so it is on its way by the time the apps hear about it.
     const etaSec = row.status === 'matched' && row.driver_id ? await this.hub.pickupEta(row.driver_id, row.id, { lat: row.pickup_lat, lng: row.pickup_lng }) : null;
     this.hub.notifier?.tripStatus(row, { etaSec });
-    await this.hub.toRider(row.customer_id, { type: 'trip', trip: await this.riderTrip(row) });
+    await this.hub.toRider(row.customer_id, { type: 'trip', trip: await this.riderTrip(row, etaSec) });
     if (row.driver_id) await this.hub.toDriver(row.driver_id, { type: 'trip', trip: toLiveTrip(row, 'driver') });
   }
 }

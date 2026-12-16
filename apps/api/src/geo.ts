@@ -4,7 +4,7 @@
  *   GET /v1/geo/search?q=&lat=&lng=&locale=&session=   autocomplete (Suggestion[])
  *   GET /v1/geo/place/:id?label=&locale=&session=       suggestion → place with coordinates
  *   GET /v1/geo/reverse?lat=&lng=&locale=               map tap → address
- *   GET /v1/geo/route?from=lat,lng&to=lat,lng           driving route preview
+ *   GET /v1/geo/route?from=lat,lng&to=lat,lng[&steps=1&locale=fr]  driving route (steps: turn-by-turn for drivers)
  *   GET /v1/geo/map?lat=&lng=&zoom=&w=&h=               base map image (bytes, proxied)
  *
  * Public (the rider picks addresses before signing in), but limited to the service area and
@@ -69,7 +69,7 @@ const Point = z.string().regex(/^-?\d+(\.\d+)?,-?\d+(\.\d+)?$/).transform((s) =>
 const SearchQ = z.object({ q: z.string().trim().min(1).max(200), lat: num.optional(), lng: num.optional(), locale: Locale, session: Session });
 const PlaceQ = z.object({ label: z.string().max(200).optional(), locale: Locale, session: Session });
 const ReverseQ = z.object({ lat: num, lng: num, locale: Locale });
-const RouteQ = z.object({ from: Point, to: Point });
+const RouteQ = z.object({ from: Point, to: Point, steps: z.coerce.number().int().min(0).max(1).optional(), locale: Locale });
 const MapQ = z.object({
   lat: num, lng: num, zoom: z.coerce.number().int().min(8).max(18),
   w: z.coerce.number().int().min(32).max(1280), h: z.coerce.number().int().min(32).max(1280),
@@ -131,7 +131,7 @@ export function registerGeo(app: FastifyInstance, opts: GeoOptions) {
     const p = guard(req, reply, RouteQ);
     if (!p) return reply;
     if (!inArea(p.from) || !inArea(p.to)) return outside(reply);
-    return vendor(reply, () => geo.route(p.from, p.to));
+    return vendor(reply, () => geo.route(p.from, p.to, p.steps ? { steps: true, locale: p.locale } : {}));
   });
 
   app.get('/v1/geo/map', async (req, reply) => {

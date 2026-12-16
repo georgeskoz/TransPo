@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Image, Linking, Text, View } from 'react-native';
 import { Banner, Button, Divider, Row, colors } from '@transpo/ui';
 import { errorText, km, money, type Receipt } from '@transpo/client';
@@ -6,8 +6,11 @@ import { useApp } from './app-context';
 import { BrandLogo } from './brand';
 import { TipPrompt } from './tip';
 
-/** Receipt for a completed trip, with refunds and an optional tip after the ride. */
-export function TripReceipt({ tripId }: { tripId: string }) {
+/**
+ * Receipt for a completed trip: fare lines, fees, taxes, how it was paid, refunds, and a tip after
+ * the ride (only when the fare was paid in the app). `auto` opens it at once (end of the ride).
+ */
+export function TripReceipt({ tripId, auto }: { tripId: string; auto?: boolean }) {
   const { s, api, locale } = useApp();
   const [r, setR] = useState<Receipt | null>(null);
   const [busy, setBusy] = useState(false);
@@ -15,10 +18,25 @@ export function TripReceipt({ tripId }: { tripId: string }) {
 
   async function load() {
     setBusy(true);
-    try { setR(await api.payments.receipt(tripId)); } catch (e) { setNote({ text: errorText(e, locale), tone: 'danger' }); } finally { setBusy(false); }
+    try { setR(await api.payments.receipt(tripId)); setNote(undefined); } catch (e) { setNote({ text: errorText(e, locale), tone: 'danger' }); } finally { setBusy(false); }
   }
+  // At drop-off the receipt can take a moment (card capture): a few tries, quietly.
+  useEffect(() => {
+    if (!auto) return;
+    let gone = false;
+    let tries = 0;
+    const attempt = () => {
+      api.payments.receipt(tripId).then((x) => { if (!gone) setR(x); }).catch(() => {
+        if (!gone && ++tries < 5) setTimeout(attempt, 2000);
+      });
+    };
+    attempt();
+    return () => { gone = true; };
+  }, [auto, api, tripId]);
 
-  if (!r) return <>{note ? <Banner text={note.text} tone={note.tone} /> : null}<Button title={s.viewReceipt} variant="secondary" onPress={load} loading={busy} /></>;
+  if (!r) return auto && !note ? <Text style={{ color: colors.muted }}>…</Text> : <>{note ? <Banner text={note.text} tone={note.tone} /> : null}<Button title={s.viewReceipt} variant="secondary" onPress={load} loading={busy} /></>;
+  // Tip only on rides paid in the app (card, Apple Pay, Google Pay); never on cash rides.
+  const tipAllowed = r.tip_allowed ?? (r.paid_in_app !== false && !r.tip_after_trip_cents);
   // Quebec receipts are French first, with the English name after it.
   const fr = r.primary_language === 'fr';
   const label = (l: Receipt['lines'][number]) => {
@@ -50,6 +68,7 @@ export function TripReceipt({ tripId }: { tripId: string }) {
         <Text style={{ color: colors.muted }}>{s.metered}: {km(r.meter.distance_m, locale)} · {s.waitingTime} {Math.round(r.meter.wait_seconds / 60)} min · {s.estimateWas} {money(r.estimate_total_cents, locale)}</Text>
       ) : null}
       {r.fare_basis === 'estimate' ? <Text style={{ color: colors.muted }}>{s.noMeterReading}</Text> : null}
+      {r.paid_in_app != null ? <Row label={s.paymentMethod} value={r.paid_in_app ? s.paidInApp : s.paidToDriver} /> : null}
       {r.tip_after_trip_cents ? <Row label={s.tip} value={money(r.tip_after_trip_cents, locale)} /> : null}
       {r.refunds.map((x, i) => <Row key={i} label={`${s.refunded} · ${x.reason}`} value={`−${money(x.amount_cents, locale)}`} />)}
       {r.refunds.length || r.tip_after_trip_cents ? <Row label={s.netPaid} value={money(r.net_paid_cents, locale)} strong /> : null}
@@ -69,7 +88,7 @@ export function TripReceipt({ tripId }: { tripId: string }) {
           )}
         </>
       ) : null}
-      {!r.tip_after_trip_cents ? (
+      {tipAllowed ? (
         <TipPrompt tripId={tripId} fareCents={r.total_cents} onTipped={() => { api.payments.receipt(tripId).then(setR).catch(() => undefined); }} />
       ) : null}
       {note ? <Banner text={note.text} tone={note.tone} /> : null}

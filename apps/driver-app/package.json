@@ -5,6 +5,7 @@
   "dependencies": {
     "@expo/vector-icons": "^15.1.1",
     "@transpo/client": "workspace:*",
+    "@transpo/geo": "workspace:*",
     "@transpo/onboarding": "workspace:*",
     "@transpo/pricing": "workspace:*",
     "@transpo/ui": "workspace:*",

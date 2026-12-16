@@ -133,6 +133,9 @@ importers:
       '@transpo/client':
         specifier: workspace:*
         version: link:../../packages/client
+      '@transpo/geo':
+        specifier: workspace:*
+        version: link:../../packages/geo
       '@transpo/onboarding':
         specifier: workspace:*
         version: link:../../packages/onboarding

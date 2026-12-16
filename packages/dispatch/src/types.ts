@@ -124,7 +124,9 @@ export const OUT_OF_CITY_MAX_CENTS = 10_000;
 
 export const DEFAULT_CONFIG: DispatchConfig = {
   h3_resolution: 8,
-  max_ring_k: 5, // res 8 average edge ~0.46 km, so k=5 reaches roughly 4 km
+  // res 8 average edge ~0.46 km (~0.8 km between cell centres), so k=12 reaches roughly 10 km: a small
+  // fleet (Pro Taxi, ~20 cars across Gatineau) is often farther than 4 km from a pickup.
+  max_ring_k: 12,
   top_n_for_matrix: 12,
   offer_timeout_sec: 20, // Mr. Kozah 2026-12-14: 20 s per driver, then the next closest
   acceptance_weight_sec: 10,

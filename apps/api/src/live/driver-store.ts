@@ -96,6 +96,29 @@ export class KvDriverStore implements DriverStateStore {
     return this.get(id);
   }
 
+  /**
+   * The driver's app is still there (socket ping) but the phone hasn't moved, so no new GPS fix:
+   * keep the last position fresh. A parked taxi waiting for rides must stay matchable.
+   * Returns false when the driver is not on the map (no fix yet).
+   */
+  async touch(id: string): Promise<boolean> {
+    const h = await this.kv.hgetall(this.k(id));
+    if (!h.pos) return false;
+    const pos = JSON.parse(h.pos) as Pos;
+    await this.kv.hset(this.k(id), { pos: JSON.stringify({ ...pos, seen: this.now() } satisfies Pos) });
+    await this.kv.pexpire(this.k(id), STATE_TTL_MS);
+    return true;
+  }
+
+  /** When the last GPS fix (or keep-alive) arrived, or null when the driver is not on the map. */
+  async seenAt(id: string): Promise<number | null> {
+    const h = await this.kv.hgetall(this.k(id));
+    return h.pos ? (JSON.parse(h.pos) as Pos).seen : null;
+  }
+
+  /** How long a driver stays matchable without a fix or keep-alive. */
+  get staleAfter() { return this.staleAfterMs; }
+
   /** Take a driver off the map (offline, or disconnected with no trip). */
   async remove(id: string) {
     const h = await this.kv.hgetall(this.k(id));

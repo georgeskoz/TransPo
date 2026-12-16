@@ -21,7 +21,24 @@ export interface RoutePreview {
   duration_s: number;
   /** Driving path, simplified for drawing. */
   path: LatLng[];
+  /** Turn-by-turn steps, when asked for (`steps: true`): driver navigation inside the app. */
+  steps?: RouteStep[];
 }
+
+/** One manoeuvre of a driving route, in the language asked for. */
+export interface RouteStep {
+  /** e.g. "Tournez à droite sur Boulevard Maloney O" / "Turn right onto ...". */
+  instruction: string;
+  /** Vendor-neutral manoeuvre: turn_left, turn_right, slight_left, straight, uturn, roundabout, merge, ramp, arrive, depart... */
+  maneuver: string;
+  /** Length of this step. */
+  distance_m: number;
+  /** Where the step starts (the manoeuvre point) and ends. */
+  start: LatLng;
+  end: LatLng;
+}
+
+export interface RouteOptions { signal?: AbortSignal; steps?: boolean; locale?: 'fr' | 'en' }
 
 export interface SearchOptions {
   locale?: 'fr' | 'en';
@@ -53,7 +70,7 @@ export interface GeoProvider {
   /** Turns a suggestion into a place with coordinates (ends the billing session). */
   resolve(s: Suggestion, opts?: SearchOptions): Promise<GeoPlace>;
   reverse(at: LatLng, opts?: SearchOptions): Promise<GeoPlace>;
-  route(from: LatLng, to: LatLng, opts?: { signal?: AbortSignal }): Promise<RoutePreview>;
+  route(from: LatLng, to: LatLng, opts?: RouteOptions): Promise<RoutePreview>;
   /** Base map image URL for a viewport, or undefined when the provider has no tiles (demo). */
   mapImageUrl(req: MapImageRequest): string | undefined;
   /** Attribution text the vendor's terms require next to the map and results. */
