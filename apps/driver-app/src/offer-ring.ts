@@ -1,49 +1,46 @@
 import { Platform, Vibration } from 'react-native';
-import * as Notifications from 'expo-notifications';
-import { OFFER_CHANNEL, OFFER_SOUND } from './push';
-
-/** How often the ring repeats while the offer is on screen (the sound lasts about 2 s). */
-const RING_EVERY_MS = 3000;
-const VIBRATE = [0, 600, 300, 600, 300, 600];
-
-let timer: ReturnType<typeof setInterval> | null = null;
-let stopAt = 0;
-const shown: string[] = [];
-
-async function ringOnce(title: string) {
-  try {
-    // A local notification is the only way to play the bundled sound without an audio module.
-    // The handler in push.ts plays it with no banner (the offer card is already on screen).
-    const id = await Notifications.scheduleNotificationAsync({
-      content: { title, sound: OFFER_SOUND, data: { ring: true }, interruptionLevel: 'timeSensitive' },
-      trigger: Platform.OS === 'android' ? { channelId: OFFER_CHANNEL } : null,
-    });
-    shown.push(id);
-  } catch { /* notifications refused: the vibration still goes */ }
-}
+import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 
 /**
- * New offer on screen: ring and vibrate, repeating until the driver answers, the offer goes away,
- * or it expires. Safe to call again for the next offer.
+ * New job offer: a loud ring that loops, with vibration, until the driver answers, the offer is
+ * withdrawn, or it expires. Played through the media player (expo-audio) so it rings even with the
+ * iPhone's silent switch on, and keeps ringing in the background while the app is alive (it is,
+ * when online: background location). A closed app gets the push, with the same sound (push.ts).
  */
-export function startOfferRing(title: string, expiresAt: number) {
+const VIBRATE = [0, 700, 400, 700, 400];
+
+let player: AudioPlayer | null = null;
+let stopTimer: ReturnType<typeof setTimeout> | null = null;
+
+function getPlayer(): AudioPlayer {
+  if (!player) {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    player = createAudioPlayer(require('../assets/sounds/offer_ring.wav'));
+    player.loop = true;
+    player.volume = 1;
+  }
+  return player;
+}
+
+export function startOfferRing(expiresAt: number) {
   stopOfferRing();
   if (Platform.OS === 'web') return;
-  stopAt = expiresAt;
   Vibration.vibrate(VIBRATE, true);
-  void ringOnce(title);
-  timer = setInterval(() => {
-    if (Date.now() >= stopAt) { stopOfferRing(); return; }
-    void ringOnce(title);
-  }, RING_EVERY_MS);
+  void (async () => {
+    try {
+      await setAudioModeAsync({ playsInSilentMode: true, shouldPlayInBackground: true, interruptionMode: 'duckOthers' });
+      const p = getPlayer();
+      await p.seekTo(0);
+      p.play();
+    } catch (e) { console.warn('offer ring failed', e); }
+  })();
+  stopTimer = setTimeout(stopOfferRing, Math.max(1000, expiresAt - Date.now()));
 }
 
 export function stopOfferRing() {
-  if (timer) clearInterval(timer);
-  timer = null;
-  if (Platform.OS !== 'web') {
-    Vibration.cancel();
-    // Only the ring's own notifications leave the tray.
-    for (const id of shown.splice(0)) void Notifications.dismissNotificationAsync(id).catch(() => undefined);
-  }
+  if (stopTimer) clearTimeout(stopTimer);
+  stopTimer = null;
+  if (Platform.OS === 'web') return;
+  Vibration.cancel();
+  try { player?.pause(); } catch { /* not loaded */ }
 }
