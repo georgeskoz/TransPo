@@ -50,6 +50,29 @@ function Segment({ a, b, color, width }: { a: { x: number; y: number }; b: { x: 
 }
 
 /**
+ * Stops on a taxi ride: how many the driver has done (tapped "Stop done, continue"), per trip.
+ * Kept in memory for the app session so closing and reopening the map keeps the progress.
+ */
+const stopsDone = new Map<string, number>();
+const stopListeners = new Set<() => void>();
+
+/** The trip's next stop (index into trip.stops) or null when every stop is done; and "mark done". */
+export function useNextStop(trip: LiveTrip): { index: number | null; done: () => void } {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const f = () => tick((n) => n + 1);
+    stopListeners.add(f);
+    return () => { stopListeners.delete(f); };
+  }, []);
+  const n = trip.stops?.length ?? 0;
+  const k = stopsDone.get(trip.id) ?? 0;
+  return {
+    index: k < n ? k : null,
+    done: () => { stopsDone.set(trip.id, Math.min(n, k + 1)); stopListeners.forEach((f) => f()); },
+  };
+}
+
+/**
  * Turn-by-turn navigation inside the driver app (no switching to another maps app): the next
  * manoeuvre in big letters with its distance, the map following the car with the route drawn,
  * the time and distance left. Re-routes when the driver leaves the route. On a running taxi ride
@@ -65,7 +88,11 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
 }) {
   const { geo } = useDriver();
   const toPickup = trip.status === 'matched' || trip.status === 'arrived';
-  const target = toPickup ? trip.pickup : trip.dropoff;
+  // After pickup: each stop in turn (the driver taps "Stop done"), then the destination.
+  const nextStop = useNextStop(trip);
+  const stopIdx = toPickup ? null : nextStop.index;
+  const stop = stopIdx != null ? trip.stops![stopIdx]! : null;
+  const target = toPickup ? trip.pickup : stop ?? trip.dropoff;
   const [route, setRoute] = useState<{ path: LatLng[]; steps: RouteStep[]; distance_m: number; duration_s: number }>();
   const [rerouting, setRerouting] = useState(false);
   const [stepIdx, setStepIdx] = useState(0);
@@ -142,6 +169,7 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
   }
 
   const icon = next ? ICON[next.maneuver] ?? 'arrow-up' : 'navigate';
+  const heading = toPickup ? s.navToPickup : stopIdx != null ? s.navToStop(stopIdx + 1) : s.navToDropoff;
   return (
     <View style={{ flex: 1, backgroundColor: '#E8EEF3' }}>
       {/* Next manoeuvre */}
@@ -149,10 +177,10 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
         <Ionicons name={arriving ? 'flag' : icon} size={48} color="#fff" style={next && ROTATE[next.maneuver] ? { transform: [{ rotate: ROTATE[next.maneuver]! }] } : undefined} />
         <View style={{ flex: 1 }}>
           <Text style={{ color: '#fff', fontSize: 30, fontWeight: '800', fontVariant: ['tabular-nums'] }}>
-            {arriving ? s.arrivingDestination : toNext != null ? km(Math.round(toNext / 10) * 10, locale) : '…'}
+            {arriving ? (stopIdx != null ? s.arrivingStop(stopIdx + 1) : s.arrivingDestination) : toNext != null ? km(Math.round(toNext / 10) * 10, locale) : '…'}
           </Text>
           <Text style={{ color: '#DBEAFE', fontSize: 18, fontWeight: '600' }} numberOfLines={2}>
-            {rerouting ? s.rerouting : arriving ? (toPickup ? trip.pickup_address : trip.dropoff_address) ?? '' : next?.instruction ?? (toPickup ? s.navToPickup : s.navToDropoff)}
+            {rerouting ? s.rerouting : arriving ? (toPickup ? trip.pickup_address : stop ? stop.address : trip.dropoff_address) ?? '' : next?.instruction ?? heading}
           </Text>
         </View>
       </View>
@@ -168,7 +196,7 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
         {pts.slice(1).map((b, i) => <Segment key={i} a={pts[i]!} b={b} color={colors.brand} width={6} />)}
         {pin ? (
           <View pointerEvents="none" style={{ position: 'absolute', left: pin.x - 14, top: pin.y - 14, width: 28, height: 28, borderRadius: 14, backgroundColor: toPickup ? colors.brand : colors.parcel, borderWidth: 3, borderColor: '#fff', alignItems: 'center', justifyContent: 'center' }}>
-            <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>{toPickup ? 'A' : 'B'}</Text>
+            <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>{toPickup ? 'A' : stopIdx != null ? stopIdx + 1 : 'B'}</Text>
           </View>
         ) : null}
         {car ? (
@@ -190,9 +218,11 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
           <Text style={{ fontSize: 22, fontWeight: '800' }}>{minutesLeft != null ? `${minutesLeft} ${s.minutes}` : '…'}</Text>
           <Text style={{ fontSize: 18, color: colors.muted }}>{leftOnRoute != null ? km(leftOnRoute, locale) : ''}</Text>
-          <Text style={{ fontSize: 15, fontWeight: '700', color: colors.brand }}>{toPickup ? s.navToPickup : s.navToDropoff}</Text>
+          <Text style={{ fontSize: 15, fontWeight: '700', color: colors.brand }}>{heading}</Text>
         </View>
-        {arriving && actionLabel && onAction ? <Button title={actionLabel} onPress={onAction} loading={actionBusy} /> : null}
+        {/* At a stop: "Stop done" sends the navigation on to the next stop or the destination (the meter keeps running). */}
+        {stopIdx != null ? <Button title={s.stopDone} variant={arriving ? 'primary' : 'secondary'} onPress={nextStop.done} /> : null}
+        {arriving && stopIdx == null && actionLabel && onAction ? <Button title={actionLabel} onPress={onAction} loading={actionBusy} /> : null}
       </View>
     </View>
   );

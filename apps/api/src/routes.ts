@@ -28,6 +28,8 @@ const TripBody = z.object({
   dropoff: point,
   pickup_address: z.string().max(300).optional(),
   dropoff_address: z.string().max(300).optional(),
+  /** Taxi stops between pickup and drop-off, in order (checked against the market's limit when priced). */
+  stops: z.array(point.extend({ address: z.string().max(300).optional() })).max(5).default([]),
   scheduled_for: z.string().datetime({ offset: true }).optional(),
   /** Booked ride, "I want to be there at": the pickup time is worked out from the trip time (suggestPickup). */
   arrive_by: z.string().datetime({ offset: true }).optional(),
@@ -112,10 +114,10 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
         `INSERT INTO trips (service_type, customer_id, jurisdiction_id, tariff_id, tax_profile_id, pickup_point, dropoff_point,
                             pickup_address, dropoff_address, scheduled_for, quote, distance_m, fare_cents, fees_cents,
                             tax_breakdown, tip_cents, total_cents, platform_fee_cents, operator_type, conditions,
-                            market_setting_id, operator_code, passengers, dispatch_at, booked_by, arrive_by)
+                            market_setting_id, operator_code, passengers, dispatch_at, booked_by, arrive_by, stops)
          VALUES ($1, $2, $3, $4, $5, ST_MakePoint($6, $7)::geography, ST_MakePoint($8, $9)::geography,
-                 $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
-         RETURNING id, service_type, status, total_cents, pickup_address, dropoff_address, requested_at, passengers, scheduled_for, dispatch_at, arrive_by`,
+                 $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29)
+         RETURNING id, service_type, status, total_cents, pickup_address, dropoff_address, stops, requested_at, passengers, scheduled_for, dispatch_at, arrive_by`,
         [
           body.service_type, userId, p.chain[0]!.id, p.tariff.id, p.tax.ids[0],
           body.pickup.lng, body.pickup.lat, body.dropoff.lng, body.dropoff.lat,
@@ -125,6 +127,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
           p.q.driver_payout.platform_fee_cents, body.service_type === 'taxi' ? 'taxi' : body.operator_type, body.conditions,
           p.market.id, p.market.operator?.code ?? null, body.service_type === 'taxi' ? body.passengers ?? null : null,
           startAt, staffBy, arriveBy,
+          JSON.stringify(body.stops.map((x) => ({ lat: x.lat, lng: x.lng, address: x.address ?? null }))),
         ],
       );
       trip = rows[0];

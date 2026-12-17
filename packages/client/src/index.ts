@@ -51,6 +51,8 @@ export interface QuoteRequest {
   operator_type?: 'taxi' | 'ptc';
   pickup: LatLng;
   dropoff: LatLng;
+  /** Taxi stops between pickup and drop-off, in order (the market's limit: Brand.max_stops). */
+  stops?: (LatLng & { address?: string })[];
   requested_at?: string;
   conditions?: string[];
   tip_rate?: number;
@@ -82,6 +84,8 @@ export interface Brand {
   powered_by_fr: string | null;
   powered_by_en: string | null;
   operator_name: string | null;
+  /** How many stops a taxi rider may add in this market (0 = off; default 3). */
+  max_stops?: number;
 }
 
 /** Brands used in demo mode (no API), mirroring the database seed. */
@@ -196,7 +200,7 @@ export interface TripMeterRates {
   started_at: string | null;
 }
 
-export interface PickupRulesSettings { delay_warn_min: number; delay_alert_min: number; no_show_wait_min: number }
+export interface PickupRulesSettings { delay_warn_min: number; delay_alert_min: number; no_show_wait_min: number; /** Stops a taxi rider may add (0-5, default 3). */ max_stops?: number }
 
 export interface TripRequest extends QuoteRequest {
   /** Book for later: the pickup time, or arrive_by (the pickup is worked out from the trip time). */
@@ -513,6 +517,8 @@ export interface NoDriverDiagnosis {
 export interface AdminTripDetail extends AdminTripRow {
   no_driver?: NoDriverDiagnosis | null;
   pickup: { lat: number; lng: number }; dropoff: { lat: number; lng: number };
+  /** Taxi stops between pickup and drop-off, in order. */
+  stops?: { lat: number; lng: number; address: string | null }[];
   vehicle: { plate: string; make: string; model: string } | null;
   parcel: { tier: string; recipient_name: string | null; pod_method: string | null; picked_up_at: string | null; delivered_at: string | null } | null;
   meter: { distance_m: number; wait_seconds: number; source: string; device: { distance_m: number; wait_seconds: number } | null; trail: { distance_m: number; wait_seconds: number } | null } | null;
@@ -1172,7 +1178,8 @@ export function createClient(opts: ClientOptions = {}) {
             parcel: { size: req.parcel.size, proof_required: proof, ...q.parcel_tier },
           } : {}),
         };
-        setTimeout(() => demoLive!.riderRequested(trip, req.pickup, req.dropoff, req.parcel ? { proof: trip.parcel!.proof_required, recipient: req.parcel.recipient_name, dropoff_address: req.dropoff_address ?? null, size: trip.parcel!.tier } : undefined), 0);
+        setTimeout(() => demoLive!.riderRequested(trip, req.pickup, req.dropoff, req.parcel ? { proof: trip.parcel!.proof_required, recipient: req.parcel.recipient_name, dropoff_address: req.dropoff_address ?? null, size: trip.parcel!.tier } : undefined,
+          req.stops?.map((x) => ({ lat: x.lat, lng: x.lng, address: x.address ?? null }))), 0);
         return Promise.resolve(trip);
       }
       return call('/v1/trips', { method: 'POST', body: JSON.stringify(req) });
@@ -1606,7 +1613,8 @@ export function demoQuote(req: QuoteRequest): QuoteResponse {
   if (!j) throw new ApiError(422, 'outside_service_area');
   const side = j.side;
   const at = req.requested_at ? new Date(req.requested_at) : new Date();
-  const distance_m = Math.round(haversineM(req.pickup, req.dropoff) * 1.3);
+  const pts = [req.pickup, ...(req.stops ?? []), req.dropoff];
+  const distance_m = Math.round(pts.slice(1).reduce((n, b, i) => n + haversineM(pts[i]!, b), 0) * 1.3);
   const duration_s = Math.round((distance_m / 1000 / 30) * 3600);
   const p = presets;
   const chain = side === 'QC'

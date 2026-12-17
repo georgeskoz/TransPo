@@ -46,6 +46,20 @@ export function pickupRulesErrors(r: PickupRules): ('delay_range' | 'delay_order
   return out;
 }
 
+/**
+ * Stops on a taxi ride (Mr. Kozah 2026-12-17): the rider may add stops between pickup and drop-off.
+ * The meter keeps running at each stop (the waiting time is charged as usual); the estimate is the
+ * route through every stop. Per market in Paramètres (market_settings.pickup_rules.max_stops), 0 = off.
+ */
+export const MAX_STOPS_DEFAULT = 3;
+export const MAX_STOPS_LIMIT = 5;
+
+/** The market's stop limit (0-5), with the default when missing or out of range. */
+export function maxStops(raw: { max_stops?: unknown } | null | undefined): number {
+  const v = raw?.max_stops;
+  return inRange(v, 0, MAX_STOPS_LIMIT) ? v : MAX_STOPS_DEFAULT;
+}
+
 /** 0 = on time, 1 = late (first threshold), 2 = very late (second threshold). */
 export type DelayLevel = 0 | 1 | 2;
 

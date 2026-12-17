@@ -133,6 +133,7 @@ function TripPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
         <p className="sub"><code>{t.id}</code></p>
         <p>{t.service_type === "taxi" ? tt.common.taxi : x.parcelTier(t.parcel?.tier ?? "?")}{t.vehicle ? ` · ${t.vehicle.make} ${t.vehicle.model}, ${t.vehicle.plate}` : ""}</p>
         <p><strong>{x.pickup}</strong> {t.pickup_address ?? `${t.pickup.lat.toFixed(5)}, ${t.pickup.lng.toFixed(5)}`}<br />
+          {(t.stops ?? []).map((st, i) => <span key={i}><strong>{x.stop(i + 1)}</strong> {st.address ?? `${st.lat.toFixed(5)}, ${st.lng.toFixed(5)}`}<br /></span>)}
           <strong>{x.dropoff}</strong> {t.dropoff_address ?? `${t.dropoff.lat.toFixed(5)}, ${t.dropoff.lng.toFixed(5)}`}</p>
         <p>{x.requestedAt(when(t.requested_at), t.scheduled_for ? when(t.scheduled_for) : null)}<br />
           {x.startedAt(when(t.started_at))} · {t.cancelled_at ? x.cancelledAt(when(t.cancelled_at)) : x.completedAt(when(t.completed_at))}</p>

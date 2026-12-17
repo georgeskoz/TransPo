@@ -123,12 +123,13 @@ export class DemoLive {
   }
 
   /** Rider demo: a driver accepts, drives over, picks up and completes on a timer. */
-  riderRequested(trip: { id: string; service_type: 'taxi' | 'parcel'; total_cents: number }, pickup: LatLng, dropoff: LatLng, parcel?: DemoParcel) {
+  riderRequested(trip: { id: string; service_type: 'taxi' | 'parcel'; total_cents: number }, pickup: LatLng, dropoff: LatLng, parcel?: DemoParcel, stops?: { lat: number; lng: number; address: string | null }[]) {
     const start = { lat: pickup.lat - 0.012, lng: pickup.lng + 0.01 };
     this.trips.set(trip.id, {
       id: trip.id, service_type: trip.service_type, status: 'requested', driver_id: null, pickup, dropoff,
       pickup_address: null, dropoff_address: parcel?.dropoff_address ?? null, total_cents: trip.total_cents,
       requested_at: new Date().toISOString(), recipient: parcel?.recipient,
+      ...(stops?.length ? { stops } : {}),
       parcel: parcel ? { size: parcel.size, is_express: false, proof_required: parcel.proof } : undefined,
     });
     this.emit({ type: 'trip', trip: this.public(this.trips.get(trip.id)!) });

@@ -79,7 +79,7 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
     <Card style={{ borderColor: tone, borderWidth: 2 }}>
       {trip && onTheRoad ? (
         // The car moving on the map in real time, framed on where it is heading (pickup, then destination).
-        <MapPreview pickup={trip.pickup} dropoff={trip.dropoff} driver={trip.driver_location} heading={trip.driver_heading} trail={trip.driver_trail}
+        <MapPreview pickup={trip.pickup} dropoff={trip.dropoff} stops={trip.stops} driver={trip.driver_location} heading={trip.driver_heading} trail={trip.driver_trail}
           height={300} follow={trip.driver_location ? (status === 'in_progress' || status === 'picked_up' ? trip.dropoff : trip.pickup) : undefined} />
       ) : null}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -120,6 +120,9 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
             </>
           ) : <Button variant="secondary" title={s.changeTime} onPress={() => setMoving(new Date(booked.scheduled_for!))} />}
         </View>
+      ) : null}
+      {trip?.stops?.length && ON_THE_ROAD.includes(status) ? (
+        <Text style={{ color: colors.muted }}>{s.stopsLabel} · {trip.stops.map((x, i) => `${i + 1}. ${x.address ?? `${x.lat.toFixed(4)}, ${x.lng.toFixed(4)}`}`).join('  ')}</Text>
       ) : null}
       {trip?.passengers && CANCELLABLE.includes(status) ? <Text style={{ color: colors.muted }}>{s.passengers} · {trip.passengers}</Text> : null}
       {waitLeft > 0 ? (
