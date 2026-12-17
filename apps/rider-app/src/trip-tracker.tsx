@@ -102,6 +102,12 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
           <Text style={{ fontSize: 22, fontWeight: '800', color: colors.brand }} accessibilityLabel={`${status === 'matched' ? s.etaMinutes : s.atDestinationIn} ${etaMin} ${s.minutes}`}>{etaMin} {s.minutes}</Text>
         ) : null}
       </View>
+      {trip?.group || trip?.passenger_contact?.name ? (
+        // Several taxis in one order, or a taxi ordered for someone else: which one this is.
+        <Text style={{ color: colors.muted, fontWeight: '600' }}>
+          {[trip.group ? s.taxiOf(trip.group.seq, trip.group.size) : null, trip.passenger_contact?.name ? s.rideFor(trip.passenger_contact.name) : null].filter(Boolean).join(' · ')}
+        </Text>
+      ) : null}
       {etaMin != null && (status === 'in_progress' || status === 'picked_up') ? <Text style={{ color: colors.muted }}>{s.atDestinationIn} {etaMin} {s.minutes}</Text> : null}
       {trip?.driver_id && ON_THE_ROAD.includes(status) ? (
         // Who is coming: name, roof-light number ("Pro Taxi #07"), car and plate.

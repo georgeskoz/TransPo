@@ -414,29 +414,30 @@ function DispatchCard({ m, onSaved, onError }: CardProps) {
 
 /** Same limits and defaults as the API (packages/dispatch/src/pickup-rules.ts). */
 const DELAY_MIN = 3, DELAY_MAX = 60, NO_SHOW_MIN = 1, NO_SHOW_MAX = 30;
-const PICKUP_DEFAULTS = { delay_warn_min: 12, delay_alert_min: 15, no_show_wait_min: 5, max_stops: 3 };
-const MAX_STOPS_LIMIT = 5;
+const PICKUP_DEFAULTS = { delay_warn_min: 12, delay_alert_min: 15, no_show_wait_min: 5, max_stops: 3, max_taxis: 3 };
+const MAX_STOPS_LIMIT = 5, MAX_TAXIS_LIMIT = 5;
 
 function PickupRulesCard({ m, onSaved, onError }: CardProps) {
   const { t, x } = useFmt();
   const cur = { ...PICKUP_DEFAULTS, ...m.pickup_rules };
-  const init = { warn: String(cur.delay_warn_min), alert: String(cur.delay_alert_min), wait: String(cur.no_show_wait_min), stops: String(cur.max_stops ?? PICKUP_DEFAULTS.max_stops) };
+  const init = { warn: String(cur.delay_warn_min), alert: String(cur.delay_alert_min), wait: String(cur.no_show_wait_min), stops: String(cur.max_stops ?? PICKUP_DEFAULTS.max_stops), taxis: String(cur.max_taxis ?? PICKUP_DEFAULTS.max_taxis) };
   const [v, setV] = useState(init);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
-  const warn = Number(v.warn), alert = Number(v.alert), wait = Number(v.wait), stops = Number(v.stops);
+  const warn = Number(v.warn), alert = Number(v.alert), wait = Number(v.wait), stops = Number(v.stops), taxis = Number(v.taxis);
   const int = (n: number, lo: number, hi: number) => Number.isInteger(n) && n >= lo && n <= hi;
   const delayOk = int(warn, DELAY_MIN, DELAY_MAX) && int(alert, DELAY_MIN, DELAY_MAX) && alert >= warn;
   const waitOk = int(wait, NO_SHOW_MIN, NO_SHOW_MAX);
   const stopsOk = int(stops, 0, MAX_STOPS_LIMIT);
+  const taxisOk = int(taxis, 1, MAX_TAXIS_LIMIT);
   async function save() {
     setBusy(true);
     try {
-      await patch(m, { pickup_rules: { delay_warn_min: warn, delay_alert_min: alert, no_show_wait_min: wait, max_stops: stops }, reason: reason || undefined });
+      await patch(m, { pickup_rules: { delay_warn_min: warn, delay_alert_min: alert, no_show_wait_min: wait, max_stops: stops, max_taxis: taxis }, reason: reason || undefined });
       await onSaved(x.pickupSaved(m.market));
     } catch (e) { onError(e); } finally { setBusy(false); }
   }
-  const field = (k: "warn" | "alert" | "wait" | "stops", label: string) => (
+  const field = (k: "warn" | "alert" | "wait" | "stops" | "taxis", label: string) => (
     <div className="field"><label htmlFor={`${m.market}-pickup-${k}`}>{label}</label>
       <input id={`${m.market}-pickup-${k}`} inputMode="numeric" value={v[k]} onChange={(e) => setV({ ...v, [k]: e.target.value })} /></div>
   );
@@ -451,10 +452,12 @@ function PickupRulesCard({ m, onSaved, onError }: CardProps) {
       {waitOk ? null : <p className="err">{x.pickupWaitRange(NO_SHOW_MIN, NO_SHOW_MAX)}</p>}
       {field("stops", x.pickupStops)}
       {stopsOk ? null : <p className="err">{x.pickupStopsRange(MAX_STOPS_LIMIT)}</p>}
+      {field("taxis", x.pickupTaxis)}
+      {taxisOk ? null : <p className="err">{x.pickupTaxisRange(MAX_TAXIS_LIMIT)}</p>}
       {JSON.stringify(v) !== JSON.stringify(init) ? (
         <>
           <Reason value={reason} onChange={setReason} />
-          <div className="row"><button onClick={save} disabled={busy || !delayOk || !waitOk || !stopsOk}>{t.common.save}</button><button className="secondary" onClick={() => setV(init)}>{t.common.cancel}</button></div>
+          <div className="row"><button onClick={save} disabled={busy || !delayOk || !waitOk || !stopsOk || !taxisOk}>{t.common.save}</button><button className="secondary" onClick={() => setV(init)}>{t.common.cancel}</button></div>
         </>
       ) : null}
     </div>

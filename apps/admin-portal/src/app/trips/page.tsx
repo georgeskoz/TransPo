@@ -144,6 +144,14 @@ function TripPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
           {x.startedAt(when(t.started_at))} · {t.cancelled_at ? x.cancelledAt(when(t.cancelled_at)) : x.completedAt(when(t.completed_at))}</p>
         <p><strong>{x.rider}</strong> {t.rider_name ?? "—"} {t.rider_phone ?? ""} · <Link href={`/trips?rider=${t.rider_id}`}>{x.theirTrips}</Link><br />
           <strong>{x.driver}</strong> {t.driver_number != null ? `#${driverNumber(t.driver_number)} ` : ""}{t.driver_name ?? "—"} {t.driver_phone ?? ""}{t.driver_id ? <> · <Link href={`/trips?driver=${t.driver_id}`}>{x.theirTrips}</Link></> : null}</p>
+        {t.passenger ? <p><strong>{x.passenger}</strong> {t.passenger.name ?? "—"} {t.passenger.phone ?? ""} <span className="sub">{x.orderedForOther}</span></p> : null}
+        {t.group?.length ? (
+          <p><strong>{x.groupTitle(t.group.length)}</strong><br />
+            {t.group.map((g) => (
+              <span key={g.id}>{g.id === t.id ? <strong>{x.groupTaxi(g.seq)}</strong> : <Link href={`/trips?id=${g.id}`}>{x.groupTaxi(g.seq)}</Link>}
+                {" "}· {STATUS[g.status] ?? g.status}{g.driver_name ? ` · ${g.driver_number != null ? `#${driverNumber(g.driver_number)} ` : ""}${g.driver_name}` : ""}{g.passenger_name ? ` · ${g.passenger_name}` : ""}<br /></span>
+            ))}</p>
+        ) : null}
       </div>
       <div className="card">
         <h2>{x.price}</h2>

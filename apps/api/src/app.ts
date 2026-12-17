@@ -6,7 +6,7 @@ import pg from 'pg';
 import { z } from 'zod';
 import { registerScheduled } from './scheduled';
 import { blendTariff, expressSurcharge, feeRuleFor, mergeTaxRules, poweredByLine, type MarketSettings, meterByPeriod, meterEstimateRange, meterHoldCents, partsByTime, periodKeyAt, quote, selectTariff, tariffAt, withDispatchCharge, type TariffProfile } from '@transpo/pricing';
-import { MAX_SEATS, MAX_STOPS_LIMIT, maxStops, dispatchAt, scheduleError, schedulingRules, suggestPickup, availableCouriers, taxiLicensingFromEnv, taxiPermitRules, type LatLng } from '@transpo/dispatch';
+import { MAX_SEATS, MAX_STOPS_LIMIT, maxStops, maxTaxis, dispatchAt, scheduleError, schedulingRules, suggestPickup, availableCouriers, taxiLicensingFromEnv, taxiPermitRules, type LatLng } from '@transpo/dispatch';
 import { demandSurge, parcelTier, MAX_PARCEL_KG, type DemandSnapshot } from '@transpo/pricing';
 import { checkTrackingBaseUrl, registerParcels, textSenderFromEnv, type TextSender } from './parcels';
 import { registerTrackingPage } from './tracking-page';
@@ -200,8 +200,11 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   }
   /** How many stops a rider may add in this market (pickup_rules.max_stops). */
   async function stopLimit(marketId: string | null | undefined) {
-    if (!marketId) return maxStops(null);
-    return maxStops((await opts.db.query(`SELECT pickup_rules FROM market_settings WHERE id = $1`, [marketId])).rows[0]?.pickup_rules);
+    return maxStops(await pickupRulesRaw(marketId));
+  }
+  async function pickupRulesRaw(marketId: string | null | undefined) {
+    if (!marketId) return null;
+    return (await opts.db.query(`SELECT pickup_rules FROM market_settings WHERE id = $1`, [marketId])).rows[0]?.pickup_rules ?? null;
   }
   /** Resolves jurisdiction, tariff and taxes for a trip and prices it. */
   async function price(body: QuoteInput) {
@@ -351,8 +354,9 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     const chain = q.lat !== undefined && q.lng !== undefined ? await repo.jurisdictionChain(q.lat, q.lng)
       : q.market ? await repo.chainForCode(q.market) : [];
     const m = await repo.marketForChain(chain, new Date(), defaultFeeRate);
-    // max_stops: how many stops the rider app lets a taxi rider add here.
-    return { ...publicBrand(m), max_stops: await stopLimit(m.id) };
+    // max_stops: how many stops the rider app lets a taxi rider add here; max_taxis: taxis in one order.
+    const rules = await pickupRulesRaw(m.id);
+    return { ...publicBrand(m), max_stops: maxStops(rules), max_taxis: maxTaxis(rules) };
   });
 
   app.post('/v1/quotes', async (req, reply) => {
@@ -412,9 +416,9 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     app.addHook('onClose', async () => clearInterval(timer));
   }
   const release = (id: string) => { payments?.releaseTrip(id).catch((e) => app.log.error(e)); };
-  const live = registerLive(app, { db: opts.db, repo, store, options: { eta, ...opts.live, licensing: taxiLicensing, kv, prefix: livePrefix, onUnfulfilled: release }, notifier, payments });
-  app.addHook('onClose', async () => { await live.hub.close(); if (!opts.live?.kv) await kv.close(); });
   const texts = opts.texts ?? textSenderFromEnv(process.env, (m) => app.log.info(m));
+  const live = registerLive(app, { db: opts.db, repo, store, options: { eta, ...opts.live, licensing: taxiLicensing, kv, prefix: livePrefix, onUnfulfilled: release }, notifier, payments, texts });
+  app.addHook('onClose', async () => { await live.hub.close(); if (!opts.live?.kv) await kv.close(); });
   const v2 = registerV2(app, {
     db: opts.db, repo, store, texts, payments, onTripCreated: (id) => live.dispatcher.start(id),
     requireRiderEmail: opts.requireRiderEmail ?? (process.env.NODE_ENV !== 'test' && process.env.REQUIRE_RIDER_EMAIL !== 'off'),

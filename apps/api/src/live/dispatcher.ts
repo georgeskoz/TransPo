@@ -1,3 +1,4 @@
+import { passengerStatusText } from '../passenger-texts';
 import type pg from 'pg';
 import {
   CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, DEFAULT_CONFIG, chainDropoff, haversineM, noShowAllowedAt, offerFleetWide, ringsFor, SEARCH_RADIUS_MIN, SEARCH_RADIUS_MAX, pickupRules, seatsNeeded, fitsParty, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, dispatchParcel, dispatchTaxi, taxiLicensingFromEnv, taxiPermitRules,
@@ -99,6 +100,15 @@ export interface TripRow {
   scheduled_for?: Date | null;
   arrive_by?: Date | null;
   dispatched_at?: Date | null;
+  /** Several taxis in one order: the order id, this taxi's number (1..N) and how many taxis. */
+  group_id?: string | null;
+  group_seq?: number | null;
+  group_size?: number | null;
+  /** Ordered for someone else: who rides (the driver calls this number). */
+  passenger_name?: string | null;
+  passenger_phone?: string | null;
+  /** The market's brand name (texts to the passenger). */
+  brand_name?: string | null;
 }
 
 /**
@@ -118,6 +128,9 @@ const TRIP_SQL = `
          p.pickup_instructions, p.proof_required, p.is_heavy, p.pod_method, p.delivered_at,
          t.charged_cents, t.cancelled_by, t.dispatch_charge, t.passengers, t.delay_level, t.transit_started_at, t.arrived_at,
          t.scheduled_for, t.arrive_by, t.dispatched_at,
+         t.group_id, t.group_seq, t.passenger_name, t.passenger_phone,
+         CASE WHEN t.group_id IS NOT NULL THEN (SELECT count(*)::int FROM trips g WHERE g.group_id = t.group_id) END AS group_size,
+         (SELECT brand->>'name' FROM market_settings WHERE id = t.market_setting_id) AS brand_name,
          (SELECT pickup_rules FROM market_settings WHERE id = t.market_setting_id) AS pickup_rules,
          CASE WHEN t.status = 'cancelled' THEN (SELECT c.reason FROM trip_cancellations c WHERE c.trip_id = t.id ORDER BY c.created_at DESC LIMIT 1) END AS cancel_reason,
          (SELECT status FROM payments WHERE trip_id = t.id AND kind = 'fare') AS fare_status,
@@ -159,6 +172,14 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
   if (r.status === 'cancelled' && r.cancelled_by) t.cancelled_by = r.cancelled_by;
   if (r.status === 'cancelled' && r.cancel_reason && r.cancelled_by === 'driver') t.cancel_reason = r.cancel_reason;
   if (r.passengers) t.passengers = r.passengers;
+  if (r.group_id && r.group_seq) t.group = { id: r.group_id, seq: r.group_seq, size: r.group_size ?? r.group_seq };
+  // Ordered for someone else: the rider sees who rides; the driver gets their name and number to call.
+  if (r.passenger_name || r.passenger_phone) {
+    t.passenger_contact = audience === 'driver'
+      // The phone only once the trip is theirs (not on the offer).
+      ? { name: r.passenger_name ?? null, phone: r.driver_id ? r.passenger_phone ?? null : null }
+      : { name: r.passenger_name ?? null, phone: null };
+  }
   if (r.scheduled_for) {
     t.scheduled_for = new Date(r.scheduled_for).toISOString();
     if (r.arrive_by) t.arrive_by = new Date(r.arrive_by).toISOString();
@@ -437,6 +458,11 @@ export class Dispatcher {
 
     await this.hub.setOfferTrip(toLiveTrip(row, 'driver'));
     const tried = new Set<string>(exclude);
+    // Several taxis in one order: never two of them to the same driver (e.g. chained behind taxi 1).
+    if (row.group_id) {
+      const { rows: sib } = await this.db.query(`SELECT driver_id FROM trips WHERE group_id = $1 AND id <> $2 AND driver_id IS NOT NULL`, [row.group_id, row.id]);
+      for (const x of sib) tried.add(x.driver_id);
+    }
     const store = scopedStore(this.hub.store, tried);
     const deps = { store, eta: this.hub.eta, channel: this.hub.channel };
     const cfg = await this.configFor(tripId);
@@ -639,6 +665,11 @@ export class Dispatcher {
     // Queued before the socket messages, so it is on its way by the time the apps hear about it.
     const etaSec = row.status === 'matched' && row.driver_id ? await this.hub.pickupEta(row.driver_id, row.id, { lat: row.pickup_lat, lng: row.pickup_lng }) : null;
     this.hub.notifier?.tripStatus(row, { etaSec });
+    // Ordered for someone else: the passenger gets the driver, the car and "your taxi is here" by text.
+    if (row.passenger_phone && this.hub.texts) {
+      const text = passengerStatusText(row, etaSec != null ? Math.max(1, Math.round(etaSec / 60)) : null);
+      if (text) this.hub.texts.send({ to: row.passenger_phone, body: text }).catch((e) => console.warn('passenger text failed', row.id, e));
+    }
     await this.hub.toRider(row.customer_id, { type: 'trip', trip: await this.riderTrip(row, etaSec) });
     if (row.driver_id) await this.hub.toDriver(row.driver_id, { type: 'trip', trip: toLiveTrip(row, 'driver') });
   }
