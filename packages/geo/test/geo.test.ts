@@ -126,6 +126,19 @@ describe('google provider', () => {
     expect(r).toMatchObject({ distance_m: 4200, duration_s: 540 });
     expect(r.path).toHaveLength(2);
   });
+
+  it('reverse-geocodes to a street address, and reports a refused key as an error', async () => {
+    const { f } = recorder([
+      { status: 'OK', results: [
+        { formatted_address: 'Hull, Gatineau, QC, Canada', types: ['sublocality'] },
+        { formatted_address: '25 Rue Laurier, Gatineau, QC J8X 4C8, Canada', types: ['street_address'] },
+      ] },
+      { status: 'REQUEST_DENIED', error_message: 'This API is not activated', results: [] },
+    ]);
+    const geo = googleProvider('key', f);
+    expect(await geo.reverse({ lat: 45.43, lng: -75.71 })).toMatchObject({ label: '25 Rue Laurier', address: '25 Rue Laurier, Gatineau, QC J8X 4C8, Canada' });
+    await expect(geo.reverse({ lat: 45.43, lng: -75.71 })).rejects.toThrow(/REQUEST_DENIED/);
+  });
 });
 
 describe('turn-by-turn steps (driver navigation)', () => {

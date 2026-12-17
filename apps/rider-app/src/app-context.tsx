@@ -32,6 +32,8 @@ interface Ctx {
   cancelTrip: (id: string, reason: RiderCancelReason, note?: string) => Promise<void>;
   /** Late driver: give the trip to another driver (no fee). */
   newDriver: (id: string) => Promise<void>;
+  /** Booked ride: move it to another pickup time. */
+  reschedule: (id: string, at: string) => Promise<void>;
   /** Load the driver's path so far (after opening the app mid-trip). */
   loadTrail: (id: string) => Promise<void>;
   /** Ended rides the rider closed (receipt seen, rated or skipped): not shown again on the Ride tab. */
@@ -158,14 +160,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setTrips((prev) => prev.map((x) => (x.id === id ? { ...x, status: tr.status } : x)));
   }, [api]);
 
+  const reschedule = useCallback(async (id: string, at: string) => {
+    const tr = await api.reschedule(id, at);
+    setLive((prev) => ({ ...prev, [id]: { ...prev[id], ...tr } }));
+  }, [api]);
+
   const value = useMemo<Ctx>(
     () => ({
       locale, setLocale, s: t(locale), api, geo, account, setAccount, reloadAccount, setup,
       signOut: () => api.auth.signOut(),
-      trips, addTrip: (x) => setTrips((prev) => [x, ...prev]), live, liveConnected, cancelTrip, newDriver, loadTrail, pushState,
+      trips, addTrip: (x) => setTrips((prev) => [x, ...prev]), live, liveConnected, cancelTrip, newDriver, reschedule, loadTrail, pushState,
       brand, setBrand, brandAt, dismissed, dismissTrip,
     }),
-    [locale, api, geo, account, reloadAccount, setup, trips, live, liveConnected, cancelTrip, newDriver, loadTrail, pushState, brand, brandAt, dismissed, dismissTrip],
+    [locale, api, geo, account, reloadAccount, setup, trips, live, liveConnected, cancelTrip, newDriver, reschedule, loadTrail, pushState, brand, brandAt, dismissed, dismissTrip],
   );
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }

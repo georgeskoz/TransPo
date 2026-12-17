@@ -250,9 +250,14 @@ export function googleProvider(key: string, f: Fetch = fetch): GeoProvider {
     },
     async reverse(at, o: SearchOptions = {}) {
       const u = new URLSearchParams({ latlng: `${at.lat},${at.lng}`, key, language: o.locale ?? 'fr' });
-      const r = await json<{ status: string; results: { formatted_address: string }[] }>(
+      const r = await json<{ status: string; error_message?: string; results: { formatted_address: string; types?: string[] }[] }>(
         f, `https://maps.googleapis.com/maps/api/geocode/json?${u}`, { signal: o.signal });
-      const x = r.results[0];
+      // REQUEST_DENIED (Geocoding API not enabled for the key) etc. is an error, not "no address":
+      // the app then asks the phone's own geocoder instead of showing coordinates.
+      if (r.status !== 'OK' && r.status !== 'ZERO_RESULTS') throw new GeoError('provider', `${r.status} ${r.error_message ?? ''}`.trim());
+      // A street address first, not the neighbourhood or the city.
+      const street = ['street_address', 'premise', 'subpremise', 'establishment', 'point_of_interest', 'route'];
+      const x = r.results.find((y) => y.types?.some((k) => street.includes(k))) ?? r.results[0];
       if (!x) return { label: coordLabel(at), ...at };
       return { label: x.formatted_address.split(',')[0]!, address: x.formatted_address, ...at };
     },

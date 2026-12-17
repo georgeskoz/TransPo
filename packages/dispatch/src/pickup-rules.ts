@@ -69,3 +69,46 @@ export function seatsNeeded(passengers: number | null | undefined): number | nul
 export function fitsParty(seats: number | null | undefined, needed: number | null | undefined): boolean {
   return !needed || (seats ?? STANDARD_SEATS) >= needed;
 }
+
+/**
+ * Booking a ride for later (Mr. Kozah 2026-12-15), per market in Paramètres (market_settings.scheduling):
+ * offers start `lead_min` before the pickup time; a booking must be at least `min_ahead_min` from now and
+ * at most `max_days` ahead; the rider is reminded `reminder_min` before.
+ */
+export interface SchedulingRules { lead_min: number; min_ahead_min: number; max_days: number; reminder_min: number; arrive_buffer_min: number }
+/**
+ * Mr. Kozah 2026-12-15: offers go out at least an hour before pickup, and a ride can't be booked closer than that.
+ * "Arrive by" bookings: pickup = arrival time - trip time - arrive_buffer_min, rounded down to 5 minutes.
+ */
+export const SCHEDULING_DEFAULT: SchedulingRules = { lead_min: 60, min_ahead_min: 60, max_days: 30, reminder_min: 90, arrive_buffer_min: 30 };
+export const SCHEDULING_LIMITS = { lead_min: [15, 240], min_ahead_min: [15, 24 * 60], max_days: [1, 90], reminder_min: [10, 24 * 60], arrive_buffer_min: [0, 120] } as const;
+
+export function schedulingRules(raw: Partial<Record<keyof SchedulingRules, unknown>> | null | undefined): SchedulingRules {
+  const r = raw ?? {};
+  const out = { ...SCHEDULING_DEFAULT };
+  for (const k of Object.keys(SCHEDULING_LIMITS) as (keyof SchedulingRules)[]) {
+    const [lo, hi] = SCHEDULING_LIMITS[k];
+    if (inRange(r[k], lo, hi)) out[k] = r[k];
+  }
+  // Dispatch can't start before the booking is allowed to exist.
+  if (out.min_ahead_min < out.lead_min) out.min_ahead_min = out.lead_min;
+  return out;
+}
+
+/** Why a pickup time can't be booked (null = fine). */
+export function scheduleError(at: Date, now: Date, rules: SchedulingRules): 'scheduled_too_soon' | 'scheduled_too_far' | null {
+  const ms = at.getTime() - now.getTime();
+  if (ms < rules.min_ahead_min * 60_000) return 'scheduled_too_soon';
+  if (ms > rules.max_days * 86_400_000) return 'scheduled_too_far';
+  return null;
+}
+
+/** "I want to be there at 6:15": the pickup time to suggest for a trip of `durationS` seconds. */
+export function suggestPickup(arriveBy: Date, durationS: number, rules: SchedulingRules): Date {
+  const t = arriveBy.getTime() - durationS * 1000 - rules.arrive_buffer_min * 60_000;
+  const five = 5 * 60_000;
+  return new Date(Math.floor(t / five) * five);
+}
+
+/** When offers to drivers start for a booked ride. */
+export const dispatchAt = (at: Date, rules: SchedulingRules) => new Date(at.getTime() - rules.lead_min * 60_000);

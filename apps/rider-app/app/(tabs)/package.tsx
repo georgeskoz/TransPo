@@ -93,7 +93,7 @@ export default function PackageScreen() {
     <Screen>
       {api.demo ? <Banner text={s.demoMode} /> : null}
       <Card>
-        <TripPlanner from={from} to={to} onFrom={setFrom} onTo={setTo} />
+        <TripPlanner from={from} to={to} onFrom={setFrom} onTo={setTo} onReset={() => { setFrom(undefined); setTo(undefined); setError(undefined); }} />
       </Card>
 
       <Card>

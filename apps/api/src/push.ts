@@ -150,6 +150,15 @@ export const PUSH_TEXT = {
   driverLate: (l: Lang, kind: TripKind, mins: number): Text => (l === 'fr'
     ? { title: kind === 'taxi' ? 'Votre chauffeur est en retard' : 'Votre coursier est en retard', body: `En route depuis ${mins} min. Vous pouvez demander un autre ${kind === 'taxi' ? 'chauffeur' : 'coursier'} ou annuler sans frais.` }
     : { title: kind === 'taxi' ? 'Your driver is running late' : 'Your courier is running late', body: `On the way for ${mins} min. You can ask for another ${kind === 'taxi' ? 'driver' : 'courier'} or cancel at no charge.` }),
+  scheduledReminder: (l: Lang, when: string): Text => (l === 'fr'
+    ? { title: 'Rappel : votre course réservée', body: `Prise en charge ${when}. La recherche d’un chauffeur commence un peu avant.` }
+    : { title: 'Reminder: your booked ride', body: `Pickup ${when}. We start finding your driver shortly before.` }),
+  scheduledDriver: (l: Lang, when: string, place: string | null): Text => (l === 'fr'
+    ? { title: 'Course réservée pour vous', body: `Prise en charge ${when}${place ? ` · ${place}` : ''}.` }
+    : { title: 'A booked ride is yours', body: `Pickup ${when}${place ? ` · ${place}` : ''}.` }),
+  scheduledHoldFailed: (l: Lang): Text => (l === 'fr'
+    ? { title: 'Course réservée annulée', body: 'Votre carte a été refusée au moment de chercher un chauffeur. Réservez de nouveau avec une autre carte.' }
+    : { title: 'Booked ride cancelled', body: 'Your card was declined when we started finding your driver. Book again with another card.' }),
   unfulfilled: (l: Lang, kind: TripKind): Text => (l === 'fr'
     ? { title: 'Aucun chauffeur disponible', body: kind === 'taxi' ? 'Aucun taxi n’a accepté. Réessayez dans quelques minutes.' : 'Aucun coursier n’a accepté. Réessayez dans quelques minutes.' }
     : { title: 'No drivers available', body: kind === 'taxi' ? 'No taxi accepted your request. Please try again in a few minutes.' : 'No courier accepted your request. Please try again in a few minutes.' }),
@@ -303,6 +312,21 @@ export class Notifier {
     this.safe(this.toUser(trip.customer_id, 'rider', (l) => PUSH_TEXT.newDriverSearch(l, trip.service_type), {
       data: { type: 'trip', trip_id: trip.id, status: 'requested' }, priority: 'high', channelId: 'trips', collapseId: `trip-${trip.id}`,
     }));
+  }
+
+  /** Booked ride: reminder to the rider, the driver staff picked ahead of time, or a declined card at dispatch time. */
+  scheduled(kind: 'reminder' | 'driver' | 'hold_failed', trip: TripRef, at: Date) {
+    const when = (l: Lang) => at.toLocaleString(l === 'fr' ? 'fr-CA' : 'en-CA', { timeZone: 'America/Toronto', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    const data = { type: 'trip', trip_id: trip.id, status: 'requested', scheduled: true };
+    this.safe((async () => {
+      if (kind === 'driver') {
+        const user = trip.driver_id ? await this.driverUser(trip.driver_id) : null;
+        if (user) await this.toUser(user, 'driver', (l) => PUSH_TEXT.scheduledDriver(l, when(l), trip.pickup_address ?? null), { data, priority: 'high', channelId: 'trips' });
+        return;
+      }
+      await this.toUser(trip.customer_id, 'rider', (l) => (kind === 'reminder' ? PUSH_TEXT.scheduledReminder(l, when(l)) : PUSH_TEXT.scheduledHoldFailed(l)),
+        { data, priority: 'high', channelId: 'trips', collapseId: `trip-${trip.id}` });
+    })());
   }
 
   /** Rider: the driver is late getting to the pickup (once per delay level). */

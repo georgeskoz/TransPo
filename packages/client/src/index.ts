@@ -24,6 +24,7 @@ import { DemoLive } from './demo-live';
 import { driverCancelEndsTrip, type CancelReason, type DriverCancelReason, type RiderCancelReason } from './cancel-reasons';
 
 export type { LatLng } from '@transpo/geo';
+export { createGeoProvider, type GeoPlace as GeoResult, type Suggestion as GeoSuggestion } from '@transpo/geo';
 
 /** A trip end with its resolved jurisdiction (most specific code first). */
 export interface Place extends LatLng {
@@ -112,6 +113,26 @@ export interface QuoteResponse {
   parcel_tier?: ParcelTierInfo;
   /** Taxi: the market's out-of-city dispatch charge, added if the driver comes from another city. Absent = none. */
   out_of_city_charge_cents?: number;
+  /** Booking for later (asked with scheduled_for or arrive_by): the pickup time and whether it can be booked. */
+  schedule?: ScheduleQuote;
+}
+
+/** Pickup time for a booked ride. From "arrive by": arrival - trip time - margin, rounded down to 5 min. */
+export interface ScheduleQuote {
+  pickup_at: string; arrive_by: string | null; trip_min: number; buffer_min: number | null;
+  /** When drivers start getting the offer (an hour before by default). */
+  offers_at: string; min_ahead_min: number; max_days: number;
+  error: 'scheduled_too_soon' | 'scheduled_too_far' | null;
+}
+
+export interface SchedulingSettings { lead_min: number; min_ahead_min: number; max_days: number; reminder_min: number; arrive_buffer_min: number }
+
+/** A booked ride in the admin "Scheduled rides" page. */
+export interface AdminScheduledTrip {
+  id: string; status: TripStatusName; scheduled_for: string; dispatch_at: string | null; dispatched_at: string | null; reminded_at: string | null;
+  requested_at: string; passengers: number | null; pickup_address: string | null; dropoff_address: string | null; total_cents: number;
+  rider_id: string; rider_name: string | null; rider_phone: string | null; driver_id: string | null; driver_name: string | null;
+  preassigned_driver_id: string | null; preassigned_driver_name: string | null; booked_by_name: string | null; market: string;
 }
 
 /** PIN: hand it over. Photo: leave at the door. pin_or_photo: PIN if someone answers, photo otherwise. */
@@ -178,7 +199,9 @@ export interface TripMeterRates {
 export interface PickupRulesSettings { delay_warn_min: number; delay_alert_min: number; no_show_wait_min: number }
 
 export interface TripRequest extends QuoteRequest {
+  /** Book for later: the pickup time, or arrive_by (the pickup is worked out from the trip time). */
   scheduled_for?: string;
+  arrive_by?: string;
   /** Taxi party size: 5 or more is matched only with vehicles that have the seats (same fare). */
   passengers?: number;
   /** Shown to the driver on the offer. */
@@ -205,6 +228,10 @@ export interface Trip {
   estimate?: Quote;
   /** The hold on the rider's card. requires_action: finish 3-D Secure with client_secret, then confirmTripPayment. */
   payment?: TripPayment;
+  /** Booked ride: pickup time, arrival asked for, and when drivers start getting the offer. */
+  scheduled_for?: string | null;
+  arrive_by?: string | null;
+  dispatch_at?: string | null;
 }
 
 export interface TripPayment {
@@ -383,6 +410,7 @@ export interface AdminMarket {
   dispatch?: DispatchSettings;
   /** Late driver (two levels, minutes after acceptance) and the no-show wait after "Arrived". */
   pickup_rules?: PickupRulesSettings;
+  scheduling?: SchedulingSettings;
   /** Drivers in this market with their own GST/QST mode. */
   driver_tax_exceptions: number;
   operator: OperatorSettings | null;
@@ -403,6 +431,7 @@ export interface MarketPatch {
   rider_alerts?: { nearby_m: number };
   dispatch?: Partial<DispatchSettings>;
   pickup_rules?: PickupRulesSettings;
+  scheduling?: SchedulingSettings;
   reason?: string;
 }
 /**
@@ -1168,6 +1197,10 @@ export function createClient(opts: ClientOptions = {}) {
     myRating(): Promise<PublicRating> {
       return demo ? Promise.resolve({ average: 4.9, count: 27 }) : call('/v1/me/rating');
     },
+    /** Rider: move a booked ride to another pickup time (before dispatch starts). */
+    reschedule(id: string, scheduled_for: string): Promise<LiveTrip> {
+      return demo ? Promise.resolve(demoLive!.reschedule(id, scheduled_for)) : call(`/v1/trips/${id}/schedule`, { method: 'PATCH', body: JSON.stringify({ scheduled_for }) });
+    },
     /** Rider, when the driver is late: give the trip to another driver (no fee). */
     newDriver(id: string): Promise<LiveTrip> {
       return demo ? Promise.resolve(demoLive!.newDriver(id)) : call(`/v1/trips/${id}/new-driver`, { method: 'POST', body: '{}' });
@@ -1470,6 +1503,18 @@ export function createClient(opts: ClientOptions = {}) {
       /** Drop the current driver (if any) and search again without them. */
       redispatchTrip: (tripId: string, reason?: string) =>
         call<{ trip_id: string; status: TripStatusName; driver_id: string | null }>(`/v1/admin/trips/${tripId}/redispatch`, { method: 'POST', body: JSON.stringify({ reason }) }),
+      /** Booked rides, upcoming first (and those dispatched in the last hours). */
+      scheduled: (days = 30) => call<{ trips: AdminScheduledTrip[] }>(`/v1/admin/scheduled?days=${days}`),
+      /** Book a ride for later for a rider (by their phone): pickup time, or arrive_by. */
+      bookScheduled: (p: { rider_phone: string; pickup: LatLng; dropoff: LatLng; pickup_address?: string; dropoff_address?: string; scheduled_for: string; passengers?: number; reason?: string }) =>
+        call<Trip>('/v1/admin/scheduled', { method: 'POST', body: JSON.stringify(p) }),
+      rescheduleTrip: (tripId: string, scheduled_for: string, reason?: string) =>
+        call<{ trip_id: string; scheduled_for: string }>(`/v1/admin/scheduled/${tripId}`, { method: 'PATCH', body: JSON.stringify({ scheduled_for, reason }) }),
+      /** Pick the driver ahead of time (null clears it). They get the ride at dispatch time if they can take it then. */
+      preassignTrip: (tripId: string, driver_id: string | null, reason?: string) =>
+        call<{ trip_id: string; preassigned_driver_id: string | null }>(`/v1/admin/scheduled/${tripId}/preassign`, { method: 'POST', body: JSON.stringify({ driver_id, reason }) }),
+      dispatchNow: (tripId: string, reason?: string) =>
+        call<{ trip_id: string; result: string; status: TripStatusName; driver_id: string | null }>(`/v1/admin/scheduled/${tripId}/dispatch-now`, { method: 'POST', body: JSON.stringify({ reason }) }),
       /** Cancel for the rider before pickup; the card hold is released. */
       cancelTrip: (tripId: string, reason: string) =>
         call<{ trip_id: string; status: TripStatusName; driver_id: string | null }>(`/v1/admin/trips/${tripId}/cancel`, { method: 'POST', body: JSON.stringify({ reason }) }),
@@ -1586,6 +1631,23 @@ export function demoQuote(req: QuoteRequest): QuoteResponse {
     brand: side === 'QC' ? DEMO_BRANDS.QC : DEMO_BRANDS.default,
     jurisdiction: chain.codes, route: { distance_m, duration_s }, estimate, pricing,
     ...(tier ? { parcel_tier: { tier: tier.tier, heavy: tier.heavy, upgraded: tier.upgraded } } : {}),
+    ...demoSchedule(req as TripRequest, duration_s),
+  };
+}
+
+/** Demo: the same pickup suggestion and booking window as the API defaults (offers 1 h before, margin 30 min). */
+function demoSchedule(req: TripRequest, duration_s: number): { schedule?: ScheduleQuote } {
+  if (!req.scheduled_for && !req.arrive_by) return {};
+  const MIN = 60_000, five = 5 * MIN;
+  const pickup = req.scheduled_for ? new Date(req.scheduled_for).getTime()
+    : Math.floor((new Date(req.arrive_by!).getTime() - duration_s * 1000 - 30 * MIN) / five) * five;
+  const ahead = pickup - Date.now();
+  return {
+    schedule: {
+      pickup_at: new Date(pickup).toISOString(), arrive_by: req.scheduled_for ? null : req.arrive_by!, trip_min: Math.round(duration_s / 60),
+      buffer_min: req.scheduled_for ? null : 30, offers_at: new Date(pickup - 60 * MIN).toISOString(), min_ahead_min: 60, max_days: 30,
+      error: ahead < 60 * MIN ? 'scheduled_too_soon' : ahead > 30 * 86_400_000 ? 'scheduled_too_far' : null,
+    },
   };
 }
 
