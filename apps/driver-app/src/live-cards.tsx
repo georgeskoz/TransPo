@@ -24,6 +24,7 @@ export function OfferCard({ offer, s, locale, onRespond }: { offer: LiveOffer; s
       <Row label={s.to} value={offer.trip.dropoff_address ?? fmt(offer.trip.dropoff)} />
       <Row label={s.etaMinutes} value={`${Math.max(1, Math.round(offer.eta_sec / 60))} ${s.minutes}`} />
       {offer.trip.passengers ? <Row strong label={s.passengers} value={s.passengerCount(offer.trip.passengers)} /> : null}
+      {offer.trip.billed_to ? <Row strong label={s.billedTo} value={offer.trip.billed_to.name} /> : null}
       {offer.trip.rider_rating ? <RatingBadge label={s.riderRating} rating={offer.trip.rider_rating} s={s} locale={locale} /> : null}
       {offer.trip.parcel ? <ParcelBadges p={offer.trip.parcel} s={s} /> : null}
       {offer.trip.payout_cents != null ? <Row strong label={taxi ? `${s.earnings} (${s.estimate.toLowerCase()})` : s.earnings} value={money(offer.trip.payout_cents, locale)} /> : null}
@@ -157,6 +158,8 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
       <Row label={s.to} value={trip.dropoff_address ?? fmt(trip.dropoff)} />
       {trip.parcel ? <ParcelBadges p={trip.parcel} s={s} /> : null}
       {trip.passengers ? <Row strong label={s.passengers} value={s.passengerCount(trip.passengers)} /> : null}
+      {trip.passenger_name ? <Row strong label={s.passengerIs} value={trip.passenger_name} /> : null}
+      {trip.billed_to ? <Banner tone="info" text={`${s.billedTo} ${trip.billed_to.name}. ${s.billedToHint}`} /> : null}
       {trip.parcel?.recipient_name ? <Row label={s.recipient} value={trip.parcel.recipient_name} /> : null}
       {trip.rider_rating && beforePickup ? <RatingBadge label={s.riderRating} rating={trip.rider_rating} s={s} locale={locale} /> : null}
       {/* Show the instructions for the stop the courier is heading to. */}
@@ -164,7 +167,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
       {!beforePickup ? <Notes label={s.dropoffNotes} text={trip.parcel?.dropoff_instructions ?? trip.parcel?.instructions} /> : null}
       {trip.payout_cents != null ? <Row label={taxi ? `${s.earnings} (${s.estimate.toLowerCase()})` : s.earnings} value={money(trip.payout_cents, locale)} /> : null}
       {taxi ? <TaxiMeter trip={trip} api={api} s={s} locale={locale}
-        onCash={step === 'completed' && !trip.queued ? (c) => { void paidCash(c); } : undefined} cashBusy={busy} /> : null}
+        onCash={step === 'completed' && !trip.queued && !trip.billed_to ? (c) => { void paidCash(c); } : undefined} cashBusy={busy} /> : null}
       <Text style={{ color: colors.muted }}>→ {fmt(headedTo)}</Text>
       {onNavigate && !trip.queued ? <Button variant="secondary" title={`🧭 ${s.startNavigation}`} onPress={onNavigate} /> : null}
       {pinAllowed ? <Field label={s.deliveryPin} hint={rule === 'pin_or_photo' ? s.proofEitherHint : undefined} value={pin} onChangeText={setPin} keyboardType="number-pad" maxLength={4} /> : null}

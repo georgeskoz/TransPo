@@ -14,6 +14,7 @@ import { parcelTier } from '@transpo/pricing';
 import { MAX_SEATS, dispatchAt, scheduleError, schedulingRules, suggestPickup } from '@transpo/dispatch';
 import { ParcelBody, needsPin, newTrackingToken, recipientText, toE164, trackingUrl, type TextSender } from './parcels';
 import type { PaymentsService } from './payments/service';
+import { BillTo, Passenger, checkBusinessBooking } from './business';
 
 type Priced =
   | { error: { status: number; body: Record<string, unknown> } }
@@ -34,6 +35,10 @@ const TripBody = z.object({
   /** Taxi party size. 5 or more is offered only to vehicles with that many seats; the fare doesn't change. */
   passengers: z.number().int().min(1).max(MAX_SEATS).optional(),
   parcel: ParcelBody.optional(),
+  /** Business account: bill the ride to the company (monthly invoice, no card at booking). */
+  bill_to: BillTo.optional(),
+  /** Who rides, when the booker isn't the passenger (e.g. a receptionist booking for a guest). */
+  passenger: Passenger.optional(),
 }).passthrough();
 
 const NewDriverBody = z.object({
@@ -94,11 +99,15 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
       if (bad) return { status: 400, body: { error: bad, min_ahead_min: rules.min_ahead_min, max_days: rules.max_days } };
       startAt = dispatchAt(scheduled!, rules);
     }
+    // Billed to a company: membership, reference rule and monthly limit; then no card is needed.
+    const biz = body.bill_to ? await checkBusinessBooking(db, userId, body.bill_to, p.q.total_cents) : null;
+    if (biz && !biz.ok) return { status: biz.status, body: biz.body };
+    const business = biz && biz.ok ? biz : null;
     // With payments on, a booking needs a saved card (402 no_payment_method otherwise).
     // Deliveries are charged on the parcel Stripe account when there is one, rides on the taxi account.
     // Staff bookings for a rider without a card go ahead: the rider pays in the car.
     const account = deps.payments?.accountFor(body.service_type);
-    const card = deps.payments
+    const card = deps.payments && !business
       ? (staffBy ? await deps.payments.defaultCard(userId, account).catch(() => null) : await deps.payments.defaultCard(userId, account))
       : null;
 
@@ -112,10 +121,13 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
         `INSERT INTO trips (service_type, customer_id, jurisdiction_id, tariff_id, tax_profile_id, pickup_point, dropoff_point,
                             pickup_address, dropoff_address, scheduled_for, quote, distance_m, fare_cents, fees_cents,
                             tax_breakdown, tip_cents, total_cents, platform_fee_cents, operator_type, conditions,
-                            market_setting_id, operator_code, passengers, dispatch_at, booked_by, arrive_by)
+                            market_setting_id, operator_code, passengers, dispatch_at, booked_by, arrive_by,
+                            business_account_id, business_reference, payment_method, passenger_name, passenger_phone)
          VALUES ($1, $2, $3, $4, $5, ST_MakePoint($6, $7)::geography, ST_MakePoint($8, $9)::geography,
-                 $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28)
-         RETURNING id, service_type, status, total_cents, pickup_address, dropoff_address, requested_at, passengers, scheduled_for, dispatch_at, arrive_by`,
+                 $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28,
+                 $29, $30, $31, $32, $33)
+         RETURNING id, service_type, status, total_cents, pickup_address, dropoff_address, requested_at, passengers, scheduled_for, dispatch_at, arrive_by,
+                   business_account_id, business_reference, payment_method, passenger_name`,
         [
           body.service_type, userId, p.chain[0]!.id, p.tariff.id, p.tax.ids[0],
           body.pickup.lng, body.pickup.lat, body.dropoff.lng, body.dropoff.lat,
@@ -125,6 +137,8 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
           p.q.driver_payout.platform_fee_cents, body.service_type === 'taxi' ? 'taxi' : body.operator_type, body.conditions,
           p.market.id, p.market.operator?.code ?? null, body.service_type === 'taxi' ? body.passengers ?? null : null,
           startAt, staffBy, arriveBy,
+          business?.account.id ?? null, business?.reference ?? null, business ? 'invoice' : null,
+          body.passenger?.name ?? null, body.passenger?.phone ?? null,
         ],
       );
       trip = rows[0];
@@ -152,6 +166,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
         }
       }
       trip.estimate = p.q;
+      if (business) trip.business = { id: business.account.id, name: business.account.name };
       await client.query('COMMIT');
     } catch (e) {
       await client.query('ROLLBACK');

@@ -97,6 +97,34 @@ const DEMO_SCHEDULED: Json[] = (() => {
   ];
 })();
 
+/** Business accounts (sample: one hotel with one booker and two invoiced rides this month). */
+const DEMO_BUSINESS: Json[] = [{
+  id: "biz-1", name: "Hôtel Démo Gatineau", billing_email: "comptes@hotel-demo.invalid", billing_address: "25 rue Laurier, Gatineau", gst_number: null, qst_number: null,
+  monthly_limit_cents: 300000, require_reference: true, active: true, notes: null, created_at: new Date().toISOString(), members: 1, month_spent_cents: 5430,
+}];
+function businessRoute(method: string, p: string, q: URLSearchParams, body: Json): Response | null {
+  if (p === "/v1/admin/business-accounts") {
+    if (method === "POST") { const a = { ...body, id: `biz-${Date.now()}`, active: true, members: 0, month_spent_cents: 0, require_reference: !!body.require_reference, created_at: new Date().toISOString() }; DEMO_BUSINESS.push(a); return ok(a); }
+    return ok({ accounts: DEMO_BUSINESS });
+  }
+  const m = /^\/v1\/admin\/business-accounts\/([^/]+)(?:\/(members|invoice))?/.exec(p);
+  if (!m) return null;
+  const a = DEMO_BUSINESS.find((x) => x.id === m[1]);
+  if (!a) return fail(404, "business_account_not_found");
+  if (m[2] === "invoice") {
+    const now = new Date().toISOString();
+    const lines = q.get("month") === now.slice(0, 7) ? [
+      { trip_id: "trip-1", completed_at: now, reference: "Chambre 204", passenger: "M. Tremblay", booked_by: "Réception", pickup_address: "25 rue Laurier", dropoff_address: "Aéroport d’Ottawa", service_type: "taxi", fare_cents: 3800, fees_cents: 90, gst_cents: 195, qst_cents: 388, hst_cents: 0, total_cents: 4473 },
+      { trip_id: "trip-2", completed_at: now, reference: "Chambre 118", passenger: "Mme Roy", booked_by: "Réception", pickup_address: "25 rue Laurier", dropoff_address: "Casino du Lac-Leamy", service_type: "taxi", fare_cents: 790, fees_cents: 90, gst_cents: 44, qst_cents: 88, hst_cents: 0, total_cents: 1012 },
+    ] : [];
+    const sum = (k: string) => lines.reduce((s, l) => s + Number((l as Json)[k]), 0);
+    return ok({ account: a, month: q.get("month"), lines, totals: { rides: lines.length, fare_cents: sum("fare_cents"), fees_cents: sum("fees_cents"), gst_cents: sum("gst_cents"), qst_cents: sum("qst_cents"), hst_cents: 0, total_cents: sum("total_cents"), driver_share_cents: Math.round(sum("fare_cents") * 0.75) } });
+  }
+  if (m[2] === "members") return method === "DELETE" ? ok({}) : ok({ user_id: "demo-member", full_name: "Réception" });
+  if (method === "PATCH") { Object.assign(a, body); return ok(a); }
+  return ok({ ...a, members_list: [{ user_id: "demo-member", full_name: "Réception", phone: "+18195550100", email: null, created_at: a.created_at }] });
+}
+
 function scheduledRoute(method: string, p: string, body: Json): Response {
   const m = /^\/v1\/admin\/scheduled(?:\/([^/]+))?(?:\/(preassign|dispatch-now))?$/.exec(p);
   if (!m) return fail(404, "not_found");
@@ -550,6 +578,8 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
   if (p === "/v1/admin/disputes") return ok(trips.filter((t) => t.disputed).map(row));
   if ((m = /^\/v1\/admin\/trips\/([^/]+)\/(candidates|assign|redispatch|cancel)$/.exec(p))) return dispatchRoute(method, m[1]!, m[2]!, body);
   if (p === "/v1/admin/scheduled" || p.startsWith("/v1/admin/scheduled/")) return scheduledRoute(method, p, body);
+  const biz = p.startsWith("/v1/admin/business-accounts") ? businessRoute(method, p, q, body) : null;
+  if (biz) return biz;
   if ((m = /^\/v1\/(?:admin\/)?trips\/([^/]+)(\/payments|\/refunds|\/receipt)?$/.exec(p))) {
     const t = trips.find((x) => x.id === m![1] || x.id.startsWith(m![1]!)); if (!t) return fail(404, "trip_not_found");
     if (m[2] === "/payments") return ok(payments(t));

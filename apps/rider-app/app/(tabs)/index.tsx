@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Switch, Text, View } from 'react-native';
 import { isActive } from '@transpo/client';
-import { Banner, Button, Card, Label, Screen, Segmented, colors } from '@transpo/ui';
-import { errorText, money, type Place, type QuoteResponse } from '@transpo/client';
+import { Banner, Button, Card, Field, Label, Screen, Segmented, colors } from '@transpo/ui';
+import { errorText, money, type Place, type QuoteResponse, type RiderBusinessAccount } from '@transpo/client';
 import { useApp } from '@/src/app-context';
 import { bookTrip } from '@/src/book';
 import { WhenPicker, firstSlot, whenText } from '@/src/when-picker';
@@ -28,6 +28,13 @@ export default function RideScreen() {
   const [later, setLater] = useState(false);
   const [tripId, setTripId] = useState<string>();
   const [error, setError] = useState<string>();
+  // Company accounts this rider may bill to (an office booking for employees or customers).
+  const [companies, setCompanies] = useState<RiderBusinessAccount[]>([]);
+  const [payer, setPayer] = useState<string>('me');
+  const [reference, setReference] = useState('');
+  const [guest, setGuest] = useState({ name: '', phone: '' });
+  useEffect(() => { api.businessAccounts().then((r) => setCompanies(r.accounts)).catch(() => undefined); }, [api]);
+  const company = companies.find((c) => c.id === payer);
 
   // The brand follows the pickup's market (Pro Taxi in Gatineau, TransPo in Ottawa).
   useEffect(() => { if (from) brandAt(from); }, [from, brandAt]);
@@ -39,6 +46,8 @@ export default function RideScreen() {
     conditions: airport ? ['airport_pickup'] : [],
     ...(party === 'std' ? {} : { passengers: Number(party) }),
     ...(when === 'now' ? {} : mode === 'pickup' ? { scheduled_for: at.toISOString() } : { arrive_by: at.toISOString() }),
+    ...(company ? { bill_to: { business_id: company.id, ...(reference.trim() ? { reference: reference.trim() } : {}) } } : {}),
+    ...(company && guest.name.trim() ? { passenger: { name: guest.name.trim(), ...(guest.phone.trim() ? { phone: guest.phone.trim() } : {}) } } : {}),
   } : undefined;
   const sched = quote?.schedule;
 
@@ -128,6 +137,22 @@ export default function RideScreen() {
         </Card>
       ) : null}
 
+      {from && to && companies.length ? (
+        <Card>
+          <Label>{s.payWho}</Label>
+          <Segmented value={payer} onChange={(v) => { setPayer(v); setDone(undefined); }}
+            options={[{ value: 'me', label: s.payMe }, ...companies.map((c) => ({ value: c.id, label: c.name }))]} />
+          {company ? (
+            <View style={{ marginTop: 10, gap: 6 }}>
+              <Text style={{ color: colors.muted }}>{s.businessNote}</Text>
+              <Field label={company.require_reference ? s.businessRefRequired : s.businessRef} value={reference} onChangeText={setReference} maxLength={100} />
+              <Field label={s.passengerName} value={guest.name} onChangeText={(v) => setGuest({ ...guest, name: v })} maxLength={120} />
+              {guest.name.trim() ? <Field label={s.passengerPhone} value={guest.phone} onChangeText={(v) => setGuest({ ...guest, phone: v })} keyboardType="phone-pad" maxLength={30} /> : null}
+            </View>
+          ) : null}
+        </Card>
+      ) : null}
+
       {from && to ? (
         <Card>
           <Label>{s.whenTitle}</Label>
@@ -154,7 +179,7 @@ export default function RideScreen() {
       {!quote ? (
         <Button title={s.getQuote} onPress={getQuote} disabled={!req} loading={busy} />
       ) : !done ? (
-        <Button title={when === 'now' ? s.confirmRide : s.bookLater} onPress={confirm} loading={busy} disabled={!!sched?.error} />
+        <Button title={when === 'now' ? s.confirmRide : s.bookLater} onPress={confirm} loading={busy} disabled={!!sched?.error || (!!company?.require_reference && !reference.trim())} />
       ) : null}
     </Screen>
   );

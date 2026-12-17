@@ -417,8 +417,18 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
       if (checked.source === 'device_adjusted' || checked.source === 'none') app.log.warn({ trip: id, meter: checked }, 'meter reading not backed by the GPS trail');
     }
     let payment: Awaited<ReturnType<PaymentsService['settleTrip']>> | undefined;
-    const cash = body.status === 'completed' && row.service_type === 'taxi' && body.payment?.method === 'cash';
-    if (cash && deps.payments) {
+    // Billed to a company account: no card and no cash; the final fare goes on the month's invoice.
+    const invoiced = body.status === 'completed'
+      && !!(await db.query(`SELECT business_account_id FROM trips WHERE id = $1`, [id])).rows[0]?.business_account_id;
+    const cash = !invoiced && body.status === 'completed' && row.service_type === 'taxi' && body.payment?.method === 'cash';
+    if (invoiced && deps.payments) {
+      payment = await deps.payments.settleInvoice(id, meter).catch((e) => {
+        app.log.error(e);
+        return { status: 'settle_failed' as const };
+      });
+    } else if (invoiced) {
+      await db.query(`UPDATE trips SET payment_method = 'invoice', charged_cents = COALESCE(charged_cents, total_cents) WHERE id = $1`, [id]);
+    } else if (cash && deps.payments) {
       payment = await deps.payments.settleCash(id, meter, body.payment?.collected_cents).catch((e) => {
         app.log.error(e);
         return { status: 'settle_failed' as const };

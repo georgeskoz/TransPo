@@ -49,6 +49,10 @@ export interface LiveTrip {
   cancel_reason?: string;
   /** Taxi party size booked (5+ = larger vehicle). */
   passengers?: number;
+  /** Billed to a company account (monthly invoice): the driver takes no payment. reference: rider side only. */
+  billed_to?: { name: string; reference?: string | null };
+  /** Who rides, when someone else booked (a receptionist for a guest). */
+  passenger_name?: string;
   /** Driver on the way and late: level 1 past the first threshold (12 min), 2 past the second (15 min). */
   delay?: { level: 1 | 2; since: string | null };
   /** Booked ride: pickup time, the arrival asked for, and booked = waiting for its dispatch time (not searching yet). */

@@ -97,6 +97,10 @@ export interface TripRow {
   scheduled_for?: Date | null;
   arrive_by?: Date | null;
   dispatched_at?: Date | null;
+  /** Ride billed to a company account (no card, no cash), who rides and the company's reference. */
+  business_name?: string | null;
+  business_reference?: string | null;
+  passenger_name?: string | null;
 }
 
 /**
@@ -115,7 +119,8 @@ const TRIP_SQL = `
          COALESCE(p.tier, p.size) AS parcel_size, p.is_express, p.recipient_name, p.instructions,
          p.pickup_instructions, p.proof_required, p.is_heavy, p.pod_method, p.delivered_at,
          t.charged_cents, t.cancelled_by, t.dispatch_charge, t.passengers, t.delay_level, t.transit_started_at, t.arrived_at,
-         t.scheduled_for, t.arrive_by, t.dispatched_at,
+         t.scheduled_for, t.arrive_by, t.dispatched_at, t.passenger_name, t.business_reference,
+         (SELECT name FROM business_accounts WHERE id = t.business_account_id) AS business_name,
          (SELECT pickup_rules FROM market_settings WHERE id = t.market_setting_id) AS pickup_rules,
          CASE WHEN t.status = 'cancelled' THEN (SELECT c.reason FROM trip_cancellations c WHERE c.trip_id = t.id ORDER BY c.created_at DESC LIMIT 1) END AS cancel_reason,
          (SELECT status FROM payments WHERE trip_id = t.id AND kind = 'fare') AS fare_status,
@@ -156,6 +161,9 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
   if (r.status === 'cancelled' && r.cancelled_by) t.cancelled_by = r.cancelled_by;
   if (r.status === 'cancelled' && r.cancel_reason && r.cancelled_by === 'driver') t.cancel_reason = r.cancel_reason;
   if (r.passengers) t.passengers = r.passengers;
+  // Company account: the driver knows not to take payment; both sides see who rides.
+  if (r.business_name) t.billed_to = { name: r.business_name, ...(audience === 'rider' ? { reference: r.business_reference ?? null } : {}) };
+  if (r.passenger_name) t.passenger_name = r.passenger_name;
   if (r.scheduled_for) {
     t.scheduled_for = new Date(r.scheduled_for).toISOString();
     if (r.arrive_by) t.arrive_by = new Date(r.arrive_by).toISOString();

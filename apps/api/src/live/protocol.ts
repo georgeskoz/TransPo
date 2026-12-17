@@ -23,6 +23,10 @@ export interface LiveTrip {
   cancel_reason?: string;
   /** Taxi party size booked, when the rider gave one (5+ = larger vehicle). */
   passengers?: number;
+  /** Billed to a company account (monthly invoice): the driver takes no payment. reference: rider side only. */
+  billed_to?: { name: string; reference?: string | null };
+  /** Who rides, when someone else booked (a receptionist for a guest). */
+  passenger_name?: string;
   /**
    * Driver on the way and late (see packages/dispatch/src/pickup-rules.ts): level 1 past the first
    * threshold (12 min), 2 past the second (15 min). The rider may take another driver or cancel at no charge.

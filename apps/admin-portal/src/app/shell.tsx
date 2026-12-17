@@ -78,6 +78,7 @@ function Nav({ onPick }: { onPick: () => void }) {
       { href: "/payments", label: n.payments, icon: "card", on: path === "/payments" },
       { href: "/payouts", label: n.payouts, icon: "bank", on: path === "/payouts" },
       { href: "/fees", label: n.fees, icon: "percent", on: path === "/fees" },
+      { href: "/business", label: n.business, icon: "people", on: path === "/business" },
     ] },
     { title: g.compliance, items: [{ href: "/quebec", label: n.quebec, icon: "shield", on: path === "/quebec" }] },
     { title: g.setup, items: [

@@ -27,6 +27,7 @@ import { registerAdminPeople } from './admin-people';
 import { registerAdminLive } from './admin-live';
 import { registerPayoutsReport } from './payouts-report';
 import { registerAccounting } from './accounting';
+import { registerBusiness } from './business';
 import { registerAdminDispatch } from './admin-dispatch';
 import { purgeExpiredAccounts, registerAccountDeletion, retryPendingExternal } from './account-deletion';
 import { storeFromEnv, type ObjectStore } from './storage';
@@ -463,6 +464,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     defaultRemitter: (market) => payments?.remitterForCode(market) ?? 'driver',
   });
   registerAdminDispatch(app, { db: opts.db, hub: live.hub, dispatcher: live.dispatcher, payments });
+  registerBusiness(app, { db: opts.db });
   const scheduled = registerScheduled(app, { db: opts.db, hub: live.hub, dispatcher: live.dispatcher, notifier: notifier ?? undefined, payments, createTrip: v2.createTrip });
   registerConsents(app, { db: opts.db });
   registerContactChange(app, { db: opts.db, auth });
