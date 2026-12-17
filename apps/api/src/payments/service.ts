@@ -340,6 +340,27 @@ export class PaymentsService {
     return { status: 'cash' as const, charged_cents: f.amount_cents };
   }
 
+  /**
+   * Ride billed to a company account (monthly invoice): no card, the fare is the meter (parcels: the
+   * upfront price) with GST/QST, the receipt says invoice, no in-app tip. The driver's share (fare less
+   * TransPo's fee and the tax on it) is kept on the trip as owed to the driver (invoice_driver_cents).
+   */
+  async settleInvoice(tripId: string, meter: MeterReading | null) {
+    const trip = await this.trip(tripId);
+    const p = await this.pricing(trip, meter);
+    const f = finalCharge(trip.service_type, trip.quote, p.metered);
+    const final = f.quote;
+    const msId = (await this.db.query(`SELECT market_setting_id FROM trips WHERE id = $1`, [tripId])).rows[0]?.market_setting_id;
+    const market = msId && this.cfg.marketFor ? await this.cfg.marketFor(msId) : null;
+    const remitter = await this.remitterFor(tripId);
+    const share = trip.driver_id ? driverShare(final, p.rules, remitter, { feeTax: feeTaxOn(market) }).amount_cents : null;
+    await this.db.query(
+      `UPDATE trips SET final_quote = $2, charged_cents = $3, platform_fee_cents = $4, payment_method = 'invoice', invoice_driver_cents = $5 WHERE id = $1`,
+      [tripId, { ...final, fare_basis: f.basis }, f.amount_cents, final.driver_payout.platform_fee_cents, share]);
+    await this.issueReceipt(tripId);
+    return { status: 'invoice' as const, charged_cents: f.amount_cents };
+  }
+
   /** The part of a metered fare above the card hold, charged once to the rider's default card. */
   private async chargeExtra(trip: TripRow, amountCents: number, account: StripeAccountKey) {
     const existing = await this.payment(trip.id, 'fare_extra');

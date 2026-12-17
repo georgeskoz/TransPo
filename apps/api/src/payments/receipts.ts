@@ -83,8 +83,8 @@ export function buildReceipt(
     fare_basis: t.final_quote?.fare_basis ?? (t.service_type === 'taxi' ? 'estimate' : 'upfront'),
     /** Taxi: what the meter measured. */
     meter: t.meter ? { distance_m: t.meter.distance_m, wait_seconds: t.meter.wait_seconds } : null,
-    /** 'cash' (paid to the driver) or 'card' (paid in the app). */
-    payment_method: cash ? 'cash' : 'card',
+    /** 'cash' (paid to the driver), 'invoice' (billed to a company account) or 'card' (paid in the app). */
+    payment_method: t.payment_method === 'invoice' ? 'invoice' : cash ? 'cash' : 'card',
     supplier,
     tax_remitter: opts.remitter,
     /** The platform that takes the payment in the app; regulatory fees are collected and remitted by it. */

@@ -16,6 +16,7 @@ import { ParcelBody, needsPin, newTrackingToken, recipientText, toE164, tracking
 import { passengerBookedText } from './passenger-texts';
 import { randomUUID } from 'node:crypto';
 import type { PaymentsService } from './payments/service';
+import { BillTo, checkBusinessBooking } from './business';
 
 type Priced =
   | { error: { status: number; body: Record<string, unknown> } }
@@ -50,6 +51,8 @@ const TripBody = z.object({
    * rider who orders. The orderer pays and keeps the receipt; the passenger gets texts and the driver calls them.
    */
   passenger_contacts: z.array(Contact.nullable()).max(MAX_TAXIS_LIMIT).default([]),
+  /** Business account: bill the ride(s) to the company (monthly invoice, no card at booking). */
+  bill_to: BillTo.optional(),
   /** One per "Confirm" press in the app: the same press sent twice gives back the same trips. */
   client_ref: z.string().min(8).max(64).optional(),
   /** The rider confirmed a second order of the same ride within minutes (duplicate_order otherwise). */
@@ -138,11 +141,15 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
         [userId, body.service_type, body.pickup.lng, body.pickup.lat, body.dropoff.lng, body.dropoff.lat, DUPLICATE_WINDOW_MIN, DUPLICATE_RADIUS_M])).rows[0];
       if (dup) return { status: 409, body: { error: 'duplicate_order', trip_id: dup.id } };
     }
+    // Billed to a company: membership, reference rule and monthly limit (every taxi of the order); then no card.
+    const biz = body.bill_to ? await checkBusinessBooking(db, userId, body.bill_to, p.q.total_cents * body.taxis) : null;
+    if (biz && !biz.ok) return { status: biz.status, body: biz.body };
+    const business = biz && biz.ok ? biz : null;
     // With payments on, a booking needs a saved card (402 no_payment_method otherwise).
     // Deliveries are charged on the parcel Stripe account when there is one, rides on the taxi account.
     // Staff bookings for a rider without a card go ahead: the rider pays in the car.
     const account = deps.payments?.accountFor(body.service_type);
-    const card = deps.payments
+    const card = deps.payments && !business
       ? (staffBy ? await deps.payments.defaultCard(userId, account).catch(() => null) : await deps.payments.defaultCard(userId, account))
       : null;
 
@@ -161,11 +168,12 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
                               pickup_address, dropoff_address, scheduled_for, quote, distance_m, fare_cents, fees_cents,
                               tax_breakdown, tip_cents, total_cents, platform_fee_cents, operator_type, conditions,
                               market_setting_id, operator_code, passengers, dispatch_at, booked_by, arrive_by, stops,
-                              group_id, group_seq, client_ref, passenger_name, passenger_phone)
+                              group_id, group_seq, client_ref, passenger_name, passenger_phone,
+                              business_account_id, business_reference, payment_method)
            VALUES ($1, $2, $3, $4, $5, ST_MakePoint($6, $7)::geography, ST_MakePoint($8, $9)::geography,
                    $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29,
-                   $30, $31, $32, $33, $34)
-           RETURNING ${TRIP_COLUMNS}`,
+                   $30, $31, $32, $33, $34, $35, $36, $37)
+           RETURNING ${TRIP_COLUMNS}, business_account_id, business_reference, payment_method`,
           [
             body.service_type, userId, p.chain[0]!.id, p.tariff.id, p.tax.ids[0],
             body.pickup.lng, body.pickup.lat, body.dropoff.lng, body.dropoff.lat,
@@ -177,6 +185,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
             startAt, staffBy, arriveBy,
             JSON.stringify(body.stops.map((x) => ({ lat: x.lat, lng: x.lng, address: x.address ?? null }))),
             groupId, groupId ? i + 1 : null, body.client_ref ?? null, who?.name ?? null, who ? toE164(who.phone) : null,
+            business?.account.id ?? null, business?.reference ?? null, business ? 'invoice' : null,
           ],
         );
         trips.push(rows[0]);
@@ -212,7 +221,10 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
           notify.push(() => texts.send({ to: t.passenger_phone, body: passengerBookedText({ orderer, brand: p.market.brand.name, pickup: t.pickup_address, scheduled_for: t.scheduled_for }) }));
         }
       }
-      for (const t of trips) t.estimate = p.q;
+      for (const t of trips) {
+        t.estimate = p.q;
+        if (business) t.business = { id: business.account.id, name: business.account.name };
+      }
       await client.query('COMMIT');
     } catch (e) {
       await client.query('ROLLBACK');

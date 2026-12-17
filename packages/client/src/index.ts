@@ -204,6 +204,26 @@ export interface TripMeterRates {
 
 export interface PickupRulesSettings { delay_warn_min: number; delay_alert_min: number; no_show_wait_min: number; /** Stops a taxi rider may add (0-5, default 3). */ max_stops?: number; /** Taxis in one order (1-5, default 3; 1 = off). */ max_taxis?: number }
 
+export interface RiderBusinessAccount { id: string; name: string; require_reference: boolean }
+export interface BusinessAccountInput {
+  name: string; billing_email: string; billing_address?: string | null; gst_number?: string | null; qst_number?: string | null;
+  monthly_limit_cents?: number | null; require_reference?: boolean; active?: boolean; notes?: string | null;
+}
+export interface AdminBusinessAccount extends BusinessAccountInput {
+  id: string; require_reference: boolean; active: boolean; created_at: string; members?: number; month_spent_cents: number;
+}
+export interface BusinessMember { user_id: string; full_name: string | null; phone: string | null; email: string | null; created_at: string }
+export interface BusinessInvoiceLine {
+  trip_id: string; completed_at: string; reference: string | null; passenger: string | null; booked_by: string | null;
+  pickup_address: string | null; dropoff_address: string | null; service_type: string;
+  fare_cents: number; fees_cents: number; gst_cents: number; qst_cents: number; hst_cents: number; total_cents: number;
+}
+export interface BusinessInvoice {
+  account: { id: string; name: string; billing_email: string; billing_address: string | null; gst_number: string | null; qst_number: string | null };
+  month: string; lines: BusinessInvoiceLine[];
+  totals: { rides: number; fare_cents: number; fees_cents: number; gst_cents: number; qst_cents: number; hst_cents: number; total_cents: number; driver_share_cents: number };
+}
+
 export interface TripRequest extends QuoteRequest {
   /** Book for later: the pickup time, or arrive_by (the pickup is worked out from the trip time). */
   scheduled_for?: string;
@@ -218,6 +238,8 @@ export interface TripRequest extends QuoteRequest {
   client_ref?: string;
   /** The rider confirmed ordering the same ride again (otherwise 409 duplicate_order). */
   allow_duplicate?: boolean;
+  /** Bill to a company account (businessAccounts()): monthly invoice, no card at booking. */
+  bill_to?: { business_id: string; reference?: string };
   /** Shown to the driver on the offer. */
   pickup_address?: string;
   dropoff_address?: string;
@@ -1230,6 +1252,10 @@ export function createClient(opts: ClientOptions = {}) {
       }
       return call(`/v1/trips/${id}/meter`);
     },
+    /** Rider: company accounts this rider may bill rides to (TripRequest.bill_to). */
+    businessAccounts(): Promise<{ accounts: RiderBusinessAccount[] }> {
+      return demo ? Promise.resolve({ accounts: [] }) : call('/v1/business/me');
+    },
     getTrip(id: string): Promise<LiveTrip> {
       return call(`/v1/trips/${id}`);
     },
@@ -1638,6 +1664,19 @@ export function createClient(opts: ClientOptions = {}) {
           const path = kind === 'statement' ? `drivers/${p.driver}/statement` : kind;
           return (await call<{ csv: string }>(`/v1/admin/accounting/${path}?${accountingQs(p)}&format=csv`)).csv;
         },
+      },
+      /** Business accounts: companies that order taxis for employees or customers, billed monthly. */
+      business: {
+        list: () => call<{ accounts: AdminBusinessAccount[] }>('/v1/admin/business-accounts'),
+        get: (id: string) => call<AdminBusinessAccount & { members_list: BusinessMember[] }>(`/v1/admin/business-accounts/${id}`),
+        create: (b: BusinessAccountInput) => call<AdminBusinessAccount>('/v1/admin/business-accounts', { method: 'POST', body: JSON.stringify(b) }),
+        update: (id: string, b: Partial<BusinessAccountInput>) => call<AdminBusinessAccount>(`/v1/admin/business-accounts/${id}`, { method: 'PATCH', body: JSON.stringify(b) }),
+        addMember: (id: string, who: { phone?: string; email?: string }) =>
+          call<{ user_id: string; full_name: string | null }>(`/v1/admin/business-accounts/${id}/members`, { method: 'POST', body: JSON.stringify(who) }),
+        removeMember: (id: string, userId: string) => call<void>(`/v1/admin/business-accounts/${id}/members/${userId}`, { method: 'DELETE' }),
+        /** The month's invoiced rides and totals (month = 2026-12). */
+        invoice: (id: string, month: string) => call<BusinessInvoice>(`/v1/admin/business-accounts/${id}/invoice?month=${month}`),
+        invoiceCsv: async (id: string, month: string) => (await call<{ csv: string }>(`/v1/admin/business-accounts/${id}/invoice?month=${month}&format=csv`)).csv,
       },
       /** Resolves a document URL from permitDocument for use in <img>/<a>. */
       absoluteUrl: (url: string) => (url.startsWith('/') ? `${base}${url}` : url),

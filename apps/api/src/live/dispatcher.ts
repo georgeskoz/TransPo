@@ -109,6 +109,9 @@ export interface TripRow {
   passenger_phone?: string | null;
   /** The market's brand name (texts to the passenger). */
   brand_name?: string | null;
+  /** Ride billed to a company account (no card, no cash) and the company's reference. */
+  business_name?: string | null;
+  business_reference?: string | null;
 }
 
 /**
@@ -131,6 +134,7 @@ const TRIP_SQL = `
          t.group_id, t.group_seq, t.passenger_name, t.passenger_phone,
          CASE WHEN t.group_id IS NOT NULL THEN (SELECT count(*)::int FROM trips g WHERE g.group_id = t.group_id) END AS group_size,
          (SELECT brand->>'name' FROM market_settings WHERE id = t.market_setting_id) AS brand_name,
+         t.business_reference, (SELECT name FROM business_accounts WHERE id = t.business_account_id) AS business_name,
          (SELECT pickup_rules FROM market_settings WHERE id = t.market_setting_id) AS pickup_rules,
          CASE WHEN t.status = 'cancelled' THEN (SELECT c.reason FROM trip_cancellations c WHERE c.trip_id = t.id ORDER BY c.created_at DESC LIMIT 1) END AS cancel_reason,
          (SELECT status FROM payments WHERE trip_id = t.id AND kind = 'fare') AS fare_status,
@@ -180,6 +184,8 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
       ? { name: r.passenger_name ?? null, phone: r.driver_id ? r.passenger_phone ?? null : null }
       : { name: r.passenger_name ?? null, phone: null };
   }
+  // Company account: the driver knows not to take payment.
+  if (r.business_name) t.billed_to = { name: r.business_name, ...(audience === 'rider' ? { reference: r.business_reference ?? null } : {}) };
   if (r.scheduled_for) {
     t.scheduled_for = new Date(r.scheduled_for).toISOString();
     if (r.arrive_by) t.arrive_by = new Date(r.arrive_by).toISOString();

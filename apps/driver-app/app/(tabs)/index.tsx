@@ -61,7 +61,7 @@ export default function HomeScreen() {
   } : undefined;
   // Full meter on the navigation screen: "Paid in cash" ends the ride with the amount taken.
   const [cashError, setCashError] = useState<string>();
-  const navCash = navTrip && navStep === 'completed' && navTrip.service_type === 'taxi' && !navTrip.queued ? async (cents: number) => {
+  const navCash = navTrip && navStep === 'completed' && navTrip.service_type === 'taxi' && !navTrip.queued && !navTrip.billed_to ? async (cents: number) => {
     setNavBusy(true); setCashError(undefined);
     try { await live.advance(navTrip, 'completed', undefined, { method: 'cash', collected_cents: cents }); setNavId(undefined); }
     catch (e) { setCashError(errorText(e, locale)); }
