@@ -45,7 +45,7 @@ export async function addressAt(geo: GeoProvider, at: LatLng, locale: 'fr' | 'en
  * What the rider typed stays in the field when the keyboard closes (with its suggestions under
  * it) until they pick a place; the return key picks the first suggestion.
  */
-function AddressField({ label, value, near, active, onFocus, onPick, onError, extra, onRemove }: {
+export function AddressField({ label, value, near, active, onFocus, onPick, onError, extra, onRemove }: {
   label: string; value?: Place; near?: LatLng; active: boolean;
   /** Stop fields: "✕" removes the stop. */
   onRemove?: () => void;

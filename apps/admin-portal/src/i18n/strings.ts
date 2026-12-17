@@ -433,7 +433,7 @@ const fr = {
     gps: (n: number, span: string) => `Tracé GPS : ${n} points${span}`,
     parcel: (who: string, pod: string, at: string) => `Destinataire ${who} · preuve ${pod} · livré ${at}`,
     disputedBank: 'Paiement contesté auprès de la banque', receipt: (n: number | string) => ` Reçu no ${n}`,
-    paymentLink: 'Paiement, reçu et remboursement →', stop: (n: number) => `Arrêt ${n}`,
+    paymentLink: 'Paiement, reçu et remboursement →', stop: (n: number) => `Arrêt ${n}`, destChanged: (at: string, from: string, to: string, est: string) => `${at} : le client a changé la destination de ${from} à ${to} (nouvelle estimation ${est})`,
   },
   quebec: {
     reports: {
@@ -1055,7 +1055,7 @@ const en: PortalStrings = {
     gps: (n, span) => `GPS trail: ${n} points${span}`,
     parcel: (who, pod, at) => `Recipient ${who} · proof ${pod} · delivered ${at}`,
     disputedBank: 'Payment disputed with the bank', receipt: (n) => ` Receipt no. ${n}`,
-    paymentLink: 'Payment, receipt and refund →', stop: (n: number) => `Stop ${n}`,
+    paymentLink: 'Payment, receipt and refund →', stop: (n: number) => `Stop ${n}`, destChanged: (at: string, from: string, to: string, est: string) => `${at}: rider changed the destination from ${from} to ${to} (new estimate ${est})`,
   },
   quebec: {
     reports: {

@@ -517,6 +517,8 @@ export interface NoDriverDiagnosis {
 export interface AdminTripDetail extends AdminTripRow {
   no_driver?: NoDriverDiagnosis | null;
   pickup: { lat: number; lng: number }; dropoff: { lat: number; lng: number };
+  /** Rider changed the destination on the way: each change with the new estimate, oldest first. */
+  destination_changes?: { at: string; from_address: string | null; to_address: string | null; lat: number; lng: number; estimate_cents: number }[];
   /** Taxi stops between pickup and drop-off, in order. */
   stops?: { lat: number; lng: number; address: string | null }[];
   vehicle: { plate: string; make: string; model: string } | null;
@@ -1207,6 +1209,18 @@ export function createClient(opts: ClientOptions = {}) {
     /** Rider: move a booked ride to another pickup time (before dispatch starts). */
     reschedule(id: string, scheduled_for: string): Promise<LiveTrip> {
       return demo ? Promise.resolve(demoLive!.reschedule(id, scheduled_for)) : call(`/v1/trips/${id}/schedule`, { method: 'PATCH', body: JSON.stringify({ scheduled_for }) });
+    },
+    /**
+     * Rider: change the destination of a taxi ride, also during the ride. The driver's navigation
+     * reroutes; the meter still sets the fare, `estimate` is the new estimate for the whole trip.
+     */
+    changeDestination(id: string, dropoff: LatLng, dropoff_address?: string): Promise<{ trip: LiveTrip; estimate: Quote }> {
+      if (demo) {
+        const trip = demoLive!.changeDestination(id, dropoff, dropoff_address ?? null);
+        const q = demoQuote({ service_type: 'taxi', pickup: trip.pickup, dropoff, stops: trip.stops?.map((x) => ({ lat: x.lat, lng: x.lng })) });
+        return Promise.resolve({ trip, estimate: q.estimate });
+      }
+      return call(`/v1/trips/${id}/destination`, { method: 'PATCH', body: JSON.stringify({ dropoff, dropoff_address }) });
     },
     /** Rider, when the driver is late: give the trip to another driver (no fee). */
     newDriver(id: string): Promise<LiveTrip> {

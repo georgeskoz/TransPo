@@ -4,7 +4,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { Banner, Button, CancelReasonPicker, Card, Field, RatingBadge, Row, colors } from '@transpo/ui';
 import { ApiError, driverCancelEndsTrip, driverReasonsFor, errorText, money, nextStep, type DriverCancelReason, type DropoffPayment, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
 import { TaxiMeter } from './taxi-meter';
-import { useNextStop } from './navigation';
+import { useDestinationChanged, useNextStop } from './navigation';
 import type { LiveOffer } from './use-live-dispatch';
 
 export function OfferCard({ offer, s, locale, onRespond }: { offer: LiveOffer; s: Strings; locale: Locale; onRespond: (accept: boolean) => void }) {
@@ -106,6 +106,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
   const noShowReady = trip.status === 'arrived' && (noShowLeft == null || noShowLeft === 0);
   // After pickup: the next stop (until the driver marks it done in navigation), then the destination.
   const nextStop = useNextStop(trip);
+  const destChanged = useDestinationChanged(trip);
   const stop = !beforePickup && nextStop.index != null ? trip.stops![nextStop.index]! : null;
   const headedTo = beforePickup ? trip.pickup : stop ?? trip.dropoff;
 
@@ -161,6 +162,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
       <Row label={s.pickupAt} value={trip.pickup_address ?? fmt(trip.pickup)} />
       {trip.stops?.map((x, i) => <Row key={i} label={s.stopN(i + 1)} value={x.address ?? fmt(x)} />)}
       <Row label={s.to} value={trip.dropoff_address ?? fmt(trip.dropoff)} />
+      {destChanged ? <Banner tone="warn" text={s.destinationChanged} /> : null}
       {trip.parcel ? <ParcelBadges p={trip.parcel} s={s} /> : null}
       {trip.passengers ? <Row strong label={s.passengers} value={s.passengerCount(trip.passengers)} /> : null}
       {trip.parcel?.recipient_name ? <Row label={s.recipient} value={trip.parcel.recipient_name} /> : null}

@@ -72,6 +72,21 @@ export function useNextStop(trip: LiveTrip): { index: number | null; done: () =>
   };
 }
 
+/** True for a minute after the rider changes the destination (the drop-off moved while this screen was open). */
+export function useDestinationChanged(trip: LiveTrip): boolean {
+  const key = `${trip.dropoff.lat},${trip.dropoff.lng}`;
+  const first = useRef(key);
+  const [changedAt, setChangedAt] = useState<number>();
+  useEffect(() => {
+    if (key === first.current) return;
+    first.current = key;
+    setChangedAt(Date.now());
+    const t = setTimeout(() => setChangedAt(undefined), 60_000);
+    return () => clearTimeout(t);
+  }, [key]);
+  return changedAt != null;
+}
+
 /**
  * Turn-by-turn navigation inside the driver app (no switching to another maps app): the next
  * manoeuvre in big letters with its distance, the map following the car with the route drawn,
@@ -90,6 +105,7 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
   const toPickup = trip.status === 'matched' || trip.status === 'arrived';
   // After pickup: each stop in turn (the driver taps "Stop done"), then the destination.
   const nextStop = useNextStop(trip);
+  const destChanged = useDestinationChanged(trip);
   const stopIdx = toPickup ? null : nextStop.index;
   const stop = stopIdx != null ? trip.stops![stopIdx]! : null;
   const target = toPickup ? trip.pickup : stop ?? trip.dropoff;
@@ -184,6 +200,11 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
           </Text>
         </View>
       </View>
+      {destChanged ? (
+        <View style={{ backgroundColor: colors.taxi, paddingHorizontal: 16, paddingVertical: 8 }}>
+          <Text style={{ color: colors.ink, fontWeight: '800' }}>{s.destinationChanged}: {trip.dropoff_address ?? ''}</Text>
+        </View>
+      ) : null}
       {steps[stepIdx + 2] && !arriving ? (
         <View style={{ backgroundColor: '#172554', paddingHorizontal: 16, paddingVertical: 6 }}>
           <Text style={{ color: '#BFDBFE' }} numberOfLines={1}>{s.navThen}: {steps[stepIdx + 2]!.instruction}</Text>

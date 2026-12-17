@@ -479,6 +479,51 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   registerAdminDispatch(app, { db: opts.db, hub: live.hub, dispatcher: live.dispatcher, payments });
   const scheduled = registerScheduled(app, { db: opts.db, hub: live.hub, dispatcher: live.dispatcher, notifier: notifier ?? undefined, payments, createTrip: v2.createTrip });
   registerConsents(app, { db: opts.db });
+
+  /**
+   * Rider changes the destination of a taxi ride, before or during it (Mr. Kozah 2026-12-17). The driver
+   * gets the new drop-off live and navigation reroutes. The meter still sets the fare: the new estimate
+   * (pickup, stops, new drop-off) is shown to the rider and kept with the change for staff.
+   */
+  app.patch('/v1/trips/:id/destination', async (req, reply) => {
+    const me = requireRole(req, reply, 'rider');
+    if (!me) return reply;
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const body = z.object({ dropoff: point, dropoff_address: z.string().max(300).optional() }).safeParse(req.body);
+    if (!body.success) return reply.status(400).send({ error: 'dropoff_invalid' });
+    const t = (await opts.db.query(
+      `SELECT id, service_type, status, customer_id, conditions, stops, dropoff_address,
+              ST_Y(pickup_point::geometry) AS pickup_lat, ST_X(pickup_point::geometry) AS pickup_lng
+         FROM trips WHERE id = $1`, [id])).rows[0];
+    if (!t || t.customer_id !== me.userId) return reply.status(404).send({ error: 'trip_not_found' });
+    if (t.service_type !== 'taxi') return reply.status(400).send({ error: 'destination_taxi_only' });
+    if (!['requested', 'matched', 'arrived', 'in_progress'].includes(t.status)) return reply.status(409).send({ error: 'trip_changed' });
+    const p = await price({
+      service_type: 'taxi', operator_type: 'taxi', pickup: { lat: t.pickup_lat, lng: t.pickup_lng }, dropoff: body.data.dropoff,
+      stops: t.stops ?? [], conditions: t.conditions ?? [], tip_rate: 0, expected_wait_seconds: 0,
+    });
+    if ('error' in p && p.error) return reply.status(p.error.status).send(p.error.body);
+    const change = {
+      at: new Date().toISOString(), from_address: t.dropoff_address ?? null, to_address: body.data.dropoff_address ?? null,
+      lat: body.data.dropoff.lat, lng: body.data.dropoff.lng, estimate_cents: p.q.total_cents,
+    };
+    const upd = await opts.db.query(
+      `UPDATE trips SET dropoff_point = ST_MakePoint($2, $3)::geography, dropoff_address = $4,
+              destination_changes = destination_changes || jsonb_build_array($5::jsonb)
+        WHERE id = $1 AND status = ANY('{requested,matched,arrived,in_progress}') RETURNING driver_id, status`,
+      [id, body.data.dropoff.lng, body.data.dropoff.lat, body.data.dropoff_address ?? null, JSON.stringify(change)]);
+    if (!upd.rowCount) return reply.status(409).send({ error: 'trip_changed' });
+    const row = (await live.dispatcher.trip(id))!;
+    // The driver's live trip (chaining ETAs, rider ETA) heads to the new drop-off too.
+    if (upd.rows[0].driver_id) {
+      await live.hub.attachTrip(upd.rows[0].driver_id, {
+        id, customer_id: t.customer_id, service_type: 'taxi', status: upd.rows[0].status,
+        pickup: { lat: t.pickup_lat, lng: t.pickup_lng }, dropoff: body.data.dropoff,
+      });
+    }
+    await live.dispatcher.publish(row);
+    return { trip: await live.dispatcher.riderTrip(row), estimate: p.q, pricing: { basis: 'meter', range: meterEstimateRange(p.q) } };
+  });
   registerContactChange(app, { db: opts.db, auth });
   const deletionDeps = {
     db: opts.db, auth, store, hub: live.hub, gateway: (account?: StripeAccountKey) => payments?.gatewayFor(account) ?? null,

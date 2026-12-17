@@ -1,6 +1,6 @@
 // Stops on a taxi ride: the estimate routes through every stop, the market limit (pickup_rules.max_stops),
 // stops stored on the trip and sent to the driver and staff. Needs DATABASE_URL for the API part.
-// Test ids end in c7*, phones +1613555079x.
+// Also: the rider changes the destination during the ride. Test ids end in c7*, phones +1613555079x.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { maxStops } from '@transpo/dispatch';
 import { buildApp, createPool, type RouteProvider } from '../src/app';
@@ -93,5 +93,21 @@ describe.skipIf(!url)('taxi stops (PostGIS)', () => {
     expect(t.stops).toEqual([{ ...STOP1 }, { ...STOP2 }]);
     const detail = (await req('GET', 'staff', `/v1/admin/trips/${t.id}`)).json();
     expect(detail.stops.map((x: { address: string }) => x.address)).toEqual([STOP1.address, STOP2.address]);
+  });
+
+  it('lets the rider change the destination on the way, with a new estimate, logged for staff', async () => {
+    const t = (await req('POST', 'rider', '/v1/trips', { ...trip, stops: [STOP1], dropoff_address: 'Gatineau nord' })).json();
+    await db.query(`UPDATE trips SET status = 'in_progress' WHERE id = $1`, [t.id]);
+    const NEW = { lat: 45.46, lng: -75.73 };
+    const r = await req('PATCH', 'rider', `/v1/trips/${t.id}/destination`, { dropoff: NEW, dropoff_address: '50 rue Principale' });
+    expect(r.statusCode).toBe(200);
+    expect(r.json().trip).toMatchObject({ dropoff: NEW, dropoff_address: '50 rue Principale', stops: [{ address: STOP1.address }] });
+    expect(r.json().estimate.total_cents).toBeGreaterThan(0);
+    const detail = (await req('GET', 'staff', `/v1/admin/trips/${t.id}`)).json();
+    expect(detail.destination_changes).toEqual([expect.objectContaining({ from_address: 'Gatineau nord', to_address: '50 rue Principale', estimate_cents: r.json().estimate.total_cents })]);
+    // Not after the ride, and not someone else's trip.
+    await db.query(`UPDATE trips SET status = 'completed' WHERE id = $1`, [t.id]);
+    expect((await req('PATCH', 'rider', `/v1/trips/${t.id}/destination`, { dropoff: NEW })).statusCode).toBe(409);
+    expect((await req('PATCH', 'staff', `/v1/trips/${t.id}/destination`, { dropoff: NEW })).statusCode).toBe(403);
   });
 });

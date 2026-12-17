@@ -34,6 +34,8 @@ interface Ctx {
   newDriver: (id: string) => Promise<void>;
   /** Booked ride: move it to another pickup time. */
   reschedule: (id: string, at: string) => Promise<void>;
+  /** Taxi: new destination (also during the ride); resolves to the new estimate in cents. */
+  changeDestination: (id: string, to: { lat: number; lng: number; label: string }) => Promise<number>;
   /** Load the driver's path so far (after opening the app mid-trip). */
   loadTrail: (id: string) => Promise<void>;
   /** Ended rides the rider closed (receipt seen, rated or skipped): not shown again on the Ride tab. */
@@ -165,14 +167,20 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setLive((prev) => ({ ...prev, [id]: { ...prev[id], ...tr } }));
   }, [api]);
 
+  const changeDestination = useCallback(async (id: string, to: { lat: number; lng: number; label: string }) => {
+    const r = await api.changeDestination(id, { lat: to.lat, lng: to.lng }, to.label);
+    setLive((prev) => ({ ...prev, [id]: { ...prev[id], ...r.trip } }));
+    return r.estimate.total_cents;
+  }, [api]);
+
   const value = useMemo<Ctx>(
     () => ({
       locale, setLocale, s: t(locale), api, geo, account, setAccount, reloadAccount, setup,
       signOut: () => api.auth.signOut(),
-      trips, addTrip: (x) => setTrips((prev) => [x, ...prev]), live, liveConnected, cancelTrip, newDriver, reschedule, loadTrail, pushState,
+      trips, addTrip: (x) => setTrips((prev) => [x, ...prev]), live, liveConnected, cancelTrip, newDriver, reschedule, changeDestination, loadTrail, pushState,
       brand, setBrand, brandAt, dismissed, dismissTrip,
     }),
-    [locale, api, geo, account, reloadAccount, setup, trips, live, liveConnected, cancelTrip, newDriver, reschedule, loadTrail, pushState, brand, brandAt, dismissed, dismissTrip],
+    [locale, api, geo, account, reloadAccount, setup, trips, live, liveConnected, cancelTrip, newDriver, reschedule, changeDestination, loadTrail, pushState, brand, brandAt, dismissed, dismissTrip],
   );
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }
