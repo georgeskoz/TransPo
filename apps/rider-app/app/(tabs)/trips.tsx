@@ -6,10 +6,11 @@ import { TripReceipt } from '@/src/receipt';
 import { TripTracker } from '@/src/trip-tracker';
 
 export default function TripsScreen() {
-  const { s, trips, locale, live, api } = useApp();
+  const { s, trips, locale, live, api, dismissed } = useApp();
   // Trips in progress come from the live feed, so they show up after reopening the app
   // (e.g. from a "driver on the way" notification).
-  const current = Object.values(live).filter(isActive);
+  // Also rides that just ended and still wait for the rider (tip, rating), e.g. one of several taxis.
+  const current = Object.values(live).filter((t) => isActive(t) || (t.status === 'completed' && !dismissed.includes(t.id)));
   return (
     <Screen>
       <Title>{s.trips}</Title>

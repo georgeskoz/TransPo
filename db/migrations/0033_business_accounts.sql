@@ -7,7 +7,7 @@
 --  * trips.business_account_id: the ride is billed to the company (payment_method 'invoice': no card hold,
 --    no in-app tip; the final meter fare + GST/QST goes on the month's invoice).
 --  * trips.invoice_driver_cents: the driver's share of an invoiced ride (fare less TransPo's fee), owed by TransPo.
---  * passenger_name / passenger_phone: who rides, when someone else books (shared with "order for someone else").
+--  Who rides (passenger_name / passenger_phone) comes from 0032 (taxi for someone else).
 CREATE TABLE IF NOT EXISTS business_accounts (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     name                TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 200),
@@ -36,8 +36,6 @@ CREATE INDEX IF NOT EXISTS idx_business_members_user ON business_members (user_i
 ALTER TABLE trips ADD COLUMN IF NOT EXISTS business_account_id UUID REFERENCES business_accounts(id);
 ALTER TABLE trips ADD COLUMN IF NOT EXISTS business_reference TEXT;
 ALTER TABLE trips ADD COLUMN IF NOT EXISTS invoice_driver_cents INT;
-ALTER TABLE trips ADD COLUMN IF NOT EXISTS passenger_name TEXT;
-ALTER TABLE trips ADD COLUMN IF NOT EXISTS passenger_phone TEXT;
 CREATE INDEX IF NOT EXISTS idx_trips_business ON trips (business_account_id, completed_at) WHERE business_account_id IS NOT NULL;
 
 ALTER TABLE trips DROP CONSTRAINT IF EXISTS trips_payment_method_check;

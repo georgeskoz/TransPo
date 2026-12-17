@@ -186,11 +186,11 @@ describe.skipIf(!url)('business accounts (PostGIS + fake Stripe)', () => {
     expect((await post('/v1/trips', { service_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE }, h.rider)).json().error).toBe('no_payment_method');
     expect((await post('/v1/trips', { service_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE, bill_to: { business_id: acct } }, h.rider)).json().error)
       .toBe('business_reference_required');
-    const trip = await ride({ bill_to: { business_id: acct, reference: 'Room 204' }, passenger: { name: 'Guest Smith', phone: '+16135550100' } });
+    const trip = await ride({ bill_to: { business_id: acct, reference: 'Room 204' }, passenger_contacts: [{ name: 'Guest Smith', phone: '+16135550100' }] });
     expect(trip).toMatchObject({ payment_method: 'invoice', business: { id: acct, name: 'Hôtel Test' }, passenger_name: 'Guest Smith' });
     expect(await paymentRow(trip.id)).toBeUndefined();
     const live = (await get(`/v1/trips/${trip.id}`, h.driver)).json();
-    expect(live).toMatchObject({ billed_to: { name: 'Hôtel Test' }, passenger_name: 'Guest Smith' });
+    expect(live).toMatchObject({ billed_to: { name: 'Hôtel Test' }, passenger_contact: { name: 'Guest Smith' } });
 
     // The driver taps "cash" by habit: still invoiced.
     await db.query(`UPDATE trips SET started_at = now() - interval '10 minutes' WHERE id = $1`, [trip.id]);

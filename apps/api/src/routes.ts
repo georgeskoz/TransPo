@@ -11,16 +11,23 @@ import { staffMay } from './staff-access';
 import { DocumentError, persistDocuments } from './documents';
 import type { ObjectStore } from './storage';
 import { parcelTier } from '@transpo/pricing';
-import { MAX_SEATS, dispatchAt, scheduleError, schedulingRules, suggestPickup } from '@transpo/dispatch';
+import { MAX_SEATS, MAX_TAXIS_LIMIT, maxTaxis, dispatchAt, scheduleError, schedulingRules, suggestPickup } from '@transpo/dispatch';
 import { ParcelBody, needsPin, newTrackingToken, recipientText, toE164, trackingUrl, type TextSender } from './parcels';
+import { passengerBookedText } from './passenger-texts';
+import { randomUUID } from 'node:crypto';
 import type { PaymentsService } from './payments/service';
-import { BillTo, Passenger, checkBusinessBooking } from './business';
+import { BillTo, checkBusinessBooking } from './business';
 
 type Priced =
   | { error: { status: number; body: Record<string, unknown> } }
   | { chain: JurisdictionLevel[]; tariff: TariffProfile; tax: { ids: string[] }; route: { distance_m: number; duration_s: number }; q: Quote; market: MarketSettings };
 
 const point = z.object({ lat: z.number(), lng: z.number() });
+const Contact = z.object({ name: z.string().trim().min(1).max(80), phone: z.string().trim().regex(/^\+?[0-9 ()-]{10,20}$/) });
+/** Same rider, same pickup and drop-off (within this many metres), still open, booked this recently: likely a double order. */
+const DUPLICATE_RADIUS_M = 75;
+const DUPLICATE_WINDOW_MIN = 3;
+const TRIP_COLUMNS = 'id, service_type, status, total_cents, pickup_address, dropoff_address, stops, requested_at, passengers, scheduled_for, dispatch_at, arrive_by, group_id, group_seq, passenger_name, passenger_phone';
 const TripBody = z.object({
   service_type: z.enum(['taxi', 'parcel']),
   operator_type: z.enum(['taxi', 'ptc']).default('taxi'),
@@ -29,16 +36,27 @@ const TripBody = z.object({
   dropoff: point,
   pickup_address: z.string().max(300).optional(),
   dropoff_address: z.string().max(300).optional(),
+  /** Taxi stops between pickup and drop-off, in order (checked against the market's limit when priced). */
+  stops: z.array(point.extend({ address: z.string().max(300).optional() })).max(5).default([]),
   scheduled_for: z.string().datetime({ offset: true }).optional(),
   /** Booked ride, "I want to be there at": the pickup time is worked out from the trip time (suggestPickup). */
   arrive_by: z.string().datetime({ offset: true }).optional(),
   /** Taxi party size. 5 or more is offered only to vehicles with that many seats; the fare doesn't change. */
   passengers: z.number().int().min(1).max(MAX_SEATS).optional(),
   parcel: ParcelBody.optional(),
-  /** Business account: bill the ride to the company (monthly invoice, no card at booking). */
+  /** Several taxis for the same trip (a group needing more than one car): each one is its own trip. */
+  taxis: z.number().int().min(1).max(MAX_TAXIS_LIMIT).default(1),
+  /**
+   * Taxi ordered for someone else: who rides in each taxi (index 0 = taxi 1). null or missing = the
+   * rider who orders. The orderer pays and keeps the receipt; the passenger gets texts and the driver calls them.
+   */
+  passenger_contacts: z.array(Contact.nullable()).max(MAX_TAXIS_LIMIT).default([]),
+  /** Business account: bill the ride(s) to the company (monthly invoice, no card at booking). */
   bill_to: BillTo.optional(),
-  /** Who rides, when the booker isn't the passenger (e.g. a receptionist booking for a guest). */
-  passenger: Passenger.optional(),
+  /** One per "Confirm" press in the app: the same press sent twice gives back the same trips. */
+  client_ref: z.string().min(8).max(64).optional(),
+  /** The rider confirmed a second order of the same ride within minutes (duplicate_order otherwise). */
+  allow_duplicate: z.boolean().default(false),
 }).passthrough();
 
 const NewDriverBody = z.object({
@@ -87,8 +105,18 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     const body = TripBody.parse(raw);
     if (body.service_type === 'parcel' && !body.parcel) return { status: 400, body: { error: 'parcel_details_required' } };
     if ((body.scheduled_for || body.arrive_by) && body.service_type !== 'taxi') return { status: 400, body: { error: 'scheduled_taxi_only' } };
+    if ((body.taxis > 1 || body.passenger_contacts.some(Boolean)) && body.service_type !== 'taxi') return { status: 400, body: { error: 'group_taxi_only' } };
+    if (body.passenger_contacts.length > body.taxis) return { status: 400, body: { error: 'too_many_passenger_contacts' } };
+    // Double tap: the same "Confirm" press already booked these trips.
+    if (body.client_ref) {
+      const { rows } = await db.query(`SELECT ${TRIP_COLUMNS} FROM trips WHERE customer_id = $1 AND client_ref = $2 ORDER BY group_seq NULLS FIRST`, [userId, body.client_ref]);
+      if (rows.length) return { status: 200, body: withGroup(rows, true) };
+    }
     const p = await deps.price(raw);
     if ('error' in p) return { status: p.error.status, body: p.error.body };
+    const rulesRaw = (await db.query(`SELECT pickup_rules FROM market_settings WHERE id = $1`, [p.market.id])).rows[0]?.pickup_rules;
+    const maxGroup = maxTaxis(rulesRaw);
+    if (body.taxis > maxGroup) return { status: 400, body: { error: 'too_many_taxis', max_taxis: maxGroup } };
     let scheduled = body.scheduled_for ? new Date(body.scheduled_for) : null;
     const arriveBy = body.arrive_by && !scheduled ? new Date(body.arrive_by) : null;
     let startAt: Date | null = null;
@@ -99,8 +127,22 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
       if (bad) return { status: 400, body: { error: bad, min_ahead_min: rules.min_ahead_min, max_days: rules.max_days } };
       startAt = dispatchAt(scheduled!, rules);
     }
-    // Billed to a company: membership, reference rule and monthly limit; then no card is needed.
-    const biz = body.bill_to ? await checkBusinessBooking(db, userId, body.bill_to, p.q.total_cents) : null;
+    // The same ride ordered again a moment ago (two taps, or the app retried): ask before sending
+    // another car. The rider confirms with allow_duplicate, or orders several taxis in one go.
+    // Only for requests from the app (client_ref), which can show the question.
+    if (!staffBy && !scheduled && body.client_ref && !body.allow_duplicate) {
+      const dup = (await db.query(
+        `SELECT id FROM trips
+          WHERE customer_id = $1 AND service_type = $2 AND scheduled_for IS NULL
+            AND status IN ('requested', 'matched', 'arrived') AND requested_at > now() - make_interval(mins => $7)
+            AND ST_DWithin(pickup_point, ST_MakePoint($3, $4)::geography, $8)
+            AND ST_DWithin(dropoff_point, ST_MakePoint($5, $6)::geography, $8)
+          ORDER BY requested_at DESC LIMIT 1`,
+        [userId, body.service_type, body.pickup.lng, body.pickup.lat, body.dropoff.lng, body.dropoff.lat, DUPLICATE_WINDOW_MIN, DUPLICATE_RADIUS_M])).rows[0];
+      if (dup) return { status: 409, body: { error: 'duplicate_order', trip_id: dup.id } };
+    }
+    // Billed to a company: membership, reference rule and monthly limit (every taxi of the order); then no card.
+    const biz = body.bill_to ? await checkBusinessBooking(db, userId, body.bill_to, p.q.total_cents * body.taxis) : null;
     if (biz && !biz.ok) return { status: biz.status, body: biz.body };
     const business = biz && biz.ok ? biz : null;
     // With payments on, a booking needs a saved card (402 no_payment_method otherwise).
@@ -111,37 +153,44 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
       ? (staffBy ? await deps.payments.defaultCard(userId, account).catch(() => null) : await deps.payments.defaultCard(userId, account))
       : null;
 
+    const n = body.taxis;
+    const groupId = n > 1 ? randomUUID() : null;
     const client = await db.connect();
-    let trip: Record<string, any>;
-    // Text the recipient once the booking stands (after commit and, with payments on, the card hold).
-    let notify: (() => Promise<void>) | null = null;
+    const trips: Record<string, any>[] = [];
+    // Texts after commit (and, with payments on, the card hold): parcel recipient, taxi passengers.
+    const notify: (() => Promise<void>)[] = [];
     try {
       await client.query('BEGIN');
-      const { rows } = await client.query(
-        `INSERT INTO trips (service_type, customer_id, jurisdiction_id, tariff_id, tax_profile_id, pickup_point, dropoff_point,
-                            pickup_address, dropoff_address, scheduled_for, quote, distance_m, fare_cents, fees_cents,
-                            tax_breakdown, tip_cents, total_cents, platform_fee_cents, operator_type, conditions,
-                            market_setting_id, operator_code, passengers, dispatch_at, booked_by, arrive_by,
-                            business_account_id, business_reference, payment_method, passenger_name, passenger_phone)
-         VALUES ($1, $2, $3, $4, $5, ST_MakePoint($6, $7)::geography, ST_MakePoint($8, $9)::geography,
-                 $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28,
-                 $29, $30, $31, $32, $33)
-         RETURNING id, service_type, status, total_cents, pickup_address, dropoff_address, requested_at, passengers, scheduled_for, dispatch_at, arrive_by,
-                   business_account_id, business_reference, payment_method, passenger_name`,
-        [
-          body.service_type, userId, p.chain[0]!.id, p.tariff.id, p.tax.ids[0],
-          body.pickup.lng, body.pickup.lat, body.dropoff.lng, body.dropoff.lat,
-          body.pickup_address ?? null, body.dropoff_address ?? null, scheduled, p.q, p.route.distance_m,
-          p.q.fare_cents, p.q.fees.reduce((a, f) => a + f.amount_cents, 0),
-          Object.fromEntries(p.q.taxes.map((t) => [t.code, t.amount_cents])), p.q.tip_cents, p.q.total_cents,
-          p.q.driver_payout.platform_fee_cents, body.service_type === 'taxi' ? 'taxi' : body.operator_type, body.conditions,
-          p.market.id, p.market.operator?.code ?? null, body.service_type === 'taxi' ? body.passengers ?? null : null,
-          startAt, staffBy, arriveBy,
-          business?.account.id ?? null, business?.reference ?? null, business ? 'invoice' : null,
-          body.passenger?.name ?? null, body.passenger?.phone ?? null,
-        ],
-      );
-      trip = rows[0];
+      for (let i = 0; i < n; i++) {
+        const who = body.passenger_contacts[i] ?? null;
+        const { rows } = await client.query(
+          `INSERT INTO trips (service_type, customer_id, jurisdiction_id, tariff_id, tax_profile_id, pickup_point, dropoff_point,
+                              pickup_address, dropoff_address, scheduled_for, quote, distance_m, fare_cents, fees_cents,
+                              tax_breakdown, tip_cents, total_cents, platform_fee_cents, operator_type, conditions,
+                              market_setting_id, operator_code, passengers, dispatch_at, booked_by, arrive_by, stops,
+                              group_id, group_seq, client_ref, passenger_name, passenger_phone,
+                              business_account_id, business_reference, payment_method)
+           VALUES ($1, $2, $3, $4, $5, ST_MakePoint($6, $7)::geography, ST_MakePoint($8, $9)::geography,
+                   $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29,
+                   $30, $31, $32, $33, $34, $35, $36, $37)
+           RETURNING ${TRIP_COLUMNS}, business_account_id, business_reference, payment_method`,
+          [
+            body.service_type, userId, p.chain[0]!.id, p.tariff.id, p.tax.ids[0],
+            body.pickup.lng, body.pickup.lat, body.dropoff.lng, body.dropoff.lat,
+            body.pickup_address ?? null, body.dropoff_address ?? null, scheduled, p.q, p.route.distance_m,
+            p.q.fare_cents, p.q.fees.reduce((a, f) => a + f.amount_cents, 0),
+            Object.fromEntries(p.q.taxes.map((t) => [t.code, t.amount_cents])), p.q.tip_cents, p.q.total_cents,
+            p.q.driver_payout.platform_fee_cents, body.service_type === 'taxi' ? 'taxi' : body.operator_type, body.conditions,
+            p.market.id, p.market.operator?.code ?? null, body.service_type === 'taxi' ? body.passengers ?? null : null,
+            startAt, staffBy, arriveBy,
+            JSON.stringify(body.stops.map((x) => ({ lat: x.lat, lng: x.lng, address: x.address ?? null }))),
+            groupId, groupId ? i + 1 : null, body.client_ref ?? null, who?.name ?? null, who ? toE164(who.phone) : null,
+            business?.account.id ?? null, business?.reference ?? null, business ? 'invoice' : null,
+          ],
+        );
+        trips.push(rows[0]);
+      }
+      const trip = trips[0]!;
       if (body.parcel) {
         const parcel = body.parcel;
         const tier = parcelTier(parcel);
@@ -162,41 +211,73 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
         if (parcel.notify_recipient && deps.texts) {
           const sender = (await client.query(`SELECT full_name FROM users WHERE id = $1`, [userId])).rows[0]?.full_name ?? null;
           const texts = deps.texts;
-          notify = () => texts.send({ to: toE164(parcel.recipient_phone), body: recipientText({ sender, url: trip.tracking_url, pin: pin ?? undefined, brand: p.market.brand.name }) });
+          notify.push(() => texts.send({ to: toE164(parcel.recipient_phone), body: recipientText({ sender, url: trip.tracking_url, pin: pin ?? undefined, brand: p.market.brand.name }) }));
         }
       }
-      trip.estimate = p.q;
-      if (business) trip.business = { id: business.account.id, name: business.account.name };
+      if (deps.texts && trips.some((t) => t.passenger_phone)) {
+        const orderer = (await client.query(`SELECT full_name FROM users WHERE id = $1`, [userId])).rows[0]?.full_name ?? null;
+        const texts = deps.texts;
+        for (const t of trips.filter((x) => x.passenger_phone)) {
+          notify.push(() => texts.send({ to: t.passenger_phone, body: passengerBookedText({ orderer, brand: p.market.brand.name, pickup: t.pickup_address, scheduled_for: t.scheduled_for }) }));
+        }
+      }
+      for (const t of trips) {
+        t.estimate = p.q;
+        if (business) t.business = { id: business.account.id, name: business.account.name };
+      }
       await client.query('COMMIT');
     } catch (e) {
       await client.query('ROLLBACK');
+      // The same press arrived twice at the same moment: give back what the first one booked.
+      if (body.client_ref && (e as { code?: string }).code === '23505') {
+        const { rows } = await db.query(`SELECT ${TRIP_COLUMNS} FROM trips WHERE customer_id = $1 AND client_ref = $2 ORDER BY group_seq NULLS FIRST`, [userId, body.client_ref]);
+        if (rows.length) return { status: 200, body: withGroup(rows, true) };
+      }
       throw e;
     } finally {
       client.release();
     }
 
+    const cancel = (ids: string[]) => db.query(`UPDATE trips SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'system' WHERE id = ANY($1)`, [ids]);
     // Hold the upfront price on the rider's card before any driver is offered the trip
-    // (booked rides: at dispatch time, see scheduled.ts).
+    // (booked rides: at dispatch time, see scheduled.ts). Several taxis: one hold each; if one is
+    // declined the whole order is called off (the holds already made are released).
+    const waiting = new Set<string>();
     if (deps.payments && card && !scheduled) {
-      let pay;
-      try {
-        pay = await deps.payments.authorizeTrip(trip.id, card);
-      } catch (e) {
-        await db.query(`UPDATE trips SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'system' WHERE id = $1`, [trip.id]);
-        throw e;
+      for (const t of trips) {
+        let pay;
+        try {
+          pay = await deps.payments.authorizeTrip(t.id, card);
+        } catch (e) {
+          await callOff(t.id);
+          throw e;
+        }
+        t.payment = pay;
+        if (pay.status === 'failed') {
+          await callOff(t.id);
+          return { status: 402, body: { error: 'payment_declined', trip_id: t.id, ...pay } };
+        }
+        // 3-D Secure: the app completes it with client_secret, then calls /payment/confirm (which starts dispatch).
+        if (pay.status === 'requires_action') waiting.add(t.id);
       }
-      trip.payment = pay;
-      if (pay.status === 'failed') {
-        await db.query(`UPDATE trips SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'system' WHERE id = $1`, [trip.id]);
-        return { status: 402, body: { error: 'payment_declined', trip_id: trip.id, ...pay } };
-      }
-      // 3-D Secure: the app completes it with client_secret, then calls /payment/confirm.
-      if (pay.status === 'requires_action') return { status: 201, body: trip };
     }
-    notify?.().catch((e) => app.log.warn({ err: e, trip: trip.id }, 'recipient text failed'));
+    for (const send of notify) send().catch((e) => app.log.warn({ err: e, trip: trips[0]!.id }, 'booking text failed'));
     // Booked rides go to dispatch at their lead time (scheduled.ts); on-demand ones now.
-    if (!scheduled) deps.onTripCreated?.(trip.id);
-    return { status: 201, body: trip };
+    if (!scheduled) for (const t of trips) if (!waiting.has(t.id)) deps.onTripCreated?.(t.id);
+    return { status: 201, body: withGroup(trips, false) };
+
+    async function callOff(failedId: string) {
+      const ids = trips.map((t) => t.id as string);
+      await cancel(ids);
+      for (const t of trips) if (t.id !== failedId && t.payment) await deps.payments!.releaseTrip(t.id).catch((e) => app.log.error(e));
+    }
+  }
+
+  /** The first trip, plus the whole order when it has several taxis (`group.trips`, taxi 1 first). */
+  function withGroup(rows: Record<string, any>[], duplicate: boolean) {
+    const first: Record<string, any> = { ...rows[0]!, ...(duplicate ? { duplicate: true } : {}) };
+    if (rows.length > 1 || first.group_id) first.group = { id: first.group_id, size: rows.length, trips: rows };
+    return first;
   }
 
   // ------------------------------------------------------------------ driver profile

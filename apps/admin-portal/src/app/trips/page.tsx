@@ -133,11 +133,25 @@ function TripPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
         <p className="sub"><code>{t.id}</code></p>
         <p>{t.service_type === "taxi" ? tt.common.taxi : x.parcelTier(t.parcel?.tier ?? "?")}{t.vehicle ? ` · ${t.vehicle.make} ${t.vehicle.model}, ${t.vehicle.plate}` : ""}</p>
         <p><strong>{x.pickup}</strong> {t.pickup_address ?? `${t.pickup.lat.toFixed(5)}, ${t.pickup.lng.toFixed(5)}`}<br />
+          {(t.stops ?? []).map((st, i) => <span key={i}><strong>{x.stop(i + 1)}</strong> {st.address ?? `${st.lat.toFixed(5)}, ${st.lng.toFixed(5)}`}<br /></span>)}
           <strong>{x.dropoff}</strong> {t.dropoff_address ?? `${t.dropoff.lat.toFixed(5)}, ${t.dropoff.lng.toFixed(5)}`}</p>
+        {t.destination_changes?.length ? (
+          <p className="sub">{t.destination_changes.map((c, i) => (
+            <span key={i}>{x.destChanged(when(c.at), c.from_address ?? "—", c.to_address ?? `${c.lat.toFixed(5)}, ${c.lng.toFixed(5)}`, $(c.estimate_cents))}<br /></span>
+          ))}</p>
+        ) : null}
         <p>{x.requestedAt(when(t.requested_at), t.scheduled_for ? when(t.scheduled_for) : null)}<br />
           {x.startedAt(when(t.started_at))} · {t.cancelled_at ? x.cancelledAt(when(t.cancelled_at)) : x.completedAt(when(t.completed_at))}</p>
         <p><strong>{x.rider}</strong> {t.rider_name ?? "—"} {t.rider_phone ?? ""} · <Link href={`/trips?rider=${t.rider_id}`}>{x.theirTrips}</Link><br />
           <strong>{x.driver}</strong> {t.driver_number != null ? `#${driverNumber(t.driver_number)} ` : ""}{t.driver_name ?? "—"} {t.driver_phone ?? ""}{t.driver_id ? <> · <Link href={`/trips?driver=${t.driver_id}`}>{x.theirTrips}</Link></> : null}</p>
+        {t.passenger ? <p><strong>{x.passenger}</strong> {t.passenger.name ?? "—"} {t.passenger.phone ?? ""} <span className="sub">{x.orderedForOther}</span></p> : null}
+        {t.group?.length ? (
+          <p><strong>{x.groupTitle(t.group.length)}</strong><br />
+            {t.group.map((g) => (
+              <span key={g.id}>{g.id === t.id ? <strong>{x.groupTaxi(g.seq)}</strong> : <Link href={`/trips?id=${g.id}`}>{x.groupTaxi(g.seq)}</Link>}
+                {" "}· {STATUS[g.status] ?? g.status}{g.driver_name ? ` · ${g.driver_number != null ? `#${driverNumber(g.driver_number)} ` : ""}${g.driver_name}` : ""}{g.passenger_name ? ` · ${g.passenger_name}` : ""}<br /></span>
+            ))}</p>
+        ) : null}
       </div>
       <div className="card">
         <h2>{x.price}</h2>

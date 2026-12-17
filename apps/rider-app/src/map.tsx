@@ -61,8 +61,11 @@ function nearEdge(v: Viewport, at: LatLng): boolean {
  * under the finger. The base map is a static image from the provider (no native map SDK,
  * so it runs in Expo Go and on web); demo mode draws a schematic with the river.
  */
-export function MapPreview({ pickup, dropoff, path, onTap, hint, driver, heading, trail, height = HEIGHT, follow }: {
-  pickup?: LatLng; dropoff?: LatLng; path?: LatLng[]; onTap?: (p: LatLng) => void; hint?: string;
+export function MapPreview({ pickup, dropoff, stops, path, onTap, hint, driver, heading, trail, height = HEIGHT, follow }: {
+  pickup?: LatLng; dropoff?: LatLng; path?: LatLng[];
+  /** Stops between pickup and drop-off, numbered 1, 2, 3 on the map. */
+  stops?: LatLng[];
+  onTap?: (p: LatLng) => void; hint?: string;
   /** Map height in points (default 220). */
   height?: number;
   /** Live trip: frame only the driver and where they are heading (pickup, then drop-off), closer in. */
@@ -75,7 +78,7 @@ export function MapPreview({ pickup, dropoff, path, onTap, hint, driver, heading
   const [width, setWidth] = useState(0);
   const [zoomDelta, setZoomDelta] = useState(0);
   const HEIGHT_ = height;
-  const pts = (follow ? [follow] : [pickup, dropoff]).filter((p): p is LatLng => !!p);
+  const pts = (follow ? [follow] : [pickup, ...(stops ?? []), dropoff]).filter((p): p is LatLng => !!p);
   useEffect(() => setZoomDelta(0), [pickup?.lat, pickup?.lng, dropoff?.lat, dropoff?.lng]);
   if (driver) pts.push(driver);
   const fit = fitViewport(path && path.length > 1 ? [...pts, ...path] : pts, width || 1, HEIGHT_, SERVICE_CENTER);
@@ -105,6 +108,7 @@ export function MapPreview({ pickup, dropoff, path, onTap, hint, driver, heading
           {path && path.length > 1 ? <Polyline v={v} path={path} color={colors.brand} width={4} /> : null}
           {trail && trail.length > 1 ? <Polyline v={v} path={trail} color={colors.ink} width={3} /> : null}
           {pickup ? <Pin v={v} at={pickup} label="A" color={colors.brand} /> : null}
+          {stops?.map((x, i) => <Pin key={i} v={v} at={x} label={String(i + 1)} color={colors.ink} />)}
           {dropoff ? <Pin v={v} at={dropoff} label="B" color={colors.parcel} /> : null}
           {driver ? <DriverMarker v={v} at={driver} heading={heading} label={s.yourDriver} /> : null}
           {url ? null : AREA_LABELS.map((a) => {

@@ -5,6 +5,9 @@ import type { TripStatus } from '@transpo/dispatch';
  * Websocket protocol for GET /v1/live. JSON text frames, one message per frame.
  * The same shapes are exported from @transpo/client for the apps.
  */
+/** A stop on the way: the driver lets the rider off or picks something up, then drives on. */
+export interface TripStop { lat: number; lng: number; address: string | null }
+
 export interface LiveTrip {
   id: string;
   service_type: 'taxi' | 'parcel';
@@ -14,6 +17,8 @@ export interface LiveTrip {
   dropoff: { lat: number; lng: number };
   pickup_address: string | null;
   dropoff_address: string | null;
+  /** Taxi stops between pickup and drop-off, in order (absent = none). */
+  stops?: TripStop[];
   total_cents: number;
   /** Driver messages only. */
   payout_cents?: number;
@@ -21,12 +26,14 @@ export interface LiveTrip {
   cancelled_by?: 'rider' | 'driver' | 'staff' | 'system';
   /** Driver cancels: the reason (e.g. too_many_passengers, items_dont_fit, rider_no_show), so the rider knows what to do next. */
   cancel_reason?: string;
+  /** Several taxis in one order: the order, this taxi's number (1..size) and how many taxis. */
+  group?: { id: string; seq: number; size: number };
+  /** Ordered for someone else: who rides. The driver also gets the phone number, to call or text them. */
+  passenger_contact?: { name: string | null; phone: string | null };
   /** Taxi party size booked, when the rider gave one (5+ = larger vehicle). */
   passengers?: number;
   /** Billed to a company account (monthly invoice): the driver takes no payment. reference: rider side only. */
   billed_to?: { name: string; reference?: string | null };
-  /** Who rides, when someone else booked (a receptionist for a guest). */
-  passenger_name?: string;
   /**
    * Driver on the way and late (see packages/dispatch/src/pickup-rules.ts): level 1 past the first
    * threshold (12 min), 2 past the second (15 min). The rider may take another driver or cancel at no charge.

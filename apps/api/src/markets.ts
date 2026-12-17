@@ -5,7 +5,7 @@ import type pg from 'pg';
 import { z } from 'zod';
 import { isAdminStaff, requireRole } from './auth';
 import { NEARBY_MAX_M, NEARBY_MIN_M } from './push';
-import { SCHEDULING_LIMITS, DELAY_MAX, DELAY_MIN, NO_SHOW_WAIT_MAX, NO_SHOW_WAIT_MIN, CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, OUT_OF_CITY_MAX_CENTS, SEARCH_RADIUS_MAX, SEARCH_RADIUS_MIN } from '@transpo/dispatch';
+import { SCHEDULING_LIMITS, DELAY_MAX, DELAY_MIN, NO_SHOW_WAIT_MAX, NO_SHOW_WAIT_MIN, MAX_STOPS_LIMIT, MAX_TAXIS_LIMIT, CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, OUT_OF_CITY_MAX_CENTS, SEARCH_RADIUS_MAX, SEARCH_RADIUS_MIN } from '@transpo/dispatch';
 import { parsePeriod, toCsv, type Report } from './quebec/reports';
 
 const TZ = 'America/Toronto';
@@ -56,6 +56,10 @@ const MarketPatch = z.object({
     delay_warn_min: z.number().int().min(DELAY_MIN).max(DELAY_MAX),
     delay_alert_min: z.number().int().min(DELAY_MIN).max(DELAY_MAX),
     no_show_wait_min: z.number().int().min(NO_SHOW_WAIT_MIN).max(NO_SHOW_WAIT_MAX),
+    /** Stops a taxi rider may add between pickup and drop-off (0 = off). */
+    max_stops: z.number().int().min(0).max(MAX_STOPS_LIMIT).optional(),
+    /** Taxis a rider may order at once (1 = off). */
+    max_taxis: z.number().int().min(1).max(MAX_TAXIS_LIMIT).optional(),
   }).refine((r) => r.delay_alert_min >= r.delay_warn_min, { message: 'delay_alert_min must be at least delay_warn_min' }).optional(),
   /** Booked rides: offer lead time, booking window, rider reminder, "arrive by" margin (minutes / days). */
   scheduling: z.object({

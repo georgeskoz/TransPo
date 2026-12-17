@@ -6,6 +6,9 @@ import type { LatLng, ServiceType, Trip } from './index';
 
 export type TripStatus = Trip['status'];
 
+/** A stop on the way, between pickup and drop-off. */
+export interface TripStop { lat: number; lng: number; address: string | null }
+
 export interface LiveTrip {
   id: string;
   service_type: ServiceType;
@@ -15,6 +18,8 @@ export interface LiveTrip {
   dropoff: LatLng;
   pickup_address: string | null;
   dropoff_address: string | null;
+  /** Taxi stops between pickup and drop-off, in order (absent = none). */
+  stops?: TripStop[];
   total_cents: number;
   payout_cents?: number;
   /** Who cancelled, once the trip is cancelled. */
@@ -48,11 +53,13 @@ export interface LiveTrip {
   /** Driver cancels: why (e.g. too_many_passengers, items_dont_fit), so the rider knows what to do next. */
   cancel_reason?: string;
   /** Taxi party size booked (5+ = larger vehicle). */
+  /** Several taxis in one order: the order, this taxi's number (1..size) and how many taxis. */
+  group?: { id: string; seq: number; size: number };
+  /** Ordered for someone else: who rides. The driver also gets the phone number, to call or text them. */
+  passenger_contact?: { name: string | null; phone: string | null };
   passengers?: number;
   /** Billed to a company account (monthly invoice): the driver takes no payment. reference: rider side only. */
   billed_to?: { name: string; reference?: string | null };
-  /** Who rides, when someone else booked (a receptionist for a guest). */
-  passenger_name?: string;
   /** Driver on the way and late: level 1 past the first threshold (12 min), 2 past the second (15 min). */
   delay?: { level: 1 | 2; since: string | null };
   /** Booked ride: pickup time, the arrival asked for, and booked = waiting for its dispatch time (not searching yet). */

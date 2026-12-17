@@ -51,6 +51,8 @@ export interface QuoteRequest {
   operator_type?: 'taxi' | 'ptc';
   pickup: LatLng;
   dropoff: LatLng;
+  /** Taxi stops between pickup and drop-off, in order (the market's limit: Brand.max_stops). */
+  stops?: (LatLng & { address?: string })[];
   requested_at?: string;
   conditions?: string[];
   tip_rate?: number;
@@ -82,6 +84,10 @@ export interface Brand {
   powered_by_fr: string | null;
   powered_by_en: string | null;
   operator_name: string | null;
+  /** How many stops a taxi rider may add in this market (0 = off; default 3). */
+  max_stops?: number;
+  /** How many taxis a rider may order at once in this market (1 = off; default 3). */
+  max_taxis?: number;
 }
 
 /** Brands used in demo mode (no API), mirroring the database seed. */
@@ -196,7 +202,7 @@ export interface TripMeterRates {
   started_at: string | null;
 }
 
-export interface PickupRulesSettings { delay_warn_min: number; delay_alert_min: number; no_show_wait_min: number }
+export interface PickupRulesSettings { delay_warn_min: number; delay_alert_min: number; no_show_wait_min: number; /** Stops a taxi rider may add (0-5, default 3). */ max_stops?: number; /** Taxis in one order (1-5, default 3; 1 = off). */ max_taxis?: number }
 
 export interface RiderBusinessAccount { id: string; name: string; require_reference: boolean }
 export interface BusinessAccountInput {
@@ -224,10 +230,16 @@ export interface TripRequest extends QuoteRequest {
   arrive_by?: string;
   /** Taxi party size: 5 or more is matched only with vehicles that have the seats (same fare). */
   passengers?: number;
-  /** Bill to a company account (see business.me()): monthly invoice, no card at booking. */
+  /** Several taxis for the same trip (up to Brand.max_taxis); each one is its own trip. */
+  taxis?: number;
+  /** Ordered for someone else: who rides in each taxi (index 0 = taxi 1; null = the person ordering). */
+  passenger_contacts?: ({ name: string; phone: string } | null)[];
+  /** One per Confirm press: the same press sent twice gives back the same trips (double-tap guard). */
+  client_ref?: string;
+  /** The rider confirmed ordering the same ride again (otherwise 409 duplicate_order). */
+  allow_duplicate?: boolean;
+  /** Bill to a company account (businessAccounts()): monthly invoice, no card at booking. */
   bill_to?: { business_id: string; reference?: string };
-  /** Who rides, when the booker isn't the passenger. */
-  passenger?: { name: string; phone?: string };
   /** Shown to the driver on the offer. */
   pickup_address?: string;
   dropoff_address?: string;
@@ -256,6 +268,15 @@ export interface Trip {
   scheduled_for?: string | null;
   arrive_by?: string | null;
   dispatch_at?: string | null;
+  /** Several taxis in one order: this taxi's number and the order's other taxis (taxi 1 first). */
+  group_id?: string | null;
+  group_seq?: number | null;
+  group?: { id: string; size: number; trips: Trip[] };
+  /** Ordered for someone else: who rides. */
+  passenger_name?: string | null;
+  passenger_phone?: string | null;
+  /** The same Confirm press arrived twice: these are the trips the first one booked. */
+  duplicate?: boolean;
 }
 
 export interface TripPayment {
@@ -537,6 +558,14 @@ export interface NoDriverDiagnosis {
 export interface AdminTripDetail extends AdminTripRow {
   no_driver?: NoDriverDiagnosis | null;
   pickup: { lat: number; lng: number }; dropoff: { lat: number; lng: number };
+  /** Rider changed the destination on the way: each change with the new estimate, oldest first. */
+  destination_changes?: { at: string; from_address: string | null; to_address: string | null; lat: number; lng: number; estimate_cents: number }[];
+  /** Taxi stops between pickup and drop-off, in order. */
+  stops?: { lat: number; lng: number; address: string | null }[];
+  /** Ordered for someone else: who rides (rider_* ordered and pays). */
+  passenger?: { name: string | null; phone: string | null } | null;
+  /** Several taxis in one order: each taxi of it, taxi 1 first. */
+  group?: { id: string; seq: number; status: TripStatusName; passenger_name: string | null; driver_number: number | null; driver_name: string | null }[] | null;
   vehicle: { plate: string; make: string; model: string } | null;
   parcel: { tier: string; recipient_name: string | null; pod_method: string | null; picked_up_at: string | null; delivered_at: string | null } | null;
   meter: { distance_m: number; wait_seconds: number; source: string; device: { distance_m: number; wait_seconds: number } | null; trail: { distance_m: number; wait_seconds: number } | null } | null;
@@ -1186,6 +1215,19 @@ export function createClient(opts: ClientOptions = {}) {
         let q: QuoteResponse;
         try { q = demoQuote(req); } catch (e) { return Promise.reject(e); }
         const proof = req.parcel?.proof_required ?? 'pin';
+        const n = req.service_type === 'taxi' ? Math.max(1, req.taxis ?? 1) : 1;
+        if (n > 1) {
+          // Several taxis: one demo trip each, offered one after the other.
+          const gid = `demo-group-${Date.now()}`;
+          const trips: Trip[] = Array.from({ length: n }, (_, i) => ({
+            id: `demo-${Date.now()}-${i + 1}`, service_type: 'taxi', status: 'requested', total_cents: q.estimate.total_cents,
+            requested_at: new Date().toISOString(), estimate: q.estimate, group_id: gid, group_seq: i + 1,
+            passenger_name: req.passenger_contacts?.[i]?.name ?? null,
+          }));
+          trips.forEach((t, i) => setTimeout(() => demoLive!.riderRequested(t, req.pickup, req.dropoff, undefined,
+            req.stops?.map((x) => ({ lat: x.lat, lng: x.lng, address: x.address ?? null })), { id: gid, seq: i + 1, size: n }), i * 400));
+          return Promise.resolve({ ...trips[0]!, group: { id: gid, size: n, trips } });
+        }
         const id = `demo-${Date.now()}`;
         const trip: Trip = {
           id, service_type: req.service_type, status: 'requested', total_cents: q.estimate.total_cents,
@@ -1196,7 +1238,8 @@ export function createClient(opts: ClientOptions = {}) {
             parcel: { size: req.parcel.size, proof_required: proof, ...q.parcel_tier },
           } : {}),
         };
-        setTimeout(() => demoLive!.riderRequested(trip, req.pickup, req.dropoff, req.parcel ? { proof: trip.parcel!.proof_required, recipient: req.parcel.recipient_name, dropoff_address: req.dropoff_address ?? null, size: trip.parcel!.tier } : undefined), 0);
+        setTimeout(() => demoLive!.riderRequested(trip, req.pickup, req.dropoff, req.parcel ? { proof: trip.parcel!.proof_required, recipient: req.parcel.recipient_name, dropoff_address: req.dropoff_address ?? null, size: trip.parcel!.tier } : undefined,
+          req.stops?.map((x) => ({ lat: x.lat, lng: x.lng, address: x.address ?? null }))), 0);
         return Promise.resolve(trip);
       }
       return call('/v1/trips', { method: 'POST', body: JSON.stringify(req) });
@@ -1228,6 +1271,18 @@ export function createClient(opts: ClientOptions = {}) {
     /** Rider: move a booked ride to another pickup time (before dispatch starts). */
     reschedule(id: string, scheduled_for: string): Promise<LiveTrip> {
       return demo ? Promise.resolve(demoLive!.reschedule(id, scheduled_for)) : call(`/v1/trips/${id}/schedule`, { method: 'PATCH', body: JSON.stringify({ scheduled_for }) });
+    },
+    /**
+     * Rider: change the destination of a taxi ride, also during the ride. The driver's navigation
+     * reroutes; the meter still sets the fare, `estimate` is the new estimate for the whole trip.
+     */
+    changeDestination(id: string, dropoff: LatLng, dropoff_address?: string): Promise<{ trip: LiveTrip; estimate: Quote }> {
+      if (demo) {
+        const trip = demoLive!.changeDestination(id, dropoff, dropoff_address ?? null);
+        const q = demoQuote({ service_type: 'taxi', pickup: trip.pickup, dropoff, stops: trip.stops?.map((x) => ({ lat: x.lat, lng: x.lng })) });
+        return Promise.resolve({ trip, estimate: q.estimate });
+      }
+      return call(`/v1/trips/${id}/destination`, { method: 'PATCH', body: JSON.stringify({ dropoff, dropoff_address }) });
     },
     /** Rider, when the driver is late: give the trip to another driver (no fee). */
     newDriver(id: string): Promise<LiveTrip> {
@@ -1647,7 +1702,8 @@ export function demoQuote(req: QuoteRequest): QuoteResponse {
   if (!j) throw new ApiError(422, 'outside_service_area');
   const side = j.side;
   const at = req.requested_at ? new Date(req.requested_at) : new Date();
-  const distance_m = Math.round(haversineM(req.pickup, req.dropoff) * 1.3);
+  const pts = [req.pickup, ...(req.stops ?? []), req.dropoff];
+  const distance_m = Math.round(pts.slice(1).reduce((n, b, i) => n + haversineM(pts[i]!, b), 0) * 1.3);
   const duration_s = Math.round((distance_m / 1000 / 30) * 3600);
   const p = presets;
   const chain = side === 'QC'

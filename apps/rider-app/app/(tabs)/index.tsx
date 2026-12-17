@@ -1,22 +1,38 @@
 import { useEffect, useRef, useState } from 'react';
-import { Switch, Text, View } from 'react-native';
-import { isActive } from '@transpo/client';
+import { Switch, Text, TextInput, View } from 'react-native';
+import { ApiError, isActive } from '@transpo/client';
 import { Banner, Button, Card, Field, Label, Screen, Segmented, colors } from '@transpo/ui';
 import { errorText, money, type Place, type QuoteResponse, type RiderBusinessAccount } from '@transpo/client';
 import { useApp } from '@/src/app-context';
 import { bookTrip } from '@/src/book';
 import { WhenPicker, firstSlot, whenText } from '@/src/when-picker';
 import { TripTracker } from '@/src/trip-tracker';
-import { TripPlanner } from '@/src/trip-planner';
+import { TripPlanner, filledStops, type StopSlot } from '@/src/trip-planner';
 import { QuoteSummary } from '@/src/components';
 
 export default function RideScreen() {
-  const { s, api, addTrip, locale, brandAt, live, dismissed, dismissTrip } = useApp();
+  const { s, api, addTrip, locale, brand, brandAt, live, dismissed, dismissTrip } = useApp();
   const [from, setFrom] = useState<Place>();
   const [to, setTo] = useState<Place>();
+  // Stops between pickup and drop-off (taxi only; the market sets how many, 3 by default).
+  const [stops, setStops] = useState<StopSlot[]>([]);
+  const via = filledStops(stops);
+  const viaKey = via.map((x) => `${x.lat},${x.lng}`).join('|');
   const [airport, setAirport] = useState(false);
   // Party size: 1-4 is any car; 5+ goes only to vans / 6+ seat vehicles. Same fare.
   const [party, setParty] = useState<'std' | '5' | '6' | '7'>('std');
+  // Several taxis for the same trip (a group needing more than one car), up to the market's limit.
+  const [taxis, setTaxis] = useState(1);
+  // Ordered for someone else: who rides in each taxi (empty row = the rider ordering rides in that one).
+  const [forOthers, setForOthers] = useState(false);
+  const [contacts, setContacts] = useState<{ name: string; phone: string }[]>([]);
+  /** 409 duplicate_order: the same ride was ordered moments ago; the rider may confirm another taxi. */
+  const [duplicate, setDuplicate] = useState(false);
+  /** Every taxi of the order just booked here (one, or the group). */
+  const [groupIds, setGroupIds] = useState<string[]>([]);
+  /** "Order another taxi" while a ride is on: show the form, not the ride (it stays in My trips). */
+  const [fresh, setFresh] = useState(false);
+  const maxTaxis = brand.max_taxis ?? 3;
   // Now, or booked for later by pickup time or by "I want to be there at" (pickup worked out by the API).
   const [when, setWhen] = useState<'now' | 'later'>('now');
   const [mode, setMode] = useState<'pickup' | 'arrive'>('pickup');
@@ -32,22 +48,29 @@ export default function RideScreen() {
   const [companies, setCompanies] = useState<RiderBusinessAccount[]>([]);
   const [payer, setPayer] = useState<string>('me');
   const [reference, setReference] = useState('');
-  const [guest, setGuest] = useState({ name: '', phone: '' });
   useEffect(() => { api.businessAccounts().then((r) => setCompanies(r.accounts)).catch(() => undefined); }, [api]);
   const company = companies.find((c) => c.id === payer);
 
   // The brand follows the pickup's market (Pro Taxi in Gatineau, TransPo in Ottawa).
   useEffect(() => { if (from) brandAt(from); }, [from, brandAt]);
   useEffect(() => setAirport(!!from?.label.includes('YOW')), [from]);
-  useEffect(() => { setQuote(undefined); setDone(undefined); }, [from, to, airport, when, mode, at]);
+  useEffect(() => { setQuote(undefined); setDone(undefined); setDuplicate(false); }, [from, to, viaKey, airport, when, mode, at]);
+  useEffect(() => { if (taxis > maxTaxis) setTaxis(Math.max(1, maxTaxis)); }, [maxTaxis, taxis]);
+  const contactList = forOthers ? Array.from({ length: taxis }, (_, i) => {
+    const c = contacts[i];
+    return c && c.name.trim() && c.phone.trim() ? { name: c.name.trim(), phone: c.phone.trim() } : null;
+  }) : [];
+  const missingPassenger = forOthers && !contactList.some(Boolean);
 
   const req = from && to ? {
     service_type: 'taxi' as const, operator_type: 'taxi' as const, pickup: from, dropoff: to,
+    ...(via.length ? { stops: via.map((x) => ({ lat: x.lat, lng: x.lng, address: x.label })) } : {}),
     conditions: airport ? ['airport_pickup'] : [],
     ...(party === 'std' ? {} : { passengers: Number(party) }),
+    ...(taxis > 1 ? { taxis } : {}),
+    ...(contactList.some(Boolean) ? { passenger_contacts: contactList } : {}),
     ...(when === 'now' ? {} : mode === 'pickup' ? { scheduled_for: at.toISOString() } : { arrive_by: at.toISOString() }),
     ...(company ? { bill_to: { business_id: company.id, ...(reference.trim() ? { reference: reference.trim() } : {}) } } : {}),
-    ...(company && guest.name.trim() ? { passenger: { name: guest.name.trim(), ...(guest.phone.trim() ? { phone: guest.phone.trim() } : {}) } } : {}),
   } : undefined;
   const sched = quote?.schedule;
 
@@ -57,32 +80,52 @@ export default function RideScreen() {
     try { setQuote(await api.quote(req)); } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
   }
 
-  async function book() {
+  async function book(extra: { client_ref?: string; allow_duplicate?: boolean } = {}) {
     if (!req || !quote) return;
-    const trip = await bookTrip(api, s, { ...req, pickup_address: from!.label, dropoff_address: to!.label });
+    const trip = await bookTrip(api, s, { ...req, ...extra, pickup_address: from!.label, dropoff_address: to!.label });
     if (tripId) dismissTrip(tripId); // the ended request makes way for the new one
+    const all = trip.group?.trips ?? [trip];
     setTripId(trip.id);
+    setGroupIds(all.map((x) => x.id));
     setLater(!!trip.scheduled_for);
-    addTrip({ ...trip, summary: `${from!.label} → ${to!.label}` });
+    setDuplicate(false);
+    const summary = [from!.label, ...via.map((x) => x.label), to!.label].join(' → ');
+    for (const x of [...all].reverse()) {
+      const label = [all.length > 1 && x.group_seq ? s.taxiOf(x.group_seq, all.length) : null, x.passenger_name ? s.rideFor(x.passenger_name) : null].filter(Boolean).join(' · ');
+      addTrip({ ...x, summary: label ? `${label} · ${summary}` : summary });
+    }
     setDone(trip.scheduled_for
       ? `${s.bookedFor(whenText(trip.scheduled_for, locale))} · ${s.estimate} ${money(quote.estimate.total_cents, locale)}`
       : `${s.requested} · ${s.estimate} ${money(quote.estimate.total_cents, locale)}`);
   }
 
-  async function confirm() {
+  // One reference per press: a second tap, or the app retrying, gets the same taxis back, not new ones.
+  async function confirm(allowDuplicate = false) {
+    if (busy) return;
     setBusy(true); setError(undefined);
-    try { await book(); } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
+    const ref = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    try { await book({ client_ref: ref, ...(allowDuplicate ? { allow_duplicate: true } : {}) }); } catch (e) {
+      if (e instanceof ApiError && e.code === 'duplicate_order') setDuplicate(true);
+      setError(errorText(e, locale));
+    } finally { setBusy(false); }
   }
 
   // After "No driver available" or a cancel: back to the addresses (kept), to change them and ask again.
   function changeTrip() {
     if (tripId) dismissTrip(tripId);
-    setTripId(undefined); setDone(undefined); setQuote(undefined); setError(undefined);
+    setTripId(undefined); setGroupIds([]); setDone(undefined); setQuote(undefined); setError(undefined); setDuplicate(false);
+  }
+
+  // "Order another taxi" while a ride is on: a new, separate ride (another route, another person).
+  // The ride under way keeps going and stays in My trips.
+  function orderAnother() {
+    setTripId(undefined); setGroupIds([]); setDone(undefined); setQuote(undefined); setError(undefined); setDuplicate(false);
+    resetTrip(); setWhen('now'); setAt(firstSlot()); setTaxis(1); setForOthers(false); setContacts([]); setFresh(true);
   }
 
   // "Reset trip": empty pickup and drop-off and start over.
   function resetTrip() {
-    setFrom(undefined); setTo(undefined); setQuote(undefined); setDone(undefined); setError(undefined);
+    setFrom(undefined); setTo(undefined); setStops([]); setQuote(undefined); setDone(undefined); setError(undefined);
   }
 
   // After booking for later: back to an empty form (the booked ride stays in My trips).
@@ -91,22 +134,25 @@ export default function RideScreen() {
   }
 
   // The ride on screen: the one booked here, or (app reopened) an open or just-finished one from the live feed.
-  const shownId = tripId ?? Object.values(live).find((t) => !dismissed.includes(t.id) && (isActive(t) || t.status === 'completed') && t.service_type === 'taxi' && !t.booked)?.id;
+  const shownId = tripId ?? (fresh ? undefined : Object.values(live).find((t) => !dismissed.includes(t.id) && (isActive(t) || t.status === 'completed') && t.service_type === 'taxi' && !t.booked)?.id);
   const shown = shownId ? live[shownId] : undefined;
   // Closed from the end-of-ride screen: start fresh.
   const closed = !!tripId && dismissed.includes(tripId);
   const reset = useRef(changeTrip);
   reset.current = changeTrip;
-  useEffect(() => { if (closed) { reset.current(); setFrom(undefined); setTo(undefined); } }, [closed]);
+  useEffect(() => { if (closed) { reset.current(); setFrom(undefined); setTo(undefined); setStops([]); } }, [closed]);
 
+  const activeCount = Object.values(live).filter((t) => isActive(t) && t.service_type === 'taxi').length;
   if (shownId && !closed && (tripId || shown)) {
     return (
       <Screen>
         {api.demo ? <Banner text={s.demoMode} /> : null}
         {error ? <Banner tone="danger" text={error} /> : null}
-        <TripTracker id={shownId} onRequestAgain={tripId && req && quote ? book : undefined} onChangeTrip={tripId ? changeTrip : undefined} />
+        {groupIds.length > 1 ? groupIds.map((gid) => <TripTracker key={gid} id={gid} />)
+          : <TripTracker id={shownId} onRequestAgain={tripId && req && quote ? () => book() : undefined} onChangeTrip={tripId ? changeTrip : undefined} />}
         {done ? <Text style={{ color: colors.muted, textAlign: 'center' }}>{done}</Text> : null}
-        {tripId && later && (shown?.booked ?? true) ? <Button variant="secondary" title={s.bookAnother} onPress={bookAnother} /> : null}
+        {tripId && later && (shown?.booked ?? true) ? <Button variant="secondary" title={s.bookAnother} onPress={bookAnother} />
+          : shown && isActive(shown) && !shown.booked ? <Button variant="secondary" title={s.orderAnother} onPress={orderAnother} /> : null}
       </Screen>
     );
   }
@@ -114,8 +160,10 @@ export default function RideScreen() {
   return (
     <Screen>
       {api.demo ? <Banner text={s.demoMode} /> : null}
+      {fresh && activeCount ? <Banner text={s.ridesInProgress(activeCount)} /> : null}
       <Card>
-        <TripPlanner from={from} to={to} onFrom={setFrom} onTo={setTo} onReset={resetTrip} />
+        <TripPlanner from={from} to={to} onFrom={setFrom} onTo={setTo} onReset={resetTrip}
+          stops={stops} onStops={setStops} maxStops={brand.max_stops ?? 3} />
       </Card>
 
       {/* No tip at booking: the rider can add one at the end, on the final meter fare. */}
@@ -137,6 +185,41 @@ export default function RideScreen() {
         </Card>
       ) : null}
 
+      {from && to && maxTaxis > 1 ? (
+        <Card>
+          <Label>{s.taxisTitle}</Label>
+          <Segmented value={String(taxis)} onChange={(v) => { setTaxis(Number(v)); setDone(undefined); setDuplicate(false); }}
+            options={Array.from({ length: maxTaxis }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }))} />
+          {taxis > 1 ? <Text style={{ color: colors.muted, marginTop: 6 }}>{s.taxisHint(taxis)}</Text> : null}
+        </Card>
+      ) : null}
+
+      {from && to ? (
+        <Card>
+          <Label>{s.whoRides}</Label>
+          <Segmented value={forOthers ? 'other' : 'me'} onChange={(v) => setForOthers(v === 'other')}
+            options={[{ value: 'me', label: s.rideMe }, { value: 'other', label: s.rideSomeoneElse }]} />
+          {forOthers ? (
+            <View style={{ marginTop: 10, gap: 8 }}>
+              <Text style={{ color: colors.muted }}>{s.passengerHint}{taxis > 1 ? ` ${s.passengerOptional}` : ''}</Text>
+              {Array.from({ length: taxis }, (_, i) => (
+                <View key={i} style={{ gap: 6 }}>
+                  {taxis > 1 ? <Text style={{ fontWeight: '700' }}>{s.passengerTaxi(i + 1)}</Text> : null}
+                  {(['name', 'phone'] as const).map((k) => (
+                    <TextInput key={k} value={contacts[i]?.[k] ?? ''} placeholder={k === 'name' ? s.passengerName : s.passengerPhone}
+                      accessibilityLabel={`${k === 'name' ? s.passengerName : s.passengerPhone}${taxis > 1 ? ` ${i + 1}` : ''}`}
+                      keyboardType={k === 'phone' ? 'phone-pad' : 'default'} autoComplete={k === 'phone' ? 'tel' : 'name'}
+                      onChangeText={(v) => setContacts((prev) => { const next = [...prev]; next[i] = { ...{ name: '', phone: '' }, ...next[i], [k]: v }; return next; })}
+                      style={{ borderWidth: 1, borderColor: colors.line, borderRadius: 10, padding: 10, fontSize: 15 }} />
+                  ))}
+                </View>
+              ))}
+              {missingPassenger ? <Text style={{ color: colors.danger }}>{s.needPassenger}</Text> : null}
+            </View>
+          ) : null}
+        </Card>
+      ) : null}
+
       {from && to && companies.length ? (
         <Card>
           <Label>{s.payWho}</Label>
@@ -146,8 +229,6 @@ export default function RideScreen() {
             <View style={{ marginTop: 10, gap: 6 }}>
               <Text style={{ color: colors.muted }}>{s.businessNote}</Text>
               <Field label={company.require_reference ? s.businessRefRequired : s.businessRef} value={reference} onChangeText={setReference} maxLength={100} />
-              <Field label={s.passengerName} value={guest.name} onChangeText={(v) => setGuest({ ...guest, name: v })} maxLength={120} />
-              {guest.name.trim() ? <Field label={s.passengerPhone} value={guest.phone} onChangeText={(v) => setGuest({ ...guest, phone: v })} keyboardType="phone-pad" maxLength={30} /> : null}
             </View>
           ) : null}
         </Card>
@@ -175,11 +256,13 @@ export default function RideScreen() {
           : `${s.suggestedPickup(whenText(sched.pickup_at, locale), sched.trip_min)}. ${s.bookedNote}`} />
       ) : null}
       {quote ? <QuoteSummary q={quote} /> : null}
+      {quote && taxis > 1 ? <Text style={{ color: colors.muted, textAlign: 'center' }}>{`× ${taxis} · ${money(quote.estimate.total_cents * taxis, locale)}`}</Text> : null}
+      {duplicate ? <Button variant="secondary" title={s.duplicateAnyway} onPress={() => confirm(true)} loading={busy} /> : null}
 
       {!quote ? (
         <Button title={s.getQuote} onPress={getQuote} disabled={!req} loading={busy} />
       ) : !done ? (
-        <Button title={when === 'now' ? s.confirmRide : s.bookLater} onPress={confirm} loading={busy} disabled={!!sched?.error || (!!company?.require_reference && !reference.trim())} />
+        <Button title={when === 'now' ? s.confirmRide : s.bookLater} onPress={() => confirm()} loading={busy} disabled={!!sched?.error || missingPassenger || (!!company?.require_reference && !reference.trim())} />
       ) : null}
     </Screen>
   );

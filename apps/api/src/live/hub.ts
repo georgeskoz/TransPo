@@ -1,3 +1,4 @@
+import type { TextSender } from '../parcels';
 import { randomUUID } from 'node:crypto';
 import type { WebSocket } from 'ws';
 import {
@@ -60,6 +61,8 @@ export class LiveHub {
   private riders = new Map<string, Set<WebSocket>>();
   /** Push notifications, when configured. Offers go by push to drivers whose app is in the background. */
   notifier?: Notifier;
+  /** SMS (Twilio), when configured: texts to the passenger of a taxi ordered for someone else. */
+  texts?: TextSender;
   /** Keeps each offer's answer (set by the Dispatcher: the driver's acceptance rate). */
   onOfferResult?: (driverId: string, tripId: string, result: 'accepted' | 'declined' | 'timeout', offeredAt: Date) => Promise<void>;
   /** Whether this instance runs dispatch for a trip (set by the Dispatcher). */

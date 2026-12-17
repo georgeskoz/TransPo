@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { Linking, Pressable, Text, View } from 'react-native';
 import { Banner, Button, CancelReasonPicker, Card, RatingBadge, colors } from '@transpo/ui';
-import { driverNumber, errorText, km, money, riderReasonsFor, type RiderCancelReason } from '@transpo/client';
+import { driverNumber, errorText, km, money, riderReasonsFor, toPlace, type RiderCancelReason } from '@transpo/client';
 import { useApp } from './app-context';
 import { MapPreview } from './map';
 import { TipPrompt } from './tip';
 import { RatePrompt } from './rate';
 import { TripReceipt } from './receipt';
 import { WhenPicker, whenText } from './when-picker';
+import { AddressField } from './trip-planner';
 
 const CANCELLABLE = ['requested', 'matched', 'arrived'];
 const ON_THE_ROAD = ['matched', 'arrived', 'in_progress', 'picked_up'];
@@ -24,11 +25,14 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
   /** Back to the addresses, to change pickup or destination. */
   onChangeTrip?: () => void;
 }) {
-  const { s, api, live, liveConnected, trips, cancelTrip, newDriver, reschedule, loadTrail, pushState, locale, brand, dismissTrip } = useApp();
+  const { s, api, live, liveConnected, trips, cancelTrip, newDriver, reschedule, changeDestination, loadTrail, pushState, locale, brand, dismissTrip } = useApp();
   const [moving, setMoving] = useState<Date>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [asking, setAsking] = useState(false);
+  /** "Change destination" open, and the estimate after the last change. */
+  const [newDest, setNewDest] = useState(false);
+  const [destEstimate, setDestEstimate] = useState<number>();
   const trip = live[id];
   const status = trip?.status ?? trips.find((x) => x.id === id)?.status ?? 'requested';
   const onTheRoad = ON_THE_ROAD.includes(status);
@@ -49,6 +53,15 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
     if (!moving) return;
     setBusy(true); setError(undefined);
     try { await reschedule(id, moving.toISOString()); setMoving(undefined); } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
+  }
+  // Taxi: the rider picks a new destination, before or during the ride; the driver's navigation reroutes.
+  const canChangeDest = trip?.service_type === 'taxi' && ['requested', 'matched', 'arrived', 'in_progress'].includes(status) && !booked;
+  async function pickDestination(g: { lat: number; lng: number; label: string; address?: string }) {
+    const p = toPlace(g);
+    if (!p) { setError(s.outsideArea); return; }
+    setBusy(true); setError(undefined);
+    try { setDestEstimate(await changeDestination(id, p)); setNewDest(false); }
+    catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
   }
   async function another() {
     setBusy(true); setError(undefined);
@@ -79,7 +92,7 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
     <Card style={{ borderColor: tone, borderWidth: 2 }}>
       {trip && onTheRoad ? (
         // The car moving on the map in real time, framed on where it is heading (pickup, then destination).
-        <MapPreview pickup={trip.pickup} dropoff={trip.dropoff} driver={trip.driver_location} heading={trip.driver_heading} trail={trip.driver_trail}
+        <MapPreview pickup={trip.pickup} dropoff={trip.dropoff} stops={trip.stops} driver={trip.driver_location} heading={trip.driver_heading} trail={trip.driver_trail}
           height={300} follow={trip.driver_location ? (status === 'in_progress' || status === 'picked_up' ? trip.dropoff : trip.pickup) : undefined} />
       ) : null}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
@@ -89,6 +102,12 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
           <Text style={{ fontSize: 22, fontWeight: '800', color: colors.brand }} accessibilityLabel={`${status === 'matched' ? s.etaMinutes : s.atDestinationIn} ${etaMin} ${s.minutes}`}>{etaMin} {s.minutes}</Text>
         ) : null}
       </View>
+      {trip?.group || trip?.passenger_contact?.name ? (
+        // Several taxis in one order, or a taxi ordered for someone else: which one this is.
+        <Text style={{ color: colors.muted, fontWeight: '600' }}>
+          {[trip.group ? s.taxiOf(trip.group.seq, trip.group.size) : null, trip.passenger_contact?.name ? s.rideFor(trip.passenger_contact.name) : null].filter(Boolean).join(' · ')}
+        </Text>
+      ) : null}
       {etaMin != null && (status === 'in_progress' || status === 'picked_up') ? <Text style={{ color: colors.muted }}>{s.atDestinationIn} {etaMin} {s.minutes}</Text> : null}
       {trip?.driver_id && ON_THE_ROAD.includes(status) ? (
         // Who is coming: name, roof-light number ("Pro Taxi #07"), car and plate.
@@ -121,6 +140,9 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
           ) : <Button variant="secondary" title={s.changeTime} onPress={() => setMoving(new Date(booked.scheduled_for!))} />}
         </View>
       ) : null}
+      {trip?.stops?.length && ON_THE_ROAD.includes(status) ? (
+        <Text style={{ color: colors.muted }}>{s.stopsLabel} · {trip.stops.map((x, i) => `${i + 1}. ${x.address ?? `${x.lat.toFixed(4)}, ${x.lng.toFixed(4)}`}`).join('  ')}</Text>
+      ) : null}
       {trip?.passengers && CANCELLABLE.includes(status) ? <Text style={{ color: colors.muted }}>{s.passengers} · {trip.passengers}</Text> : null}
       {waitLeft > 0 ? (
         <Text style={{ fontSize: 16, fontWeight: '700' }}>{s.riderWaitUntil} · {Math.floor(waitLeft / 60)}:{String(waitLeft % 60).padStart(2, '0')}</Text>
@@ -149,7 +171,19 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
             <Text style={{ color: colors.taxi, fontSize: 32, fontWeight: '800', fontVariant: ['tabular-nums'] }}>{money(trip.meter.fare_cents, locale)}</Text>
             <Text style={{ color: '#CBD5E1' }}>{km(trip.meter.distance_m, locale)} · {s.waitingTime} {Math.floor(trip.meter.wait_seconds / 60)} min</Text>
           </View>
-        ) : <Text style={{ color: colors.muted }}>{s.meterRunning} · {s.estimate} {money(trip.total_cents, locale)}</Text>
+        ) : <Text style={{ color: colors.muted }}>{s.meterRunning} · {s.estimate} {money(destEstimate ?? trip.total_cents, locale)}</Text>
+      ) : null}
+      {canChangeDest && trip ? (
+        <View style={{ gap: 6 }}>
+          <Text style={{ color: colors.muted }}>{s.to} · {trip.dropoff_address ?? `${trip.dropoff.lat.toFixed(4)}, ${trip.dropoff.lng.toFixed(4)}`}</Text>
+          {destEstimate != null ? <Text style={{ color: colors.muted }}>{s.newEstimate} {money(destEstimate, locale)} · {s.meterDecides}</Text> : null}
+          {newDest ? (
+            <>
+              <AddressField label={s.newDestination} near={trip.dropoff} active onFocus={() => undefined} onPick={pickDestination} onError={setError} />
+              <Button variant="secondary" title={s.keepDestination} onPress={() => { setNewDest(false); setError(undefined); }} disabled={busy} />
+            </>
+          ) : <Button variant="secondary" title={s.changeDestination} onPress={() => setNewDest(true)} />}
+        </View>
       ) : null}
       {status === 'completed' && trip ? (
         // End of the ride: the final amount (the meter for taxis), the receipt (fees, taxes, payment),

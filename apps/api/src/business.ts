@@ -33,10 +33,6 @@ export const BillTo = z.object({
   /** Cost centre, room number, purchase order... printed on the invoice line. */
   reference: z.string().trim().max(100).optional(),
 });
-export const Passenger = z.object({
-  name: z.string().trim().min(1).max(120),
-  phone: z.string().trim().max(30).optional(),
-});
 
 const AccountBody = z.object({
   name: z.string().trim().min(1).max(200),

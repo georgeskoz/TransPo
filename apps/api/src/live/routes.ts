@@ -1,3 +1,4 @@
+import type { TextSender } from '../parcels';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import websocket from '@fastify/websocket';
 import type pg from 'pg';
@@ -71,12 +72,13 @@ const LocationBody = z.union([FixBody, z.object({ locations: z.array(FixBody).mi
 const PushTokenBody = z.object({ token: z.string().max(200).refine(isExpoPushToken, 'not an Expo push token'), platform: z.enum(['ios', 'android', 'web']).optional() });
 
 /** Live dispatch: websocket feed, driver location, offers, and trip status changes. */
-export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; store: ObjectStore; options?: LiveOptions; notifier?: Notifier | null; payments?: PaymentsService | null }) {
+export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; store: ObjectStore; options?: LiveOptions; notifier?: Notifier | null; payments?: PaymentsService | null; texts?: TextSender }) {
   const hub = new LiveHub({ kv: deps.options?.kv, prefix: deps.options?.prefix, staleAfterMs: deps.options?.staleAfterMs, eta: deps.options?.eta, log: (m, e) => app.log.error(e, m) });
   const dispatcher = new Dispatcher(deps.db, deps.repo, hub, deps.options);
   const { db } = deps;
   const notifier = deps.notifier ?? undefined;
   hub.notifier = notifier;
+  hub.texts = deps.texts;
 
   // Driver -> last recorded trail point. Per instance: a driver whose fixes reach two instances
   // gets a few extra trail points, which the meter check tolerates.
