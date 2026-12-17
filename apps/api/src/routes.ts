@@ -218,7 +218,11 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
         const orderer = (await client.query(`SELECT full_name FROM users WHERE id = $1`, [userId])).rows[0]?.full_name ?? null;
         const texts = deps.texts;
         for (const t of trips.filter((x) => x.passenger_phone)) {
-          notify.push(() => texts.send({ to: t.passenger_phone, body: passengerBookedText({ orderer, brand: p.market.brand.name, pickup: t.pickup_address, scheduled_for: t.scheduled_for }) }));
+          // The passenger's live tracking link (driver on the map, car, plate), in the first text.
+          const link = newTrackingToken();
+          await client.query(`UPDATE trips SET passenger_tracking_hash = $2 WHERE id = $1`, [t.id, link.hash]);
+          const url = trackingUrl(link.token);
+          notify.push(() => texts.send({ to: t.passenger_phone, body: passengerBookedText({ orderer, brand: p.market.brand.name, pickup: t.pickup_address, scheduled_for: t.scheduled_for, url }) }));
         }
       }
       for (const t of trips) {

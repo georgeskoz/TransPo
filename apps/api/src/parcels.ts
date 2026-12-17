@@ -3,7 +3,7 @@
  * tracking link the sender shares with the recipient.
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
 import { MAX_PARCEL_KG, TRANSPO_BRAND, poweredByLine, type MarketBrand } from '@transpo/pricing';
@@ -232,6 +232,61 @@ export function registerParcels(app: FastifyInstance, deps: { db: pg.Pool; store
    * address and the courier's position before pickup stay hidden (they would reveal where the
    * sender is). Links stop working 48 hours after the delivery ends.
    */
+  /**
+   * Taxi ordered for someone else: the passenger's link (texted at booking). Shows the status, the
+   * driver's first name, ID number, car and plate, the driver on the map with the ETA (to the pickup,
+   * then to the destination), and the addresses. Nothing about the person who ordered but their first
+   * name. Stops working 48 hours after the ride ends.
+   */
+  async function taxiTracking(token: string, reply: FastifyReply) {
+    const r = (await db.query(
+      `SELECT t.id, t.status, t.driver_id, t.pickup_address, t.dropoff_address, t.requested_at, t.started_at, t.completed_at, t.cancelled_at,
+              ST_Y(t.pickup_point::geometry) AS pickup_lat, ST_X(t.pickup_point::geometry) AS pickup_lng,
+              ST_Y(t.dropoff_point::geometry) AS dropoff_lat, ST_X(t.dropoff_point::geometry) AS dropoff_lng,
+              t.passenger_name, u.full_name AS orderer_name, m.brand, d.fleet_number,
+              (SELECT split_part(btrim(du.full_name), ' ', 1) FROM users du WHERE du.id = d.user_id) AS driver_first_name,
+              v.make, v.model, v.colour, v.plate
+         FROM trips t JOIN users u ON u.id = t.customer_id
+         LEFT JOIN market_settings m ON m.id = t.market_setting_id
+         LEFT JOIN drivers d ON d.id = t.driver_id
+         LEFT JOIN vehicles v ON v.id = COALESCE(t.vehicle_id, d.current_vehicle_id)
+        WHERE t.passenger_tracking_hash = $1`, [hashToken(token)])).rows[0];
+    if (!r) return null;
+    const ended = r.completed_at ?? r.cancelled_at;
+    if (ended && Date.now() - new Date(ended).getTime() > TRACKING_GRACE_MS) return reply.status(410).send({ error: 'tracking_expired' });
+    const pickup = { lat: r.pickup_lat, lng: r.pickup_lng };
+    const dropoff = { lat: r.dropoff_lat, lng: r.dropoff_lng };
+    const aboard = r.status === 'in_progress';
+    const onTheWay = !!r.driver_id && ['matched', 'arrived', 'in_progress'].includes(r.status);
+    // The map follows where the taxi is heading: the pickup, then the destination.
+    const target = aboard ? dropoff : pickup;
+    const brand: MarketBrand = { ...TRANSPO_BRAND, ...(r.brand ?? {}) };
+    return {
+      kind: 'taxi' as const,
+      brand: { name: brand.name, logo_url: brand.logo_url, color: brand.color, powered_by_fr: poweredByLine(brand, 'fr'), powered_by_en: poweredByLine(brand, 'en') },
+      status: taxiTrackingStatus(r.status),
+      trip_status: r.status,
+      sender_first_name: firstName(r.orderer_name),
+      recipient_first_name: firstName(r.passenger_name),
+      pickup_address: r.pickup_address,
+      dropoff_address: r.dropoff_address,
+      dropoff: target,
+      map_target: aboard ? 'dropoff' : 'pickup',
+      courier_location: onTheWay ? await hub.location(r.driver_id) : null,
+      eta_sec: onTheWay && r.status !== 'arrived' ? await hub.etaTo(r.driver_id, target) : null,
+      driver: r.driver_id && r.status !== 'cancelled' && r.status !== 'unfulfilled' ? {
+        first_name: r.driver_first_name ?? null, number: r.fleet_number ?? null,
+        car: [r.colour, r.make, r.model].filter(Boolean).join(' ') || null, plate: r.plate ?? null,
+      } : null,
+      proof_method: null,
+      needs_pin: false,
+      timeline: {
+        requested_at: r.requested_at, picked_up_at: r.started_at, delivered_at: r.completed_at,
+        cancelled_at: r.status === 'cancelled' || r.status === 'unfulfilled' ? r.cancelled_at ?? null : null,
+      },
+    };
+  }
+
   app.get('/v1/track/:token', async (req, reply) => {
     const { token } = z.object({ token: z.string().regex(/^[A-Za-z0-9_-]{20,64}$/) }).safeParse(req.params).data ?? {};
     reply.header('cache-control', 'no-store').header('referrer-policy', 'no-referrer');
@@ -244,7 +299,7 @@ export function registerParcels(app: FastifyInstance, deps: { db: pg.Pool; store
          FROM parcels p JOIN trips t ON t.id = p.trip_id JOIN users u ON u.id = t.customer_id
          LEFT JOIN market_settings m ON m.id = t.market_setting_id
         WHERE p.tracking_token_hash = $1`, [hashToken(token)])).rows[0];
-    if (!r) return reply.status(404).send({ error: 'tracking_not_found' });
+    if (!r) return (await taxiTracking(token, reply)) ?? reply.status(404).send({ error: 'tracking_not_found' });
     const ended = r.completed_at ?? r.cancelled_at;
     if (ended && Date.now() - new Date(ended).getTime() > TRACKING_GRACE_MS) return reply.status(410).send({ error: 'tracking_expired' });
 
@@ -275,6 +330,19 @@ export function registerParcels(app: FastifyInstance, deps: { db: pg.Pool; store
       },
     };
   });
+}
+
+/** Simplified status for the passenger's taxi page (same codes as parcels where they mean the same). */
+export function taxiTrackingStatus(s: string): 'finding_courier' | 'courier_assigned' | 'driver_here' | 'on_the_way' | 'delivered' | 'cancelled' | 'not_delivered' {
+  switch (s) {
+    case 'requested': return 'finding_courier';
+    case 'matched': return 'courier_assigned';
+    case 'arrived': return 'driver_here';
+    case 'in_progress': return 'on_the_way';
+    case 'completed': return 'delivered';
+    case 'cancelled': return 'cancelled';
+    default: return 'not_delivered';
+  }
 }
 
 /** Simplified status for the public page. */

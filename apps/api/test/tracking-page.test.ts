@@ -82,8 +82,10 @@ describe('tracking page routes', () => {
     expect(TRACKING_PAGE_JS).toContain('/v1/geo/map?');
     expect(TRACKING_PAGE_JS).not.toMatch(/innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(/);
     // Both languages carry every status the API can return.
+    // Parcel and taxi-passenger wording, in both languages.
     for (const s of ['finding_courier', 'courier_assigned', 'on_the_way', 'delivered', 'cancelled', 'not_delivered']) {
-      expect(TRACKING_PAGE_JS.match(new RegExp(`[{,] ${s}: `, "g"))).toHaveLength(2);
+      expect(TRACKING_PAGE_JS.match(new RegExp(`[{,] ${s}: `, "g"))).toHaveLength(4);
     }
+    expect(TRACKING_PAGE_JS.match(/[{,] driver_here: /g)).toHaveLength(2);
   });
 });
