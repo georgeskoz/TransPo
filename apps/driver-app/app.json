@@ -12,9 +12,6 @@
       "bundleIdentifier": "ca.transpo.driver",
       "config": {
         "usesNonExemptEncryption": false
-      },
-      "entitlements": {
-        "com.apple.developer.usernotifications.time-sensitive": true
       }
     },
     "android": {
