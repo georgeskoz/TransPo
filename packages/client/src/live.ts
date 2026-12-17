@@ -53,6 +53,10 @@ export interface LiveTrip {
   /** Driver cancels: why (e.g. too_many_passengers, items_dont_fit), so the rider knows what to do next. */
   cancel_reason?: string;
   /** Taxi party size booked (5+ = larger vehicle). */
+  /** Several taxis in one order: the order, this taxi's number (1..size) and how many taxis. */
+  group?: { id: string; seq: number; size: number };
+  /** Ordered for someone else: who rides. The driver also gets the phone number, to call or text them. */
+  passenger_contact?: { name: string | null; phone: string | null };
   passengers?: number;
   /** Driver on the way and late: level 1 past the first threshold (12 min), 2 past the second (15 min). */
   delay?: { level: 1 | 2; since: string | null };

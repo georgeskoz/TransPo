@@ -42,7 +42,8 @@ const TRIP_ROW = `
          t.customer_id AS rider_id, ru.full_name AS rider_name, ru.phone_e164 AS rider_phone,
          t.driver_id, du.full_name AS driver_name, du.phone_e164 AS driver_phone, d.fleet_number AS driver_number,
          COALESCE(pay.disputed, false) AS disputed, COALESCE(pay.refunded_cents, 0)::int AS refunded_cents,
-         pay.status AS payment_status, cx.reason AS cancel_reason, cx.cancelled_by AS cancel_reason_by
+         pay.status AS payment_status, cx.reason AS cancel_reason, cx.cancelled_by AS cancel_reason_by,
+         t.passenger_name, t.passenger_phone, t.group_id, t.group_seq
     FROM trips t
     JOIN users ru ON ru.id = t.customer_id
     LEFT JOIN drivers d ON d.id = t.driver_id
@@ -135,6 +136,11 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
       `SELECT c.cancelled_by, c.reason, c.note, c.trip_status, c.outcome, c.created_at, c.driver_id, u.full_name AS driver_name
          FROM trip_cancellations c LEFT JOIN drivers d ON d.id = c.driver_id LEFT JOIN users u ON u.id = d.user_id
         WHERE c.trip_id = $1 ORDER BY c.created_at`, [id])).rows;
+    // Several taxis in one order: every taxi of it, taxi 1 first.
+    const group = trip.group_id ? (await db.query(
+      `SELECT t.id, t.group_seq AS seq, t.status, t.passenger_name, d.fleet_number AS driver_number, du.full_name AS driver_name
+         FROM trips t LEFT JOIN drivers d ON d.id = t.driver_id LEFT JOIN users du ON du.id = d.user_id
+        WHERE t.group_id = $1 ORDER BY t.group_seq`, [trip.group_id])).rows : null;
     const trail = (await db.query(
       `SELECT count(*)::int AS points, min(recorded_at) AS first_at, max(recorded_at) AS last_at FROM trip_locations WHERE trip_id = $1`, [id])).rows[0];
     return {
@@ -143,6 +149,10 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
       dropoff: { lat: extra.dropoff_lat, lng: extra.dropoff_lng },
       /** Taxi stops between pickup and drop-off, in order. */
       stops: extra.stops ?? [],
+      /** Ordered for someone else: who rides (rider_* is the person who ordered and pays). */
+      passenger: trip.passenger_name || trip.passenger_phone ? { name: trip.passenger_name, phone: trip.passenger_phone } : null,
+      /** Several taxis in one order: all of them (this one included). */
+      group,
       /** Rider changed the destination on the way: each change with the new estimate, oldest first. */
       destination_changes: extra.destination_changes ?? [],
       vehicle: extra.plate ? { plate: extra.plate, make: extra.make, model: extra.model } : null,

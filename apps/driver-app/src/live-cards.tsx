@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Image, Platform, Text, View } from 'react-native';
+import { Image, Linking, Platform, Text, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { Banner, Button, CancelReasonPicker, Card, Field, RatingBadge, Row, colors } from '@transpo/ui';
 import { ApiError, driverCancelEndsTrip, driverReasonsFor, errorText, money, nextStep, type DriverCancelReason, type DropoffPayment, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
@@ -26,6 +26,7 @@ export function OfferCard({ offer, s, locale, onRespond }: { offer: LiveOffer; s
       <Row label={s.to} value={offer.trip.dropoff_address ?? fmt(offer.trip.dropoff)} />
       <Row label={s.etaMinutes} value={`${Math.max(1, Math.round(offer.eta_sec / 60))} ${s.minutes}`} />
       {offer.trip.passengers ? <Row strong label={s.passengers} value={s.passengerCount(offer.trip.passengers)} /> : null}
+      {offer.trip.group ? <Row label={s.groupTaxi(offer.trip.group.seq, offer.trip.group.size)} value="" /> : null}
       {offer.trip.rider_rating ? <RatingBadge label={s.riderRating} rating={offer.trip.rider_rating} s={s} locale={locale} /> : null}
       {offer.trip.parcel ? <ParcelBadges p={offer.trip.parcel} s={s} /> : null}
       {offer.trip.payout_cents != null ? <Row strong label={taxi ? `${s.earnings} (${s.estimate.toLowerCase()})` : s.earnings} value={money(offer.trip.payout_cents, locale)} /> : null}
@@ -165,6 +166,8 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
       {destChanged ? <Banner tone="warn" text={s.destinationChanged} /> : null}
       {trip.parcel ? <ParcelBadges p={trip.parcel} s={s} /> : null}
       {trip.passengers ? <Row strong label={s.passengers} value={s.passengerCount(trip.passengers)} /> : null}
+      {trip.group ? <Row label={s.groupTaxi(trip.group.seq, trip.group.size)} value="" /> : null}
+      {trip.passenger_contact ? <PassengerContact c={trip.passenger_contact} s={s} /> : null}
       {trip.parcel?.recipient_name ? <Row label={s.recipient} value={trip.parcel.recipient_name} /> : null}
       {trip.rider_rating && beforePickup ? <RatingBadge label={s.riderRating} rating={trip.rider_rating} s={s} locale={locale} /> : null}
       {/* Show the instructions for the stop the courier is heading to. */}
@@ -224,3 +227,18 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
 }
 
 const fmt = (p: { lat: number; lng: number }) => `${p.lat.toFixed(4)}, ${p.lng.toFixed(4)}`;
+
+/** Taxi ordered for someone else: who to pick up, with Call and Text (the person who ordered isn't riding). */
+function PassengerContact({ c, s }: { c: NonNullable<LiveTrip['passenger_contact']>; s: Strings }) {
+  return (
+    <View style={{ gap: 6 }}>
+      <Row strong label={s.passengerLabel} value={c.name ?? '—'} />
+      {c.phone ? (
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <View style={{ flex: 1 }}><Button variant="secondary" title={s.callPassenger} onPress={() => Linking.openURL(`tel:${c.phone}`)} /></View>
+          <View style={{ flex: 1 }}><Button variant="secondary" title={s.textPassenger} onPress={() => Linking.openURL(`sms:${c.phone}`)} /></View>
+        </View>
+      ) : null}
+    </View>
+  );
+}

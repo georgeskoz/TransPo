@@ -60,6 +60,19 @@ export function maxStops(raw: { max_stops?: unknown } | null | undefined): numbe
   return inRange(v, 0, MAX_STOPS_LIMIT) ? v : MAX_STOPS_DEFAULT;
 }
 
+/**
+ * Several taxis in one order (Mr. Kozah 2026-12-17): a group needing more than one car. Each taxi is
+ * its own trip. Per market in Paramètres (market_settings.pickup_rules.max_taxis), 1 = off.
+ */
+export const MAX_TAXIS_DEFAULT = 3;
+export const MAX_TAXIS_LIMIT = 5;
+
+/** The market's limit of taxis per order (1-5), with the default when missing or out of range. */
+export function maxTaxis(raw: { max_taxis?: unknown } | null | undefined): number {
+  const v = raw?.max_taxis;
+  return inRange(v, 1, MAX_TAXIS_LIMIT) ? v : MAX_TAXIS_DEFAULT;
+}
+
 /** 0 = on time, 1 = late (first threshold), 2 = very late (second threshold). */
 export type DelayLevel = 0 | 1 | 2;
 
