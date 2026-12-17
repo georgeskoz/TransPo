@@ -6,7 +6,7 @@ import pg from 'pg';
 import { z } from 'zod';
 import { registerScheduled } from './scheduled';
 import { blendTariff, expressSurcharge, feeRuleFor, mergeTaxRules, poweredByLine, type MarketSettings, meterByPeriod, meterEstimateRange, meterHoldCents, partsByTime, periodKeyAt, quote, selectTariff, tariffAt, withDispatchCharge, type TariffProfile } from '@transpo/pricing';
-import { MAX_SEATS, dispatchAt, scheduleError, schedulingRules, suggestPickup, availableCouriers, taxiLicensingFromEnv, taxiPermitRules, type LatLng } from '@transpo/dispatch';
+import { MAX_SEATS, MAX_STOPS_LIMIT, maxStops, dispatchAt, scheduleError, schedulingRules, suggestPickup, availableCouriers, taxiLicensingFromEnv, taxiPermitRules, type LatLng } from '@transpo/dispatch';
 import { demandSurge, parcelTier, MAX_PARCEL_KG, type DemandSnapshot } from '@transpo/pricing';
 import { checkTrackingBaseUrl, registerParcels, textSenderFromEnv, type TextSender } from './parcels';
 import { registerTrackingPage } from './tracking-page';
@@ -35,7 +35,7 @@ import { paymentsConfigFromEnv, platformFeeRate } from './payments/config';
 import type { StripeAccountKey } from './payments/gateway';
 import { paymentErrorResponse, registerPayments } from './payments/routes';
 import { Notifier, pushSenderFromEnv, type PushSender } from './push';
-import { RoutingUnavailableError, routingFromEnv, type RouteProvider } from './routing';
+import { RoutingUnavailableError, routeThrough, routingFromEnv, type RouteProvider } from './routing';
 import type { EtaProvider } from '@transpo/dispatch';
 import { QcBilling, qcBillingConfigFromEnv, type QcBillingConfig } from './quebec/billing';
 import { QuebecReports } from './quebec/reports';
@@ -53,6 +53,8 @@ const QuoteBody = z.object({
   operator_type: z.enum(['taxi', 'ptc']).default('taxi'),
   pickup: point,
   dropoff: point,
+  /** Taxi stops between pickup and drop-off, in order (market limit: pickup_rules.max_stops). */
+  stops: z.array(point.extend({ address: z.string().max(300).optional() })).max(MAX_STOPS_LIMIT).default([]),
   requested_at: z.string().datetime().optional(),
   conditions: z.array(z.string()).default([]),
   tip_rate: z.number().min(0).max(1).default(0),
@@ -196,6 +198,11 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     if (dc.some((c) => taxiClosedAreas.includes(c.code))) return false;
     return !!taxiPermitRules(pickupChain.map((c) => c.code), dc.map((c) => c.code), taxiLicensing)?.alternatives.length;
   }
+  /** How many stops a rider may add in this market (pickup_rules.max_stops). */
+  async function stopLimit(marketId: string | null | undefined) {
+    if (!marketId) return maxStops(null);
+    return maxStops((await opts.db.query(`SELECT pickup_rules FROM market_settings WHERE id = $1`, [marketId])).rows[0]?.pickup_rules);
+  }
   /** Resolves jurisdiction, tariff and taxes for a trip and prices it. */
   async function price(body: QuoteInput) {
     const at = body.requested_at ? new Date(body.requested_at) : new Date();
@@ -214,6 +221,11 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     const tier = body.service_type === 'parcel' && body.parcel ? parcelTier(body.parcel) : null;
     // Brand, operator and TransPo's fee for this place (Pro Taxi in Quebec, TransPo elsewhere).
     const market = await repo.marketForChain(chain, at, defaultFeeRate);
+    if (body.stops.length) {
+      if (body.service_type !== 'taxi') return { error: { status: 400, body: { error: 'stops_taxi_only' } } } as const;
+      const max = await stopLimit(market.id);
+      if (body.stops.length > max) return { error: { status: 400, body: { error: 'too_many_stops', max_stops: max } } } as const;
+    }
     const fee = opts.platformFeeRate !== undefined ? { rate: opts.platformFeeRate, flat_cents: 0 } : feeRuleFor(market, body.service_type);
     // Express parcels: the market's percentage on the pre-tax price (30 % by default), unless the tariff prices it itself.
     const express = body.service_type === 'parcel' ? expressSurcharge(market) : null;
@@ -222,7 +234,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     }
     // Deliveries are priced on demand near the pickup; taxis never are.
     const [r, surge] = await Promise.all([
-      routes.route(body.pickup, body.dropoff),
+      routeThrough(routes, [body.pickup, ...body.stops, body.dropoff]),
       body.service_type === 'parcel' ? demand(body.pickup).then(demandSurge) : Promise.resolve(1),
     ]);
     const q = quote(tariff, mergeTaxRules(tax.rules), {
@@ -338,7 +350,9 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     const q = z.object({ lat: z.coerce.number().min(-90).max(90).optional(), lng: z.coerce.number().min(-180).max(180).optional(), market: z.string().max(40).optional() }).parse(req.query);
     const chain = q.lat !== undefined && q.lng !== undefined ? await repo.jurisdictionChain(q.lat, q.lng)
       : q.market ? await repo.chainForCode(q.market) : [];
-    return publicBrand(await repo.marketForChain(chain, new Date(), defaultFeeRate));
+    const m = await repo.marketForChain(chain, new Date(), defaultFeeRate);
+    // max_stops: how many stops the rider app lets a taxi rider add here.
+    return { ...publicBrand(m), max_stops: await stopLimit(m.id) };
   });
 
   app.post('/v1/quotes', async (req, reply) => {
@@ -465,6 +479,51 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   registerAdminDispatch(app, { db: opts.db, hub: live.hub, dispatcher: live.dispatcher, payments });
   const scheduled = registerScheduled(app, { db: opts.db, hub: live.hub, dispatcher: live.dispatcher, notifier: notifier ?? undefined, payments, createTrip: v2.createTrip });
   registerConsents(app, { db: opts.db });
+
+  /**
+   * Rider changes the destination of a taxi ride, before or during it (Mr. Kozah 2026-12-17). The driver
+   * gets the new drop-off live and navigation reroutes. The meter still sets the fare: the new estimate
+   * (pickup, stops, new drop-off) is shown to the rider and kept with the change for staff.
+   */
+  app.patch('/v1/trips/:id/destination', async (req, reply) => {
+    const me = requireRole(req, reply, 'rider');
+    if (!me) return reply;
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const body = z.object({ dropoff: point, dropoff_address: z.string().max(300).optional() }).safeParse(req.body);
+    if (!body.success) return reply.status(400).send({ error: 'dropoff_invalid' });
+    const t = (await opts.db.query(
+      `SELECT id, service_type, status, customer_id, conditions, stops, dropoff_address,
+              ST_Y(pickup_point::geometry) AS pickup_lat, ST_X(pickup_point::geometry) AS pickup_lng
+         FROM trips WHERE id = $1`, [id])).rows[0];
+    if (!t || t.customer_id !== me.userId) return reply.status(404).send({ error: 'trip_not_found' });
+    if (t.service_type !== 'taxi') return reply.status(400).send({ error: 'destination_taxi_only' });
+    if (!['requested', 'matched', 'arrived', 'in_progress'].includes(t.status)) return reply.status(409).send({ error: 'trip_changed' });
+    const p = await price({
+      service_type: 'taxi', operator_type: 'taxi', pickup: { lat: t.pickup_lat, lng: t.pickup_lng }, dropoff: body.data.dropoff,
+      stops: t.stops ?? [], conditions: t.conditions ?? [], tip_rate: 0, expected_wait_seconds: 0,
+    });
+    if ('error' in p && p.error) return reply.status(p.error.status).send(p.error.body);
+    const change = {
+      at: new Date().toISOString(), from_address: t.dropoff_address ?? null, to_address: body.data.dropoff_address ?? null,
+      lat: body.data.dropoff.lat, lng: body.data.dropoff.lng, estimate_cents: p.q.total_cents,
+    };
+    const upd = await opts.db.query(
+      `UPDATE trips SET dropoff_point = ST_MakePoint($2, $3)::geography, dropoff_address = $4,
+              destination_changes = destination_changes || jsonb_build_array($5::jsonb)
+        WHERE id = $1 AND status = ANY('{requested,matched,arrived,in_progress}') RETURNING driver_id, status`,
+      [id, body.data.dropoff.lng, body.data.dropoff.lat, body.data.dropoff_address ?? null, JSON.stringify(change)]);
+    if (!upd.rowCount) return reply.status(409).send({ error: 'trip_changed' });
+    const row = (await live.dispatcher.trip(id))!;
+    // The driver's live trip (chaining ETAs, rider ETA) heads to the new drop-off too.
+    if (upd.rows[0].driver_id) {
+      await live.hub.attachTrip(upd.rows[0].driver_id, {
+        id, customer_id: t.customer_id, service_type: 'taxi', status: upd.rows[0].status,
+        pickup: { lat: t.pickup_lat, lng: t.pickup_lng }, dropoff: body.data.dropoff,
+      });
+    }
+    await live.dispatcher.publish(row);
+    return { trip: await live.dispatcher.riderTrip(row), estimate: p.q, pricing: { basis: 'meter', range: meterEstimateRange(p.q) } };
+  });
   registerContactChange(app, { db: opts.db, auth });
   const deletionDeps = {
     db: opts.db, auth, store, hub: live.hub, gateway: (account?: StripeAccountKey) => payments?.gatewayFor(account) ?? null,

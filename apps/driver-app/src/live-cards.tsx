@@ -4,6 +4,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { Banner, Button, CancelReasonPicker, Card, Field, RatingBadge, Row, colors } from '@transpo/ui';
 import { ApiError, driverCancelEndsTrip, driverReasonsFor, errorText, money, nextStep, type DriverCancelReason, type DropoffPayment, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
 import { TaxiMeter } from './taxi-meter';
+import { useDestinationChanged, useNextStop } from './navigation';
 import type { LiveOffer } from './use-live-dispatch';
 
 export function OfferCard({ offer, s, locale, onRespond }: { offer: LiveOffer; s: Strings; locale: Locale; onRespond: (accept: boolean) => void }) {
@@ -21,6 +22,7 @@ export function OfferCard({ offer, s, locale, onRespond }: { offer: LiveOffer; s
       </View>
       {offer.chained ? <Banner tone="info" text={s.chainedOffer} /> : null}
       <Row label={s.from} value={offer.trip.pickup_address ?? fmt(offer.trip.pickup)} />
+      {offer.trip.stops?.map((x, i) => <Row key={i} label={s.stopN(i + 1)} value={x.address ?? fmt(x)} />)}
       <Row label={s.to} value={offer.trip.dropoff_address ?? fmt(offer.trip.dropoff)} />
       <Row label={s.etaMinutes} value={`${Math.max(1, Math.round(offer.eta_sec / 60))} ${s.minutes}`} />
       {offer.trip.passengers ? <Row strong label={s.passengers} value={s.passengerCount(offer.trip.passengers)} /> : null}
@@ -102,7 +104,11 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
   // No-show clock: starts at "Arrived" (5 min by default); the No-show button turns on when it ends.
   const noShowLeft = useSecondsLeft(trip.status === 'arrived' ? trip.no_show_at : undefined);
   const noShowReady = trip.status === 'arrived' && (noShowLeft == null || noShowLeft === 0);
-  const headedTo = beforePickup ? trip.pickup : trip.dropoff;
+  // After pickup: the next stop (until the driver marks it done in navigation), then the destination.
+  const nextStop = useNextStop(trip);
+  const destChanged = useDestinationChanged(trip);
+  const stop = !beforePickup && nextStop.index != null ? trip.stops![nextStop.index]! : null;
+  const headedTo = beforePickup ? trip.pickup : stop ?? trip.dropoff;
 
   const explain = (e: unknown) => {
     const code = e instanceof ApiError ? e.code : (e as Error).message;
@@ -154,7 +160,9 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
     <Card style={{ borderColor: taxi ? colors.taxi : colors.parcel, borderWidth: 2 }}>
       <Text style={{ fontSize: 18, fontWeight: '800' }}>{taxi ? '🚕' : '📦'} {s.tripStatus[trip.status]}</Text>
       <Row label={s.pickupAt} value={trip.pickup_address ?? fmt(trip.pickup)} />
+      {trip.stops?.map((x, i) => <Row key={i} label={s.stopN(i + 1)} value={x.address ?? fmt(x)} />)}
       <Row label={s.to} value={trip.dropoff_address ?? fmt(trip.dropoff)} />
+      {destChanged ? <Banner tone="warn" text={s.destinationChanged} /> : null}
       {trip.parcel ? <ParcelBadges p={trip.parcel} s={s} /> : null}
       {trip.passengers ? <Row strong label={s.passengers} value={s.passengerCount(trip.passengers)} /> : null}
       {trip.parcel?.recipient_name ? <Row label={s.recipient} value={trip.parcel.recipient_name} /> : null}
@@ -165,7 +173,8 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
       {trip.payout_cents != null ? <Row label={taxi ? `${s.earnings} (${s.estimate.toLowerCase()})` : s.earnings} value={money(trip.payout_cents, locale)} /> : null}
       {taxi ? <TaxiMeter trip={trip} api={api} s={s} locale={locale}
         onCash={step === 'completed' && !trip.queued ? (c) => { void paidCash(c); } : undefined} cashBusy={busy} /> : null}
-      <Text style={{ color: colors.muted }}>→ {fmt(headedTo)}</Text>
+      <Text style={{ color: colors.muted }}>→ {stop ? `${s.stopN(nextStop.index! + 1)} · ${stop.address ?? fmt(stop)}` : fmt(headedTo)}</Text>
+      {stop ? <Button variant="secondary" title={s.stopDone} onPress={nextStop.done} /> : null}
       {onNavigate && !trip.queued ? <Button variant="secondary" title={`🧭 ${s.startNavigation}`} onPress={onNavigate} /> : null}
       {pinAllowed ? <Field label={s.deliveryPin} hint={rule === 'pin_or_photo' ? s.proofEitherHint : undefined} value={pin} onChangeText={setPin} keyboardType="number-pad" maxLength={4} /> : null}
       {photoAllowed ? (

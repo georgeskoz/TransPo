@@ -1,6 +1,6 @@
 import { SERVICE_BBOX, SERVICE_CENTER, resolveJurisdiction } from './jurisdiction';
 import { decodePolyline, haversineM, thin } from './viewport';
-import type { GeoPlace, GeoProvider, LatLng, MapImageRequest, RoutePreview, RouteStep, SearchOptions, Suggestion } from './types';
+import type { GeoPlace, GeoProvider, LatLng, MapImageRequest, RouteOptions, RoutePreview, RouteStep, SearchOptions, Suggestion } from './types';
 
 type Fetch = typeof fetch;
 
@@ -355,4 +355,19 @@ export function createGeoProvider(c: GeoConfig = {}): GeoProvider {
   if (!c.provider && c.mapboxToken) return mapboxProvider(c.mapboxToken, f);
   if (!c.provider && c.googleKey) return googleProvider(c.googleKey, f);
   return demoProvider();
+}
+
+/**
+ * Driving route through several points in order (pickup, stops, drop-off): each leg is routed
+ * and the legs are joined (distance, time, path and steps), so every provider supports stops.
+ */
+export async function routeThrough(geo: GeoProvider, points: LatLng[], opts: RouteOptions = {}): Promise<RoutePreview> {
+  if (points.length <= 2) return geo.route(points[0]!, points[points.length - 1]!, opts);
+  const legs = await Promise.all(points.slice(1).map((b, i) => geo.route(points[i]!, b, opts)));
+  return {
+    distance_m: legs.reduce((n, l) => n + l.distance_m, 0),
+    duration_s: legs.reduce((n, l) => n + l.duration_s, 0),
+    path: legs.flatMap((l, i) => (i ? l.path.slice(1) : l.path)),
+    ...(opts.steps ? { steps: legs.flatMap((l) => l.steps ?? []) } : {}),
+  };
 }

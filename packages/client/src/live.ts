@@ -6,6 +6,9 @@ import type { LatLng, ServiceType, Trip } from './index';
 
 export type TripStatus = Trip['status'];
 
+/** A stop on the way, between pickup and drop-off. */
+export interface TripStop { lat: number; lng: number; address: string | null }
+
 export interface LiveTrip {
   id: string;
   service_type: ServiceType;
@@ -15,6 +18,8 @@ export interface LiveTrip {
   dropoff: LatLng;
   pickup_address: string | null;
   dropoff_address: string | null;
+  /** Taxi stops between pickup and drop-off, in order (absent = none). */
+  stops?: TripStop[];
   total_cents: number;
   payout_cents?: number;
   /** Who cancelled, once the trip is cancelled. */

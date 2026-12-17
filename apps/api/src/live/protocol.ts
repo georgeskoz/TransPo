@@ -5,6 +5,9 @@ import type { TripStatus } from '@transpo/dispatch';
  * Websocket protocol for GET /v1/live. JSON text frames, one message per frame.
  * The same shapes are exported from @transpo/client for the apps.
  */
+/** A stop on the way: the driver lets the rider off or picks something up, then drives on. */
+export interface TripStop { lat: number; lng: number; address: string | null }
+
 export interface LiveTrip {
   id: string;
   service_type: 'taxi' | 'parcel';
@@ -14,6 +17,8 @@ export interface LiveTrip {
   dropoff: { lat: number; lng: number };
   pickup_address: string | null;
   dropoff_address: string | null;
+  /** Taxi stops between pickup and drop-off, in order (absent = none). */
+  stops?: TripStop[];
   total_cents: number;
   /** Driver messages only. */
   payout_cents?: number;

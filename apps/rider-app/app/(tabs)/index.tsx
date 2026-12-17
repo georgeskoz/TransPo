@@ -7,13 +7,17 @@ import { useApp } from '@/src/app-context';
 import { bookTrip } from '@/src/book';
 import { WhenPicker, firstSlot, whenText } from '@/src/when-picker';
 import { TripTracker } from '@/src/trip-tracker';
-import { TripPlanner } from '@/src/trip-planner';
+import { TripPlanner, filledStops, type StopSlot } from '@/src/trip-planner';
 import { QuoteSummary } from '@/src/components';
 
 export default function RideScreen() {
-  const { s, api, addTrip, locale, brandAt, live, dismissed, dismissTrip } = useApp();
+  const { s, api, addTrip, locale, brand, brandAt, live, dismissed, dismissTrip } = useApp();
   const [from, setFrom] = useState<Place>();
   const [to, setTo] = useState<Place>();
+  // Stops between pickup and drop-off (taxi only; the market sets how many, 3 by default).
+  const [stops, setStops] = useState<StopSlot[]>([]);
+  const via = filledStops(stops);
+  const viaKey = via.map((x) => `${x.lat},${x.lng}`).join('|');
   const [airport, setAirport] = useState(false);
   // Party size: 1-4 is any car; 5+ goes only to vans / 6+ seat vehicles. Same fare.
   const [party, setParty] = useState<'std' | '5' | '6' | '7'>('std');
@@ -32,10 +36,11 @@ export default function RideScreen() {
   // The brand follows the pickup's market (Pro Taxi in Gatineau, TransPo in Ottawa).
   useEffect(() => { if (from) brandAt(from); }, [from, brandAt]);
   useEffect(() => setAirport(!!from?.label.includes('YOW')), [from]);
-  useEffect(() => { setQuote(undefined); setDone(undefined); }, [from, to, airport, when, mode, at]);
+  useEffect(() => { setQuote(undefined); setDone(undefined); }, [from, to, viaKey, airport, when, mode, at]);
 
   const req = from && to ? {
     service_type: 'taxi' as const, operator_type: 'taxi' as const, pickup: from, dropoff: to,
+    ...(via.length ? { stops: via.map((x) => ({ lat: x.lat, lng: x.lng, address: x.label })) } : {}),
     conditions: airport ? ['airport_pickup'] : [],
     ...(party === 'std' ? {} : { passengers: Number(party) }),
     ...(when === 'now' ? {} : mode === 'pickup' ? { scheduled_for: at.toISOString() } : { arrive_by: at.toISOString() }),
@@ -54,7 +59,7 @@ export default function RideScreen() {
     if (tripId) dismissTrip(tripId); // the ended request makes way for the new one
     setTripId(trip.id);
     setLater(!!trip.scheduled_for);
-    addTrip({ ...trip, summary: `${from!.label} → ${to!.label}` });
+    addTrip({ ...trip, summary: [from!.label, ...via.map((x) => x.label), to!.label].join(' → ') });
     setDone(trip.scheduled_for
       ? `${s.bookedFor(whenText(trip.scheduled_for, locale))} · ${s.estimate} ${money(quote.estimate.total_cents, locale)}`
       : `${s.requested} · ${s.estimate} ${money(quote.estimate.total_cents, locale)}`);
@@ -73,7 +78,7 @@ export default function RideScreen() {
 
   // "Reset trip": empty pickup and drop-off and start over.
   function resetTrip() {
-    setFrom(undefined); setTo(undefined); setQuote(undefined); setDone(undefined); setError(undefined);
+    setFrom(undefined); setTo(undefined); setStops([]); setQuote(undefined); setDone(undefined); setError(undefined);
   }
 
   // After booking for later: back to an empty form (the booked ride stays in My trips).
@@ -88,7 +93,7 @@ export default function RideScreen() {
   const closed = !!tripId && dismissed.includes(tripId);
   const reset = useRef(changeTrip);
   reset.current = changeTrip;
-  useEffect(() => { if (closed) { reset.current(); setFrom(undefined); setTo(undefined); } }, [closed]);
+  useEffect(() => { if (closed) { reset.current(); setFrom(undefined); setTo(undefined); setStops([]); } }, [closed]);
 
   if (shownId && !closed && (tripId || shown)) {
     return (
@@ -106,7 +111,8 @@ export default function RideScreen() {
     <Screen>
       {api.demo ? <Banner text={s.demoMode} /> : null}
       <Card>
-        <TripPlanner from={from} to={to} onFrom={setFrom} onTo={setTo} onReset={resetTrip} />
+        <TripPlanner from={from} to={to} onFrom={setFrom} onTo={setTo} onReset={resetTrip}
+          stops={stops} onStops={setStops} maxStops={brand.max_stops ?? 3} />
       </Card>
 
       {/* No tip at booking: the rider can add one at the end, on the final meter fare. */}

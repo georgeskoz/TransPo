@@ -5,6 +5,16 @@ export interface RouteProvider {
   route(a: LatLng, b: LatLng): Promise<{ distance_m: number; duration_s: number }>;
 }
 
+/**
+ * Road distance/duration through several points in order (pickup, stops, drop-off): the legs
+ * are routed one by one and added up, so any provider works.
+ */
+export async function routeThrough(r: RouteProvider, points: LatLng[]): Promise<{ distance_m: number; duration_s: number }> {
+  if (points.length <= 2) return r.route(points[0]!, points[points.length - 1]!);
+  const legs = await Promise.all(points.slice(1).map((b, i) => r.route(points[i]!, b)));
+  return legs.reduce((a, l) => ({ distance_m: a.distance_m + l.distance_m, duration_s: a.duration_s + l.duration_s }), { distance_m: 0, duration_s: 0 });
+}
+
 /** The routing service could not answer. Quotes fail with 503 rather than price a guess. */
 export class RoutingUnavailableError extends Error {
   constructor(message: string) { super(message); this.name = 'RoutingUnavailableError'; }

@@ -433,7 +433,7 @@ const fr = {
     gps: (n: number, span: string) => `Tracé GPS : ${n} points${span}`,
     parcel: (who: string, pod: string, at: string) => `Destinataire ${who} · preuve ${pod} · livré ${at}`,
     disputedBank: 'Paiement contesté auprès de la banque', receipt: (n: number | string) => ` Reçu no ${n}`,
-    paymentLink: 'Paiement, reçu et remboursement →',
+    paymentLink: 'Paiement, reçu et remboursement →', stop: (n: number) => `Arrêt ${n}`, destChanged: (at: string, from: string, to: string, est: string) => `${at} : le client a changé la destination de ${from} à ${to} (nouvelle estimation ${est})`,
   },
   quebec: {
     reports: {
@@ -519,7 +519,7 @@ const fr = {
     describePickupRules: (warn: number, alert: number, wait: number) => `retard à ${warn} puis ${alert} min · client absent après ${wait} min`,
     pickupTitle: 'Retards du chauffeur et clients absents',
     pickupIntro: 'Le délai de retard se compte de l’acceptation de la course jusqu’à « Arrivé » (course enchaînée : à partir du dépôt précédent). Au premier seuil, la course est signalée en retard et le client peut demander un autre chauffeur ou annuler sans frais ; au deuxième, elle est signalée de nouveau. Après « Arrivé », le chauffeur attend le délai d’absence avant de pouvoir terminer la course comme client absent.',
-    pickupWarn: 'Premier seuil de retard (minutes)', pickupAlert: 'Deuxième seuil de retard (minutes)', pickupWait: 'Attente avant « client absent » (minutes)',
+    pickupWarn: 'Premier seuil de retard (minutes)', pickupAlert: 'Deuxième seuil de retard (minutes)', pickupWait: 'Attente avant « client absent » (minutes)', pickupStops: 'Arrêts qu’un client peut ajouter à une course taxi (0 = aucun)', pickupStopsRange: (max: number) => `Entre 0 et ${max}.`,
     pickupDelayRange: (min: number, max: number) => `Entre ${min} et ${max} minutes ; le deuxième seuil ne peut pas être avant le premier.`,
     pickupWaitRange: (min: number, max: number) => `Entre ${min} et ${max} minutes.`,
     pickupSaved: (m: string) => `${m} : retards et absences mis à jour.`,
@@ -1055,7 +1055,7 @@ const en: PortalStrings = {
     gps: (n, span) => `GPS trail: ${n} points${span}`,
     parcel: (who, pod, at) => `Recipient ${who} · proof ${pod} · delivered ${at}`,
     disputedBank: 'Payment disputed with the bank', receipt: (n) => ` Receipt no. ${n}`,
-    paymentLink: 'Payment, receipt and refund →',
+    paymentLink: 'Payment, receipt and refund →', stop: (n: number) => `Stop ${n}`, destChanged: (at: string, from: string, to: string, est: string) => `${at}: rider changed the destination from ${from} to ${to} (new estimate ${est})`,
   },
   quebec: {
     reports: {
@@ -1141,7 +1141,7 @@ const en: PortalStrings = {
     describePickupRules: (warn, alert, wait) => `late at ${warn} then ${alert} min · no-show after ${wait} min`,
     pickupTitle: 'Late drivers and no-shows',
     pickupIntro: 'Lateness is counted from when the driver accepts until “Arrived” (chained ride: from the drop-off before it). At the first threshold the trip is flagged late and the rider can ask for another driver or cancel at no charge; at the second it is flagged again. After “Arrived”, the driver waits the no-show time before they can end the trip as a no-show.',
-    pickupWarn: 'First late threshold (minutes)', pickupAlert: 'Second late threshold (minutes)', pickupWait: 'Wait before “no-show” (minutes)',
+    pickupWarn: 'First late threshold (minutes)', pickupAlert: 'Second late threshold (minutes)', pickupWait: 'Wait before “no-show” (minutes)', pickupStops: 'Stops a rider may add to a taxi ride (0 = none)', pickupStopsRange: (max: number) => `Between 0 and ${max}.`,
     pickupDelayRange: (min, max) => `Between ${min} and ${max} minutes; the second threshold can’t come before the first.`,
     pickupWaitRange: (min, max) => `Between ${min} and ${max} minutes.`,
     pickupSaved: (m) => `${m}: late drivers and no-shows updated.`,

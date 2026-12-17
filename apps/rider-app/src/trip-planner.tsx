@@ -3,11 +3,19 @@ import { ActivityIndicator, Keyboard, Platform, Pressable, Text, TextInput, View
 import * as Location from 'expo-location';
 import { Banner, Chip, Label, colors } from '@transpo/ui';
 import { PLACES, km, minutes, toPlace, type Place } from '@transpo/client';
-import type { GeoPlace, GeoProvider, LatLng, RoutePreview, Suggestion } from '@transpo/geo';
+import { routeThrough, type GeoPlace, type GeoProvider, type LatLng, type RoutePreview, type Suggestion } from '@transpo/geo';
 import { useApp } from './app-context';
 import { MapPreview } from './map';
 
-type End = 'from' | 'to';
+/** Which field the map tap / search fills: pickup, drop-off, or the stop at that index. */
+type End = 'from' | 'to' | number;
+
+/** A stop field on the booking screen: empty until the rider picks a place. */
+export interface StopSlot { key: string; place?: Place }
+let stopSeq = 0;
+export const newStop = (): StopSlot => ({ key: `stop${++stopSeq}` });
+/** The stops the rider filled in, in order (empty fields are left out). */
+export const filledStops = (stops: StopSlot[]) => stops.flatMap((x) => (x.place ? [x.place] : []));
 
 /**
  * Street address for a GPS point or a map tap. Asks the maps service first; when it has no
@@ -37,8 +45,10 @@ export async function addressAt(geo: GeoProvider, at: LatLng, locale: 'fr' | 'en
  * What the rider typed stays in the field when the keyboard closes (with its suggestions under
  * it) until they pick a place; the return key picks the first suggestion.
  */
-function AddressField({ label, value, near, active, onFocus, onPick, onError, extra }: {
+export function AddressField({ label, value, near, active, onFocus, onPick, onError, extra, onRemove }: {
   label: string; value?: Place; near?: LatLng; active: boolean;
+  /** Stop fields: "✕" removes the stop. */
+  onRemove?: () => void;
   onFocus: () => void; onPick: (p: GeoPlace) => Promise<void>; onError: (m?: string) => void; extra?: React.ReactNode;
 }) {
   const { geo, s, locale } = useApp();
@@ -95,6 +105,11 @@ function AddressField({ label, value, near, active, onFocus, onPick, onError, ex
           style={{ flex: 1, paddingVertical: 12, fontSize: 16, color: colors.ink }}
         />
         {loading ? <ActivityIndicator /> : null}
+        {onRemove ? (
+          <Pressable onPress={onRemove} accessibilityRole="button" accessibilityLabel={`${s.removeStop}: ${label}`} hitSlop={8} style={{ paddingLeft: 8, paddingVertical: 8 }}>
+            <Text style={{ color: colors.danger, fontSize: 18, fontWeight: '700' }}>✕</Text>
+          </Pressable>
+        ) : null}
       </View>
       {!dirty && value ? (
         <Text style={{ color: colors.muted, fontSize: 13 }}>{value.address ?? `${value.city}, ${value.side}`}</Text>
@@ -130,8 +145,12 @@ function AddressField({ label, value, near, active, onFocus, onPick, onError, ex
  * location, tap-to-place on the map, and a driving-route preview. Every place is tagged with
  * its jurisdiction (Gatineau/QC or Ottawa/ON); places outside the service area are refused.
  */
-export function TripPlanner({ from, to, onFrom, onTo, onReset }: {
+export function TripPlanner({ from, to, onFrom, onTo, onReset, stops, onStops, maxStops = 0 }: {
   from?: Place; to?: Place; onFrom: (p: Place) => void; onTo: (p: Place) => void;
+  /** Taxi stops between pickup and drop-off (leave out for no stops, e.g. packages). */
+  stops?: StopSlot[]; onStops?: (s: StopSlot[]) => void;
+  /** How many stops the market allows (0 = no "Add a stop"). */
+  maxStops?: number;
   /** "Reset trip": the parent empties pickup and drop-off. */
   onReset?: () => void;
 }) {
@@ -150,23 +169,40 @@ export function TripPlanner({ from, to, onFrom, onTo, onReset }: {
     onReset?.();
   }
 
+  const via = filledStops(stops ?? []);
+  const viaKey = via.map((x) => `${x.lat},${x.lng}`).join('|');
   useEffect(() => {
     setRoute(undefined);
     if (!from || !to) return;
     const ctl = new AbortController();
     setRouteBusy(true);
-    geo.route(from, to, { signal: ctl.signal })
+    routeThrough(geo, [from, ...via, to], { signal: ctl.signal })
       .then((r) => { setRoute(r); setError(undefined); })
       .catch((e) => { if ((e as Error).name !== 'AbortError') setError(s.routeFailed); })
       .finally(() => setRouteBusy(false));
     return () => ctl.abort();
-  }, [from?.lat, from?.lng, to?.lat, to?.lng, geo]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [from?.lat, from?.lng, to?.lat, to?.lng, viaKey, geo]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function set(end: End, g: GeoPlace) {
     const p = toPlace(g);
     if (!p) { setError(s.outsideArea); return; }
     setError(undefined);
-    if (end === 'from') { onFrom(p); if (!to) setActive('to'); } else onTo(p);
+    if (end === 'from') { onFrom(p); if (!to) setActive('to'); }
+    else if (end === 'to') onTo(p);
+    else if (stops && onStops) onStops(stops.map((x, i) => (i === end ? { ...x, place: p } : x)));
+  }
+
+  function addStop() {
+    if (!stops || !onStops || stops.length >= maxStops) return;
+    onStops([...stops, newStop()]);
+    setActive(stops.length);
+  }
+
+  function removeStop(i: number) {
+    if (!stops || !onStops) return;
+    onStops(stops.filter((_, j) => j !== i));
+    setPicking(false);
+    setActive((a) => (typeof a === 'number' ? (a === i ? 'to' : a > i ? a - 1 : a) : a));
   }
 
   async function tap(at: LatLng) {
@@ -189,13 +225,27 @@ export function TripPlanner({ from, to, onFrom, onTo, onReset }: {
     <View style={{ gap: 12 }}>
       <AddressField key={`from${gen}`} label={s.from} value={from} near={to} active={active === 'from'} onFocus={() => setActive('from')} onPick={(g) => set('from', g)} onError={setError}
         extra={<View style={{ width: '48.5%' }}><Chip label={`📍 ${s.myLocation}`} onPress={myLocation} /></View>} />
+      {(stops ?? []).map((x, i) => (
+        <AddressField key={`${x.key}-${gen}`} label={s.stopN(i + 1)} value={x.place} near={from} active={active === i}
+          onFocus={() => setActive(i)} onPick={(g) => set(i, g)} onError={setError} onRemove={() => removeStop(i)} />
+      ))}
       <AddressField key={`to${gen}`} label={s.to} value={to} near={from} active={active === 'to'} onFocus={() => setActive('to')} onPick={(g) => set('to', g)} onError={setError} />
+      {onStops && maxStops > 0 && from && to ? (
+        stops && stops.length >= maxStops
+          ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.maxStops(maxStops)}</Text>
+          : (
+            <Pressable onPress={addStop} accessibilityRole="button" style={{ paddingVertical: 4, alignSelf: 'flex-start' }}>
+              <Text style={{ color: colors.brand, fontWeight: '600' }}>＋ {s.addStop}</Text>
+            </Pressable>
+          )
+      ) : null}
+      {via.length ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.stopsMeterNote}</Text> : null}
       {error ? <Banner tone="warn" text={error} /> : null}
-      <MapPreview pickup={from} dropoff={to} path={route?.path} onTap={picking ? tap : undefined}
-        hint={picking ? (active === 'from' ? s.tapMapPickup : s.tapMapDropoff) : undefined} />
+      <MapPreview pickup={from} dropoff={to} stops={via} path={route?.path} onTap={picking ? tap : undefined}
+        hint={picking ? (active === 'from' ? s.tapMapPickup : active === 'to' ? s.tapMapDropoff : s.tapMapStop) : undefined} />
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
         <Pressable onPress={() => setPicking((x) => !x)} accessibilityRole="button" style={{ paddingVertical: 6 }}>
-          <Text style={{ color: colors.brand, fontWeight: '600' }}>{picking ? '✕ ' : '📍 '}{s.pickOnMap} ({active === 'from' ? 'A' : 'B'})</Text>
+          <Text style={{ color: colors.brand, fontWeight: '600' }}>{picking ? '✕ ' : '📍 '}{s.pickOnMap} ({active === 'from' ? 'A' : active === 'to' ? 'B' : active + 1})</Text>
         </Pressable>
         {routeBusy ? <ActivityIndicator /> : route ? (
           <Text style={{ color: colors.muted }}>{km(route.distance_m, locale)} · {minutes(route.duration_s)}</Text>

@@ -107,7 +107,7 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
     const trip = (await db.query(`${TRIP_ROW} WHERE t.id = $1`, [id])).rows[0];
     if (!trip) return reply.status(404).send({ error: 'trip_not_found' });
     const extra = (await db.query(
-      `SELECT t.quote, t.final_quote, t.meter, t.distance_m, t.wait_seconds, t.conditions,
+      `SELECT t.quote, t.final_quote, t.meter, t.distance_m, t.wait_seconds, t.conditions, t.stops, t.destination_changes,
               t.passengers, t.delay_level, t.delay_flagged_at, t.matched_at, t.arrived_at, t.unfulfilled_reason, t.dispatch_diagnosis,
               t.payment_method, t.cash_collected_cents, t.platform_fee_cents,
               ST_Y(t.pickup_point::geometry) AS pickup_lat, ST_X(t.pickup_point::geometry) AS pickup_lng,
@@ -141,6 +141,10 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
       ...trip,
       pickup: { lat: extra.pickup_lat, lng: extra.pickup_lng },
       dropoff: { lat: extra.dropoff_lat, lng: extra.dropoff_lng },
+      /** Taxi stops between pickup and drop-off, in order. */
+      stops: extra.stops ?? [],
+      /** Rider changed the destination on the way: each change with the new estimate, oldest first. */
+      destination_changes: extra.destination_changes ?? [],
       vehicle: extra.plate ? { plate: extra.plate, make: extra.make, model: extra.model } : null,
       parcel: extra.parcel_tier ? { tier: extra.parcel_tier, recipient_name: extra.recipient_name, pod_method: extra.pod_method, picked_up_at: extra.picked_up_at, delivered_at: extra.delivered_at } : null,
       meter: extra.meter, distance_m: extra.distance_m, wait_seconds: extra.wait_seconds,

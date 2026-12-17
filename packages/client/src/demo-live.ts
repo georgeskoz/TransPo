@@ -123,12 +123,13 @@ export class DemoLive {
   }
 
   /** Rider demo: a driver accepts, drives over, picks up and completes on a timer. */
-  riderRequested(trip: { id: string; service_type: 'taxi' | 'parcel'; total_cents: number }, pickup: LatLng, dropoff: LatLng, parcel?: DemoParcel) {
+  riderRequested(trip: { id: string; service_type: 'taxi' | 'parcel'; total_cents: number }, pickup: LatLng, dropoff: LatLng, parcel?: DemoParcel, stops?: { lat: number; lng: number; address: string | null }[]) {
     const start = { lat: pickup.lat - 0.012, lng: pickup.lng + 0.01 };
     this.trips.set(trip.id, {
       id: trip.id, service_type: trip.service_type, status: 'requested', driver_id: null, pickup, dropoff,
       pickup_address: null, dropoff_address: parcel?.dropoff_address ?? null, total_cents: trip.total_cents,
       requested_at: new Date().toISOString(), recipient: parcel?.recipient,
+      ...(stops?.length ? { stops } : {}),
       parcel: parcel ? { size: parcel.size, is_express: false, proof_required: parcel.proof } : undefined,
     });
     this.emit({ type: 'trip', trip: this.public(this.trips.get(trip.id)!) });
@@ -179,6 +180,14 @@ export class DemoLive {
     if (!t || t.status !== 'requested') throw new Error('invalid_transition');
     this.set(id, 'requested', { scheduled_for: at, booked: true });
     return this.public(t);
+  }
+
+  /** Rider changes the destination (taxi, before or during the ride). */
+  changeDestination(id: string, dropoff: LatLng, address: string | null): LiveTrip {
+    const t = this.trips.get(id);
+    if (!t || !['requested', 'matched', 'arrived', 'in_progress'].includes(t.status)) throw new Error('trip_changed');
+    this.set(id, t.status, { dropoff, dropoff_address: address });
+    return this.public(this.trips.get(id)!);
   }
 
   /** Late driver: a new one is "found" right away in the demo. */

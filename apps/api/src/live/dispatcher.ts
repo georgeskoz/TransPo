@@ -64,6 +64,8 @@ export interface TripRow {
   id: string; service_type: 'taxi' | 'parcel'; status: LiveTrip['status']; customer_id: string; driver_id: string | null;
   pickup_lat: number; pickup_lng: number; dropoff_lat: number; dropoff_lng: number;
   pickup_address: string | null; dropoff_address: string | null; total_cents: number; payout_cents: number | null;
+  /** Taxi stops in order (JSON). */
+  stops?: { lat: number; lng: number; address: string | null }[] | null;
   parcel_size: 'small' | 'medium' | 'large' | null; is_express: boolean | null; recipient_name: string | null; instructions: string | null;
   pickup_instructions: string | null; proof_required: 'pin' | 'photo' | 'pin_or_photo' | null; is_heavy: boolean | null;
   pod_method: 'pin' | 'photo' | null; delivered_at: Date | null;
@@ -110,7 +112,7 @@ const TRIP_SQL = `
   SELECT t.id, t.service_type, t.status, t.customer_id, t.driver_id,
          ST_Y(t.pickup_point::geometry) AS pickup_lat, ST_X(t.pickup_point::geometry) AS pickup_lng,
          ST_Y(t.dropoff_point::geometry) AS dropoff_lat, ST_X(t.dropoff_point::geometry) AS dropoff_lng,
-         t.pickup_address, t.dropoff_address, t.total_cents,
+         t.pickup_address, t.dropoff_address, t.stops, t.total_cents,
          (t.quote->'driver_payout'->>'net_to_driver_cents')::int AS payout_cents,
          COALESCE(p.tier, p.size) AS parcel_size, p.is_express, p.recipient_name, p.instructions,
          p.pickup_instructions, p.proof_required, p.is_heavy, p.pod_method, p.delivered_at,
@@ -138,6 +140,7 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
     pickup: { lat: r.pickup_lat, lng: r.pickup_lng }, dropoff: { lat: r.dropoff_lat, lng: r.dropoff_lng },
     pickup_address: r.pickup_address, dropoff_address: r.dropoff_address, total_cents: r.total_cents,
   };
+  if (r.stops?.length) t.stops = r.stops.map((x) => ({ lat: x.lat, lng: x.lng, address: x.address ?? null }));
   if (r.parcel_size) {
     t.parcel = { size: r.parcel_size, is_express: !!r.is_express, heavy: !!r.is_heavy, proof_required: r.proof_required ?? 'pin' };
     if (r.delivered_at) Object.assign(t.parcel, { pod_method: r.pod_method, delivered_at: new Date(r.delivered_at).toISOString() });
