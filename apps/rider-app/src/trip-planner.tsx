@@ -1,13 +1,36 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Keyboard, Pressable, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Keyboard, Platform, Pressable, Text, TextInput, View } from 'react-native';
 import * as Location from 'expo-location';
 import { Banner, Chip, Label, colors } from '@transpo/ui';
 import { PLACES, km, minutes, toPlace, type Place } from '@transpo/client';
-import type { GeoPlace, LatLng, RoutePreview, Suggestion } from '@transpo/geo';
+import type { GeoPlace, GeoProvider, LatLng, RoutePreview, Suggestion } from '@transpo/geo';
 import { useApp } from './app-context';
 import { MapPreview } from './map';
 
 type End = 'from' | 'to';
+
+/**
+ * Street address for a GPS point or a map tap. Asks the maps service first; when it has no
+ * street address (demo maps, or the key can't geocode), asks the phone (Apple / Google geocoder,
+ * free, no key), so the rider sees "123 Rue Principale" and not raw coordinates.
+ */
+export async function addressAt(geo: GeoProvider, at: LatLng, locale: 'fr' | 'en', fallback: string): Promise<GeoPlace> {
+  const fromService = await geo.reverse(at, { locale }).catch(() => undefined);
+  if (fromService?.address) return { ...fromService, ...at };
+  if (Platform.OS !== 'web') {
+    try {
+      const [a] = await Location.reverseGeocodeAsync({ latitude: at.lat, longitude: at.lng });
+      const street = a ? [a.streetNumber, a.street].filter(Boolean).join(' ') || a.name : null;
+      if (a && street) {
+        const region = a.region && /^(Quebec|Québec)$/i.test(a.region) ? 'QC' : a.region && /^Ontario$/i.test(a.region) ? 'ON' : a.region;
+        const address = [street, a.city ?? a.subregion, [region, a.postalCode].filter(Boolean).join(' ')].filter(Boolean).join(', ');
+        return { label: street, address, ...at };
+      }
+    } catch { /* no phone geocoder: keep what the service gave */ }
+  }
+  return fromService ?? { label: fallback, ...at };
+}
+
 
 /**
  * Search-as-you-type address field. Picking a row resolves coordinates and the jurisdiction.
@@ -107,13 +130,25 @@ function AddressField({ label, value, near, active, onFocus, onPick, onError, ex
  * location, tap-to-place on the map, and a driving-route preview. Every place is tagged with
  * its jurisdiction (Gatineau/QC or Ottawa/ON); places outside the service area are refused.
  */
-export function TripPlanner({ from, to, onFrom, onTo }: { from?: Place; to?: Place; onFrom: (p: Place) => void; onTo: (p: Place) => void }) {
+export function TripPlanner({ from, to, onFrom, onTo, onReset }: {
+  from?: Place; to?: Place; onFrom: (p: Place) => void; onTo: (p: Place) => void;
+  /** "Reset trip": the parent empties pickup and drop-off. */
+  onReset?: () => void;
+}) {
   const { geo, s, locale } = useApp();
   const [active, setActive] = useState<End>(from ? 'to' : 'from');
   const [picking, setPicking] = useState(false);
   const [route, setRoute] = useState<RoutePreview>();
   const [routeBusy, setRouteBusy] = useState(false);
   const [error, setError] = useState<string>();
+  /** Bumped by "Reset trip" so both fields forget what was typed. */
+  const [gen, setGen] = useState(0);
+
+  function reset() {
+    setGen((g) => g + 1); setActive('from'); setPicking(false); setError(undefined); setRoute(undefined);
+    Keyboard.dismiss();
+    onReset?.();
+  }
 
   useEffect(() => {
     setRoute(undefined);
@@ -136,7 +171,7 @@ export function TripPlanner({ from, to, onFrom, onTo }: { from?: Place; to?: Pla
 
   async function tap(at: LatLng) {
     if (!picking) return;
-    try { await set(active, await geo.reverse(at, { locale })); } catch { await set(active, { label: `${at.lat.toFixed(5)}, ${at.lng.toFixed(5)}`, ...at }); }
+    await set(active, await addressAt(geo, at, locale, `${at.lat.toFixed(5)}, ${at.lng.toFixed(5)}`));
     setPicking(false);
   }
 
@@ -146,15 +181,15 @@ export function TripPlanner({ from, to, onFrom, onTo }: { from?: Place; to?: Pla
       if (!perm.granted) { setError(s.locationDenied); return; }
       const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
       const at = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-      await set('from', await geo.reverse(at, { locale }).catch(() => ({ label: s.myLocation, ...at })));
+      await set('from', await addressAt(geo, at, locale, s.myLocation));
     } catch { setError(s.locationDenied); }
   }
 
   return (
     <View style={{ gap: 12 }}>
-      <AddressField label={s.from} value={from} near={to} active={active === 'from'} onFocus={() => setActive('from')} onPick={(g) => set('from', g)} onError={setError}
+      <AddressField key={`from${gen}`} label={s.from} value={from} near={to} active={active === 'from'} onFocus={() => setActive('from')} onPick={(g) => set('from', g)} onError={setError}
         extra={<View style={{ width: '48.5%' }}><Chip label={`📍 ${s.myLocation}`} onPress={myLocation} /></View>} />
-      <AddressField label={s.to} value={to} near={from} active={active === 'to'} onFocus={() => setActive('to')} onPick={(g) => set('to', g)} onError={setError} />
+      <AddressField key={`to${gen}`} label={s.to} value={to} near={from} active={active === 'to'} onFocus={() => setActive('to')} onPick={(g) => set('to', g)} onError={setError} />
       {error ? <Banner tone="warn" text={error} /> : null}
       <MapPreview pickup={from} dropoff={to} path={route?.path} onTap={picking ? tap : undefined}
         hint={picking ? (active === 'from' ? s.tapMapPickup : s.tapMapDropoff) : undefined} />
@@ -166,6 +201,11 @@ export function TripPlanner({ from, to, onFrom, onTo }: { from?: Place; to?: Pla
           <Text style={{ color: colors.muted }}>{km(route.distance_m, locale)} · {minutes(route.duration_s)}</Text>
         ) : null}
       </View>
+      {onReset && (from || to) ? (
+        <Pressable onPress={reset} accessibilityRole="button" style={{ paddingVertical: 6, alignSelf: 'flex-start' }}>
+          <Text style={{ color: colors.danger, fontWeight: '600' }}>✕ {s.resetTrip}</Text>
+        </Pressable>
+      ) : null}
     </View>
   );
 }
