@@ -240,6 +240,8 @@ export interface TripRequest extends QuoteRequest {
   allow_duplicate?: boolean;
   /** Bill to a company account (businessAccounts()): monthly invoice, no card at booking. */
   bill_to?: { business_id: string; reference?: string };
+  /** Taxi: a note for the driver ("door 3", "I have a big suitcase"), shown on the offer and the trip. */
+  rider_note?: string;
   /** Shown to the driver on the offer. */
   pickup_address?: string;
   dropoff_address?: string;

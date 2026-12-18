@@ -51,6 +51,8 @@ const TripBody = z.object({
    * rider who orders. The orderer pays and keeps the receipt; the passenger gets texts and the driver calls them.
    */
   passenger_contacts: z.array(Contact.nullable()).max(MAX_TAXIS_LIMIT).default([]),
+  /** Taxi: a note for the driver, shown on the offer and the trip. */
+  rider_note: z.string().trim().max(200).optional(),
   /** Business account: bill the ride(s) to the company (monthly invoice, no card at booking). */
   bill_to: BillTo.optional(),
   /** One per "Confirm" press in the app: the same press sent twice gives back the same trips. */
@@ -169,10 +171,10 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
                               tax_breakdown, tip_cents, total_cents, platform_fee_cents, operator_type, conditions,
                               market_setting_id, operator_code, passengers, dispatch_at, booked_by, arrive_by, stops,
                               group_id, group_seq, client_ref, passenger_name, passenger_phone,
-                              business_account_id, business_reference, payment_method)
+                              business_account_id, business_reference, payment_method, rider_note)
            VALUES ($1, $2, $3, $4, $5, ST_MakePoint($6, $7)::geography, ST_MakePoint($8, $9)::geography,
                    $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29,
-                   $30, $31, $32, $33, $34, $35, $36, $37)
+                   $30, $31, $32, $33, $34, $35, $36, $37, $38)
            RETURNING ${TRIP_COLUMNS}, business_account_id, business_reference, payment_method`,
           [
             body.service_type, userId, p.chain[0]!.id, p.tariff.id, p.tax.ids[0],
@@ -186,6 +188,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
             JSON.stringify(body.stops.map((x) => ({ lat: x.lat, lng: x.lng, address: x.address ?? null }))),
             groupId, groupId ? i + 1 : null, body.client_ref ?? null, who?.name ?? null, who ? toE164(who.phone) : null,
             business?.account.id ?? null, business?.reference ?? null, business ? 'invoice' : null,
+            body.service_type === 'taxi' ? body.rider_note || null : null,
           ],
         );
         trips.push(rows[0]);
