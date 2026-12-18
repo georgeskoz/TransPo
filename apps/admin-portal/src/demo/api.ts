@@ -102,6 +102,28 @@ const DEMO_BUSINESS: Json[] = [{
   id: "biz-1", name: "Hôtel Démo Gatineau", billing_email: "comptes@hotel-demo.invalid", billing_address: "25 rue Laurier, Gatineau", gst_number: null, qst_number: null,
   monthly_limit_cents: 300000, require_reference: true, active: true, notes: null, created_at: new Date().toISOString(), members: 1, month_spent_cents: 5430,
 }];
+/** Promo codes (sample: a welcome code used a few times). */
+const DEMO_PROMOS: Json[] = [{
+  id: "promo-1", code: "BIENVENUE", description: "10 % sur la première course", kind: "percent", value: 10, max_discount_cents: 1000, service_type: "taxi",
+  starts_at: null, ends_at: null, max_uses: 500, per_rider_limit: 1, active: true, created_at: new Date().toISOString(), uses: 12, given_cents: 2875,
+}];
+function promosRoute(method: string, p: string, body: Json): Response | null {
+  if (p === "/v1/admin/promos") {
+    if (method === "POST") {
+      const code = String(body.code ?? "").trim().toUpperCase();
+      if (DEMO_PROMOS.some((x) => x.code === code)) return fail(409, "promo_code_taken");
+      const a = { max_discount_cents: null, service_type: null, starts_at: null, ends_at: null, max_uses: null, per_rider_limit: 1, active: true, description: null, ...body, code, id: `promo-${Date.now()}`, created_at: new Date().toISOString(), uses: 0, given_cents: 0 };
+      DEMO_PROMOS.unshift(a); return ok(a);
+    }
+    return ok({ promos: DEMO_PROMOS });
+  }
+  const m = /^\/v1\/admin\/promos\/([^/]+)$/.exec(p);
+  if (!m) return null;
+  const a = DEMO_PROMOS.find((x) => x.id === m[1]);
+  if (!a) return fail(404, "promo_not_found");
+  Object.assign(a, body); return ok(a);
+}
+
 function businessRoute(method: string, p: string, q: URLSearchParams, body: Json): Response | null {
   if (p === "/v1/admin/business-accounts") {
     if (method === "POST") { const a = { ...body, id: `biz-${Date.now()}`, active: true, members: 0, month_spent_cents: 0, require_reference: !!body.require_reference, created_at: new Date().toISOString() }; DEMO_BUSINESS.push(a); return ok(a); }
@@ -578,6 +600,8 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
   if (p === "/v1/admin/disputes") return ok(trips.filter((t) => t.disputed).map(row));
   if ((m = /^\/v1\/admin\/trips\/([^/]+)\/(candidates|assign|redispatch|cancel)$/.exec(p))) return dispatchRoute(method, m[1]!, m[2]!, body);
   if (p === "/v1/admin/scheduled" || p.startsWith("/v1/admin/scheduled/")) return scheduledRoute(method, p, body);
+  const promos = p.startsWith("/v1/admin/promos") ? promosRoute(method, p, body) : null;
+  if (promos) return promos;
   const biz = p.startsWith("/v1/admin/business-accounts") ? businessRoute(method, p, q, body) : null;
   if (biz) return biz;
   if ((m = /^\/v1\/(?:admin\/)?trips\/([^/]+)(\/payments|\/refunds|\/receipt)?$/.exec(p))) {

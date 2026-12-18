@@ -17,6 +17,7 @@ import { passengerBookedText } from './passenger-texts';
 import { randomUUID } from 'node:crypto';
 import type { PaymentsService } from './payments/service';
 import { BillTo, checkBusinessBooking } from './business';
+import { checkPromo } from './promos';
 
 type Priced =
   | { error: { status: number; body: Record<string, unknown> } }
@@ -53,6 +54,8 @@ const TripBody = z.object({
   passenger_contacts: z.array(Contact.nullable()).max(MAX_TAXIS_LIMIT).default([]),
   /** Taxi: a note for the driver, shown on the offer and the trip. */
   rider_note: z.string().trim().max(200).optional(),
+  /** Promo code typed at booking: checked now, the discount is taken at the end of a ride paid in the app. */
+  promo_code: z.string().trim().max(40).optional(),
   /** Business account: bill the ride(s) to the company (monthly invoice, no card at booking). */
   bill_to: BillTo.optional(),
   /** One per "Confirm" press in the app: the same press sent twice gives back the same trips. */
@@ -147,6 +150,14 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     const biz = body.bill_to ? await checkBusinessBooking(db, userId, body.bill_to, p.q.total_cents * body.taxis) : null;
     if (biz && !biz.ok) return { status: biz.status, body: biz.body };
     const business = biz && biz.ok ? biz : null;
+    // Promo code: not on company-account rides; on a group order it goes on the first taxi only.
+    let promo: { id: string } | null = null;
+    if (body.promo_code) {
+      if (business) return { status: 409, body: { error: 'promo_not_for_business' } };
+      const pc = await checkPromo(db, userId, body.promo_code, body.service_type);
+      if (!pc.ok) return { status: pc.status, body: { error: pc.error } };
+      promo = pc.promo;
+    }
     // With payments on, a booking needs a saved card (402 no_payment_method otherwise).
     // Deliveries are charged on the parcel Stripe account when there is one, rides on the taxi account.
     // Staff bookings for a rider without a card go ahead: the rider pays in the car.
@@ -171,10 +182,10 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
                               tax_breakdown, tip_cents, total_cents, platform_fee_cents, operator_type, conditions,
                               market_setting_id, operator_code, passengers, dispatch_at, booked_by, arrive_by, stops,
                               group_id, group_seq, client_ref, passenger_name, passenger_phone,
-                              business_account_id, business_reference, payment_method, rider_note)
+                              business_account_id, business_reference, payment_method, rider_note, promo_code_id)
            VALUES ($1, $2, $3, $4, $5, ST_MakePoint($6, $7)::geography, ST_MakePoint($8, $9)::geography,
                    $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29,
-                   $30, $31, $32, $33, $34, $35, $36, $37, $38)
+                   $30, $31, $32, $33, $34, $35, $36, $37, $38, $39)
            RETURNING ${TRIP_COLUMNS}, business_account_id, business_reference, payment_method`,
           [
             body.service_type, userId, p.chain[0]!.id, p.tariff.id, p.tax.ids[0],
@@ -189,6 +200,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
             groupId, groupId ? i + 1 : null, body.client_ref ?? null, who?.name ?? null, who ? toE164(who.phone) : null,
             business?.account.id ?? null, business?.reference ?? null, business ? 'invoice' : null,
             body.service_type === 'taxi' ? body.rider_note || null : null,
+            i === 0 ? promo?.id ?? null : null,
           ],
         );
         trips.push(rows[0]);

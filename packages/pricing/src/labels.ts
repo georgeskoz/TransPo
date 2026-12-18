@@ -10,6 +10,7 @@ export const LINE_LABELS: Record<string, { fr: string; en: string }> = {
   FARE_TAXI: { fr: 'Course', en: 'Fare' },
   FARE_PARCEL: { fr: 'Livraison', en: 'Delivery' },
   TIP: { fr: 'Pourboire', en: 'Tip' },
+  PROMO: { fr: 'Promotion', en: 'Promotion' },
   GST: { fr: 'TPS', en: 'GST' },
   QST: { fr: 'TVQ', en: 'QST' },
   HST: { fr: 'TVH', en: 'HST' },

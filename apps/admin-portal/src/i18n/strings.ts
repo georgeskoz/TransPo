@@ -16,7 +16,16 @@ const fr = {
   nav: {
     admin: 'TransPo · Admin', home: 'Tableau de bord', tariffs: 'Tarifs', trips: 'Courses', people: 'Clients', drivers: 'Chauffeurs',
     permits: 'Permis à vérifier', payments: 'Paiements', quebec: 'Québec', fees: 'Frais plateforme', settings: 'Paramètres',
-    signOut: 'Déconnexion', switchTo: 'English', switchLabel: 'Langue / Language', deliveries: 'Livraisons', staff: 'Personnel', live: 'Carte en direct', payouts: 'Versements', password: 'Mon mot de passe', accounting: 'Comptabilité', ratings: 'Évaluations', inspections: 'Inspections véhicules', scheduled: 'Courses réservées', business: 'Comptes entreprise',
+    signOut: 'Déconnexion', switchTo: 'English', switchLabel: 'Langue / Language', deliveries: 'Livraisons', staff: 'Personnel', live: 'Carte en direct', payouts: 'Versements', password: 'Mon mot de passe', accounting: 'Comptabilité', ratings: 'Évaluations', inspections: 'Inspections véhicules', scheduled: 'Courses réservées', business: 'Comptes entreprise', promos: 'Codes promo',
+  },
+  promos: {
+    intro: 'Codes que les clients entrent à la réservation. Le rabais est payé par TransPo à même ses frais : il ne dépasse jamais les frais TransPo (25 %) de la course et la paie du chauffeur ne change pas. Il s’applique aux courses payées dans l’app (pas en comptant ni facturées à une entreprise).',
+    newTitle: 'Nouveau code promo', code: 'Code (3 à 20 lettres ou chiffres)', description: 'Description pour le client (facultatif)',
+    kind: 'Type', percent: 'Pourcentage', amount: 'Montant fixe', value: 'Valeur (% ou $)', maxDiscount: 'Rabais maximum $ (facultatif)',
+    service: 'Service', any: 'Tous', taxi: 'Taxi', parcel: 'Livraison', startsAt: 'Début (facultatif)', endsAt: 'Fin (facultatif)',
+    maxUses: 'Utilisations au total (vide = illimité)', perRider: 'Par client', create: 'Créer', created: 'Code créé.', none: 'Aucun code promo.',
+    uses: 'Utilisations', given: 'Rabais donnés', valid: 'Validité', active: 'Actif', inactive: 'Désactivé', disable: 'Désactiver', enable: 'Réactiver', saved: 'Enregistré.',
+    capNote: 'Plafonné aux frais TransPo de chaque course.', always: 'Toujours',
   },
   business: {
     intro: 'Entreprises (hôtels, cliniques, bureaux) qui commandent des taxis pour leurs employés ou clients. Pas de carte à la réservation : les courses (tarif final du taxi-mètre + TPS/TVQ) sont facturées chaque mois. Pas de pourboire dans l’app sur ces courses.',
@@ -652,7 +661,16 @@ const en: PortalStrings = {
   nav: {
     admin: 'TransPo · Admin', home: 'Dashboard', tariffs: 'Tariffs', trips: 'Trips', people: 'Riders', drivers: 'Drivers',
     permits: 'Permits to review', payments: 'Payments', quebec: 'Quebec', fees: 'Platform fees', settings: 'Settings',
-    signOut: 'Sign out', switchTo: 'Français', switchLabel: 'Langue / Language', deliveries: 'Deliveries', staff: 'Staff', live: 'Live map', payouts: 'Payouts', password: 'My password', accounting: 'Accounting', ratings: 'Ratings', inspections: 'Vehicle inspections', scheduled: 'Booked rides', business: 'Business accounts',
+    signOut: 'Sign out', switchTo: 'Français', switchLabel: 'Langue / Language', deliveries: 'Deliveries', staff: 'Staff', live: 'Live map', payouts: 'Payouts', password: 'My password', accounting: 'Accounting', ratings: 'Ratings', inspections: 'Vehicle inspections', scheduled: 'Booked rides', business: 'Business accounts', promos: 'Promo codes',
+  },
+  promos: {
+    intro: 'Codes riders type when booking. TransPo pays the discount out of its fee: it is never more than TransPo’s fee (25 %) on the ride and the driver’s pay doesn’t change. It applies to rides paid in the app (not cash or company-account rides).',
+    newTitle: 'New promo code', code: 'Code (3 to 20 letters or digits)', description: 'Description for the rider (optional)',
+    kind: 'Type', percent: 'Percent', amount: 'Fixed amount', value: 'Value (% or $)', maxDiscount: 'Maximum discount $ (optional)',
+    service: 'Service', any: 'All', taxi: 'Taxi', parcel: 'Delivery', startsAt: 'Starts (optional)', endsAt: 'Ends (optional)',
+    maxUses: 'Total uses (empty = no limit)', perRider: 'Per rider', create: 'Create', created: 'Code created.', none: 'No promo codes.',
+    uses: 'Uses', given: 'Discounts given', valid: 'Valid', active: 'Active', inactive: 'Off', disable: 'Turn off', enable: 'Turn on', saved: 'Saved.',
+    capNote: 'Capped at TransPo’s fee on each ride.', always: 'Always',
   },
   business: {
     intro: 'Companies (hotels, clinics, offices) that order taxis for their employees or customers. No card at booking: rides (final meter fare + GST/QST) are invoiced monthly. No in-app tip on these rides.',

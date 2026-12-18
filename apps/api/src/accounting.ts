@@ -100,7 +100,7 @@ async function loadTrips(db: pg.Pool, ids: string[], defaultRemitter: (market: s
   if (!ids.length) return new Map();
   const { rows } = await db.query(
     `SELECT t.id, t.service_type, COALESCE(mj.code, j.code) AS market, t.operator_code, t.driver_id, u.full_name AS driver_name,
-            t.tax_remitter, t.charged_cents, COALESCE(t.final_quote, t.quote) AS q,
+            t.tax_remitter, t.charged_cents, t.promo_discount_cents, COALESCE(t.final_quote, t.quote) AS q,
             (SELECT x.breakdown FROM driver_transfers x JOIN payments p ON p.id = x.payment_id WHERE p.trip_id = t.id AND p.kind = 'fare' LIMIT 1) AS breakdown
        FROM trips t JOIN jurisdictions j ON j.id = t.jurisdiction_id
        LEFT JOIN market_settings m ON m.id = t.market_setting_id LEFT JOIN jurisdictions mj ON mj.id = m.jurisdiction_id
@@ -114,7 +114,7 @@ async function loadTrips(db: pg.Pool, ids: string[], defaultRemitter: (market: s
       id: r.id, service_type: r.service_type, market: r.market, operator_code: r.operator_code, driver_id: r.driver_id, driver_name: r.driver_name,
       tax_remitter: remitter, charged_cents: r.charged_cents,
       // The tip is a payment of its own (kind 'tip'), so the fare's parts leave it out unless chosen at booking.
-      parts: q ? chargeParts(q, b) : null,
+      parts: q ? { ...chargeParts(q, b), ...(r.promo_discount_cents ? { promo_cents: r.promo_discount_cents } : {}) } : null,
     } satisfies TripInfo];
   }));
 }
