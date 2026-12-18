@@ -62,6 +62,7 @@ export class DemoLive {
         pickup: { lat: 45.4255, lng: -75.6925 }, dropoff: parcel ? { lat: 45.4019, lng: -75.6835 } : { lat: 45.3225, lng: -75.6692 },
         pickup_address: 'Rideau Centre', dropoff_address: parcel ? 'Lansdowne Park' : 'Ottawa Airport (YOW)',
         total_cents: parcel ? 1475 : 2854, payout_cents: parcel ? 1180 : 2283, rider_rating: { average: 4.8, count: 12 },
+        ...(parcel ? {} : { rider_note: 'Porte 3, côté Rideau. J’ai une grosse valise.' }),
         parcel: parcel ? {
           size: 'small', is_express: false, proof_required: 'pin_or_photo', recipient_name: 'Marie',
           pickup_instructions: 'Comptoir du service à la clientèle, niveau 1', dropoff_instructions: 'Porte de côté, sonner deux fois',

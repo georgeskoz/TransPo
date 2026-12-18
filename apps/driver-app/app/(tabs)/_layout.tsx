@@ -10,7 +10,7 @@ export default function TabLayout() {
   const { s, driver } = useDriver();
   return (
     <Tabs screenOptions={{ tabBarActiveTintColor: colors.brand, headerTitleStyle: { fontWeight: '800' } }}>
-      <Tabs.Screen name="index" options={{ title: s.goOnline, tabBarIcon: icon('radio-button-on') }} />
+      <Tabs.Screen name="index" options={{ title: s.goOnline, headerShown: false, tabBarIcon: icon('radio-button-on') }} />
       {/* The meter tab is hidden entirely for drivers who can't drive taxi. */}
       <Tabs.Screen name="meter" options={{ title: s.meterTitle, tabBarIcon: icon('speedometer'), href: driver?.can_drive_taxi ? undefined : null }} />
       <Tabs.Screen name="onboarding" options={{ title: s.onboarding, tabBarIcon: icon('document-text') }} />

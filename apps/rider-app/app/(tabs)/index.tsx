@@ -48,6 +48,8 @@ export default function RideScreen() {
   const [companies, setCompanies] = useState<RiderBusinessAccount[]>([]);
   const [payer, setPayer] = useState<string>('me');
   const [reference, setReference] = useState('');
+  // A note for the driver ("door 3", "big suitcase"), shown on the offer and the trip.
+  const [note, setNote] = useState('');
   useEffect(() => { api.businessAccounts().then((r) => setCompanies(r.accounts)).catch(() => undefined); }, [api]);
   const company = companies.find((c) => c.id === payer);
 
@@ -70,6 +72,7 @@ export default function RideScreen() {
     ...(taxis > 1 ? { taxis } : {}),
     ...(contactList.some(Boolean) ? { passenger_contacts: contactList } : {}),
     ...(when === 'now' ? {} : mode === 'pickup' ? { scheduled_for: at.toISOString() } : { arrive_by: at.toISOString() }),
+    ...(note.trim() ? { rider_note: note.trim() } : {}),
     ...(company ? { bill_to: { business_id: company.id, ...(reference.trim() ? { reference: reference.trim() } : {}) } } : {}),
   } : undefined;
   const sched = quote?.schedule;
@@ -217,6 +220,12 @@ export default function RideScreen() {
               {missingPassenger ? <Text style={{ color: colors.danger }}>{s.needPassenger}</Text> : null}
             </View>
           ) : null}
+        </Card>
+      ) : null}
+
+      {from && to ? (
+        <Card>
+          <Field label={s.noteForDriver} placeholder={s.noteForDriverHint} value={note} onChangeText={setNote} maxLength={200} multiline />
         </Card>
       ) : null}
 

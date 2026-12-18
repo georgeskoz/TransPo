@@ -38,7 +38,7 @@ function offRouteM(p: LatLng, path: LatLng[]): number {
   return best;
 }
 
-function Segment({ a, b, color, width }: { a: { x: number; y: number }; b: { x: number; y: number }; color: string; width: number }) {
+export function Segment({ a, b, color, width }: { a: { x: number; y: number }; b: { x: number; y: number }; color: string; width: number }) {
   const len = Math.hypot(b.x - a.x, b.y - a.y);
   if (len < 0.5) return null;
   return (
