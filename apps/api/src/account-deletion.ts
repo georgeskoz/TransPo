@@ -138,7 +138,7 @@ export async function deleteAccount(
         RETURNING old.pod_storage_key`, [userId, now]);
     storageKeys.push(...pods.rows.map((r) => r.pod_storage_key).filter(Boolean));
     // Taxis they ordered for someone else: that passenger's name and phone.
-    await client.query(`UPDATE trips SET passenger_name = NULL, passenger_phone = NULL WHERE customer_id = $1 AND passenger_phone IS NOT NULL`, [userId]);
+    await client.query(`UPDATE trips SET passenger_name = NULL, passenger_phone = NULL, passenger_tracking_hash = NULL WHERE customer_id = $1 AND passenger_phone IS NOT NULL`, [userId]);
     // GPS trails of their trips (rider or driver). Fares and distances stay on the trip rows.
     await client.query(
       `DELETE FROM trip_locations WHERE trip_id IN (SELECT id FROM trips WHERE customer_id = $1 OR driver_id = $2)`,

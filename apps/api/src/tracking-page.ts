@@ -122,7 +122,10 @@ export const TRACKING_PAGE_JS = String.raw`(function () {
       expired: 'Ce lien de suivi a expiré.', offline: 'Connexion perdue, nouvel essai…',
       courier: 'Livreur', dropoff: 'Arrivée', loading: 'Chargement…', updated: 'Mis à jour à',
       status: { finding_courier: 'Recherche d’un livreur', courier_assigned: 'Livreur en route vers la collecte', on_the_way: 'Colis en route', delivered: 'Colis livré', cancelled: 'Envoi annulé', not_delivered: 'Aucun livreur disponible' },
-      express: 'Express'
+      express: 'Express',
+      taxi: { title: 'Votre taxi', from: 'Commandé par', for: 'Pour', pickup: 'Départ', to: 'Destination', driver: 'Chauffeur', car: 'Voiture', plate: 'Plaque',
+        pickedUp: 'Monté à bord', deliveredAt: 'Arrivé', taxiPin: 'Taxi', notFound: 'Lien de suivi introuvable. Demandez un nouveau lien à la personne qui a commandé le taxi.',
+        status: { finding_courier: 'Recherche d’un chauffeur', courier_assigned: 'Chauffeur en route vers vous', driver_here: 'Votre taxi est arrivé', on_the_way: 'En route vers la destination', delivered: 'Course terminée', cancelled: 'Course annulée', not_delivered: 'Aucun taxi disponible' } }
     },
     en: {
       title: 'Parcel tracking', from: 'From', for: 'For', to: 'Drop-off',
@@ -133,7 +136,10 @@ export const TRACKING_PAGE_JS = String.raw`(function () {
       expired: 'This tracking link has expired.', offline: 'Connection lost, retrying…',
       courier: 'Courier', dropoff: 'Drop-off', loading: 'Loading…', updated: 'Updated at',
       status: { finding_courier: 'Finding a courier', courier_assigned: 'Courier heading to pickup', on_the_way: 'On its way', delivered: 'Delivered', cancelled: 'Cancelled', not_delivered: 'No courier available' },
-      express: 'Express'
+      express: 'Express',
+      taxi: { title: 'Your taxi', from: 'Ordered by', for: 'For', pickup: 'Pickup', to: 'Destination', driver: 'Driver', car: 'Car', plate: 'Plate',
+        pickedUp: 'On board', deliveredAt: 'Arrived', taxiPin: 'Taxi', notFound: 'Tracking link not found. Ask the person who ordered the taxi for a new link.',
+        status: { finding_courier: 'Finding a driver', courier_assigned: 'Driver on the way to you', driver_here: 'Your taxi is here', on_the_way: 'On the way to the destination', delivered: 'Ride complete', cancelled: 'Ride cancelled', not_delivered: 'No taxi available' } }
     }
   };
 
@@ -193,8 +199,9 @@ export const TRACKING_PAGE_JS = String.raw`(function () {
       var x = q.x - origin.x + w / 2, y = q.y - origin.y + hgt / 2;
       box.appendChild(h('div', { class: 'pin' + (cls ? ' ' + cls : ''), style: { left: (x / w * 100) + '%', top: (y / hgt * 100) + '%' } }, [label]));
     }
-    place(t.dropoff, '📍 ' + T[lang].dropoff);
-    if (t.courier_location) place(t.courier_location, '🚚 ' + T[lang].courier, 'courier');
+    var taxi = t.kind === 'taxi', X = T[lang].taxi;
+    place(t.dropoff, '📍 ' + (taxi ? (t.map_target === 'dropoff' ? X.to : X.pickup) : T[lang].dropoff));
+    if (t.courier_location) place(t.courier_location, taxi ? '🚕 ' + X.taxiPin : '🚚 ' + T[lang].courier, 'courier');
     mapKey = src;
     return box;
   }
@@ -202,6 +209,9 @@ export const TRACKING_PAGE_JS = String.raw`(function () {
   // ------------------------------------------------------------------ page
   function render() {
     var s = T[lang];
+    // A taxi passenger's link (taxi ordered for someone else): the taxi words over the parcel ones.
+    var taxi = !!(view && view.kind === 'taxi');
+    if (taxi) { s = Object.assign({}, s, s.taxi); }
     document.documentElement.lang = lang;
     document.title = s.title + (view && view.brand ? ' · ' + view.brand.name : '');
     var b = view && view.brand ? view.brand : { name: 'TransPo', logo_url: null, color: null, powered_by_fr: null, powered_by_en: null };
@@ -216,7 +226,7 @@ export const TRACKING_PAGE_JS = String.raw`(function () {
     var kids = [
       h('header', { class: 'brand' }, [logo, h('div', null, [h('div', { class: 'brand-name' }, [b.name]), powered ? h('div', { class: 'powered' }, [powered]) : null]),
         h('div', { class: 'lang', role: 'group', 'aria-label': 'Langue / Language' }, [langBtn('fr', 'Français'), langBtn('en', 'English')])]),
-      h('h1', null, ['📦 ' + s.title]),
+      h('h1', null, [(taxi ? '🚕 ' : '📦 ') + s.title]),
       view && view.sender_first_name ? h('p', { class: 'sub' }, [s.from + ' ' + view.sender_first_name]) : null
     ];
     if (error) kids.push(h('div', { class: 'banner ' + (error === 'offline' ? 'warn' : 'danger'), role: 'alert' }, [s[error]]));
@@ -230,6 +240,10 @@ export const TRACKING_PAGE_JS = String.raw`(function () {
       ]);
       var details = h('div', { style: { marginTop: '8px' } }, [
         view.recipient_first_name ? row(s.for, view.recipient_first_name) : null,
+        taxi && view.driver ? row(s.driver, (view.driver.first_name || '—') + (view.driver.number != null ? ' #' + view.driver.number : '')) : null,
+        taxi && view.driver && view.driver.car ? row(s.car, view.driver.car) : null,
+        taxi && view.driver && view.driver.plate ? row(s.plate, view.driver.plate) : null,
+        taxi && view.pickup_address ? row(s.pickup, view.pickup_address) : null,
         view.dropoff_address ? row(s.to, view.dropoff_address) : null
       ]);
       card.appendChild(details);

@@ -5,15 +5,17 @@
  */
 const firstName = (n: string | null | undefined) => (n ? n.trim().split(/\s+/)[0] ?? null : null);
 
-export function passengerBookedText(p: { orderer: string | null; brand?: string; pickup: string | null; scheduled_for?: Date | string | null }) {
+export function passengerBookedText(p: { orderer: string | null; brand?: string; pickup: string | null; scheduled_for?: Date | string | null; url?: string }) {
   const brand = p.brand || 'TransPo';
   const who = firstName(p.orderer) || brand;
   const at = p.scheduled_for ? new Date(p.scheduled_for) : null;
   const when = (l: 'fr' | 'en') => (at ? ` (${at.toLocaleString(l === 'fr' ? 'fr-CA' : 'en-CA', { timeZone: 'America/Toronto', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })})` : '');
   const fr = p.pickup ? ` Départ : ${p.pickup}${when('fr')}.` : when('fr');
   const en = p.pickup ? ` Pickup: ${p.pickup}${when('en')}.` : when('en');
-  return `${brand} : ${who} a commandé un taxi pour vous.${fr} Vous recevrez le chauffeur et la voiture par texto.\n`
-    + `${brand}: ${who} ordered a taxi for you.${en} You will get the driver and car by text.`;
+  const follow = p.url ? ` Suivi : ${p.url}` : ' Vous recevrez le chauffeur et la voiture par texto.';
+  const followEn = p.url ? ` Track: ${p.url}` : ' You will get the driver and car by text.';
+  return `${brand} : ${who} a commandé un taxi pour vous.${fr}${follow}\n`
+    + `${brand}: ${who} ordered a taxi for you.${en}${followEn}`;
 }
 
 export interface PassengerTripInfo {

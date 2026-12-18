@@ -124,6 +124,12 @@ describe.skipIf(!url)('several taxis and passengers (PostGIS)', () => {
     expect(new Set(texts.map((m) => m.to))).toEqual(new Set(['+18195550177']));
     expect(texts[0]!.body).toContain('Julie a commandé un taxi pour vous');
     expect(texts.at(-1)!.body).toContain('no taxi is available');
+    // The first text carries the passenger's live tracking link.
+    const token = /\/track\/([A-Za-z0-9_-]{20,64})/.exec(texts[0]!.body)?.[1];
+    expect(token).toBeTruthy();
+    const page = (await app.inject({ method: 'GET', url: `/v1/track/${token}` })).json();
+    expect(page).toMatchObject({ kind: 'taxi', recipient_first_name: 'Paul', sender_first_name: 'Julie', pickup_address: 'Hull', status: 'not_delivered' });
+    expect(page.courier_location).toBeNull();
     const detail = (await req('GET', 'staff', `/v1/admin/trips/${t1.id}`)).json();
     expect(detail.passenger).toEqual({ name: 'Paul Passager', phone: '+18195550177' });
     expect(detail.rider_name).toBe('Julie Groupe');
