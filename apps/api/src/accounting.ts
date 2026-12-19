@@ -39,7 +39,7 @@ const Query = z.object({
 });
 
 interface TripInfo {
-  id: string; service_type: 'taxi' | 'parcel'; market: string; operator_code: string | null; driver_id: string | null; driver_name: string | null;
+  id: string; service_type: 'taxi' | 'parcel'; market: string; operator_code: string | null; operator_name: string | null; driver_id: string | null; driver_name: string | null;
   tax_remitter: TaxRemitter; charged_cents: number | null; parts: ChargeParts | null;
 }
 
@@ -73,7 +73,7 @@ export async function loadLedger(db: pg.Pool, from: string, to: string, defaultR
   const payParts = await paymentParts(db, trips);
   const dayOf = (d: Date) => localDate(d);
   const out: LedgerEntry[] = [];
-  const baseOf = (t: TripInfo) => ({ trip_id: t.id, service_type: t.service_type, market: t.market, operator_code: t.operator_code, driver_id: t.driver_id, driver_name: t.driver_name, tax_remitter: t.tax_remitter });
+  const baseOf = (t: TripInfo) => ({ trip_id: t.id, service_type: t.service_type, market: t.market, operator_code: t.operator_code, operator_name: t.operator_name, driver_id: t.driver_id, driver_name: t.driver_name, tax_remitter: t.tax_remitter });
 
   for (const p of charges.rows) {
     const t = trips.get(p.trip_id); if (!t) continue;
@@ -99,19 +99,20 @@ export async function loadLedger(db: pg.Pool, from: string, to: string, defaultR
 async function loadTrips(db: pg.Pool, ids: string[], defaultRemitter: (market: string) => TaxRemitter): Promise<Map<string, TripInfo>> {
   if (!ids.length) return new Map();
   const { rows } = await db.query(
-    `SELECT t.id, t.service_type, COALESCE(mj.code, j.code) AS market, t.operator_code, t.driver_id, u.full_name AS driver_name,
+    `SELECT t.id, t.service_type, COALESCE(mj.code, j.code) AS market, t.operator_code, op.legal_name AS operator_name, t.driver_id, u.full_name AS driver_name,
             t.tax_remitter, t.charged_cents, t.promo_discount_cents, COALESCE(t.final_quote, t.quote) AS q,
             (SELECT x.breakdown FROM driver_transfers x JOIN payments p ON p.id = x.payment_id WHERE p.trip_id = t.id AND p.kind = 'fare' LIMIT 1) AS breakdown
        FROM trips t JOIN jurisdictions j ON j.id = t.jurisdiction_id
        LEFT JOIN market_settings m ON m.id = t.market_setting_id LEFT JOIN jurisdictions mj ON mj.id = m.jurisdiction_id
        LEFT JOIN drivers d ON d.id = t.driver_id LEFT JOIN users u ON u.id = d.user_id
+       LEFT JOIN operators op ON op.code = t.operator_code
       WHERE t.id = ANY($1)`, [ids]);
   return new Map(rows.map((r) => {
     const b = r.breakdown ?? {};
     const remitter: TaxRemitter = isTaxRemitter(r.tax_remitter) ? r.tax_remitter : isTaxRemitter(b.tax_remitter) ? b.tax_remitter : defaultRemitter(r.market);
     const q = r.q && Array.isArray(r.q.taxes) ? r.q : null;
     return [r.id, {
-      id: r.id, service_type: r.service_type, market: r.market, operator_code: r.operator_code, driver_id: r.driver_id, driver_name: r.driver_name,
+      id: r.id, service_type: r.service_type, market: r.market, operator_code: r.operator_code, operator_name: r.operator_name ?? null, driver_id: r.driver_id, driver_name: r.driver_name,
       tax_remitter: remitter, charged_cents: r.charged_cents,
       // The tip is a payment of its own (kind 'tip'), so the fare's parts leave it out unless chosen at booking.
       parts: q ? { ...chargeParts(q, b), ...(r.promo_discount_cents ? { promo_cents: r.promo_discount_cents } : {}) } : null,
@@ -215,6 +216,10 @@ export function registerAccounting(app: FastifyInstance, deps: { db: pg.Pool; pa
          FROM drivers d JOIN users u ON u.id = d.user_id LEFT JOIN jurisdictions j ON j.id = d.home_jurisdiction_id WHERE d.id = $1`, [id])).rows[0];
     if (!d) return reply.status(404).send({ error: 'driver_not_found' });
     const s = driverStatement(e.list.filter((x) => x.driver_id === id), id);
+    // The companies the driver drove for in the period, under their legal names (printed on the statement).
+    const codes = [...new Set(e.list.filter((x) => x.driver_id === id && x.operator_code).map((x) => x.operator_code!))];
+    const operators = codes.length ? (await db.query(
+      `SELECT code, legal_name, address, gst_hst_number, qst_number, neq, ctq_number FROM operators WHERE code = ANY($1) ORDER BY legal_name`, [codes])).rows : [];
     // Quebec drivers on the Quick Method report a flat rate of their tax-included sales.
     const sales = s.totals.fare_cents + s.totals.fare_tax.GST + s.totals.fare_tax.QST;
     const quick = isQuebec(d.home ?? e.q.market ?? '') || s.totals.fare_tax.QST > 0 ? quickMethodAmounts(sales) : null;
@@ -228,6 +233,7 @@ export function registerAccounting(app: FastifyInstance, deps: { db: pg.Pool; pa
     return {
       from: e.q.from, to: e.q.to,
       driver: { id: d.id, full_name: d.full_name, phone: d.phone, email: d.email, gst_hst_number: d.gst_hst_number, qst_number: d.qst_number },
+      operators,
       ...s, quick_method: quick,
     };
   });

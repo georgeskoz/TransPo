@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { defaultMarket, isTaxRemitter, validExpressRate, validFeeRule, type MarketSettings, type TariffProfile, type TaxRules } from '@transpo/pricing';
+import { defaultMarket, isTaxRemitter, validExpressRate, validFeeRule, type MarketSettings, type Operator, type TariffProfile, type TaxRules } from '@transpo/pricing';
 import type { OnboardingSchema } from '@transpo/onboarding';
 
 export interface JurisdictionLevel { id: string; code: string; level: string; timezone: string; depth: number }
@@ -46,9 +46,9 @@ export class Repo {
   async marketForChain(chain: JurisdictionLevel[], at: Date, defaultFeeRate = 0): Promise<MarketSettings> {
     if (!chain.length) return defaultMarket(defaultFeeRate);
     const { rows } = await this.db.query(
-      `SELECT DISTINCT ON (m.jurisdiction_id) m.id, m.jurisdiction_id, j.code AS market, m.brand, m.platform_fee, m.receipt, m.tax, m.parcel, row_to_json(o) AS operator
+      `SELECT DISTINCT ON (m.jurisdiction_id) m.id, m.jurisdiction_id, j.code AS market, m.brand, m.platform_fee, m.receipt, m.tax, m.parcel, row_to_json(o) AS operator, row_to_json(po) AS parcel_operator
          FROM market_settings m JOIN jurisdictions j ON j.id = m.jurisdiction_id
-         LEFT JOIN operators o ON o.code = m.operator_code
+         LEFT JOIN operators o ON o.code = m.operator_code LEFT JOIN operators po ON po.code = m.parcel_operator_code
         WHERE m.jurisdiction_id = ANY($1) AND m.effective_from <= $2
         ORDER BY m.jurisdiction_id, m.version DESC`,
       [chain.map((c) => c.id), at],
@@ -73,9 +73,9 @@ export class Repo {
   /** The market settings a trip was booked under (by id), or null. */
   async marketById(id: string): Promise<MarketSettings | null> {
     const { rows } = await this.db.query(
-      `SELECT m.id, m.jurisdiction_id, j.code AS market, m.brand, m.platform_fee, m.receipt, m.tax, m.parcel, row_to_json(o) AS operator
+      `SELECT m.id, m.jurisdiction_id, j.code AS market, m.brand, m.platform_fee, m.receipt, m.tax, m.parcel, row_to_json(o) AS operator, row_to_json(po) AS parcel_operator
          FROM market_settings m JOIN jurisdictions j ON j.id = m.jurisdiction_id
-         LEFT JOIN operators o ON o.code = m.operator_code WHERE m.id = $1`, [id]);
+         LEFT JOIN operators o ON o.code = m.operator_code LEFT JOIN operators po ON po.code = m.parcel_operator_code WHERE m.id = $1`, [id]);
     return rows[0] ? toMarket(rows[0], 0) : null;
   }
 
@@ -129,19 +129,25 @@ function toTariff(r: Record<string, any>): TariffProfile {
   };
 }
 
+/** An operators row (row_to_json) as Operator. */
+export function toOperator(o: Record<string, any> | null | undefined): Operator | null {
+  return o ? {
+    code: o.code, legal_name: o.legal_name, display_name: o.display_name, gst_hst_number: o.gst_hst_number ?? null,
+    qst_number: o.qst_number ?? null, neq: o.neq ?? null, ctq_number: o.ctq_number ?? null,
+    address: o.address ?? null, logo_url: o.logo_url ?? null, services: Array.isArray(o.services) ? o.services : ['taxi', 'parcel'],
+  } : null;
+}
+
 /** A market_settings row as MarketSettings. A malformed fee rule falls back to the default rate (and is logged by ops checks). */
 function toMarket(r: Record<string, any>, defaultFeeRate: number): MarketSettings {
   const d = defaultMarket(defaultFeeRate);
   const fee = r.platform_fee ?? {};
-  const o = r.operator;
   return {
     id: r.id,
     market: r.market,
     brand: { ...d.brand, powered_by: true, ...r.brand },
-    operator: o ? {
-      code: o.code, legal_name: o.legal_name, display_name: o.display_name, gst_hst_number: o.gst_hst_number ?? null,
-      qst_number: o.qst_number ?? null, neq: o.neq ?? null, ctq_number: o.ctq_number ?? null,
-    } : null,
+    operator: toOperator(r.operator),
+    parcel_operator: toOperator(r.parcel_operator),
     platform_fee: {
       taxi: validFeeRule(fee.taxi) ? fee.taxi : d.platform_fee.taxi,
       parcel: validFeeRule(fee.parcel) ? fee.parcel : d.platform_fee.parcel,

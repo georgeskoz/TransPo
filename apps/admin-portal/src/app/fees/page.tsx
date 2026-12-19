@@ -110,7 +110,7 @@ export default function FeesPage() {
             <tbody>
               {report.summary.map((g) => (
                 <tr key={`${g.market}${g.operator_code}${g.service_type}`}>
-                  <td>{g.market}</td><td>{g.operator_code ?? "—"}</td><td>{SERVICE[g.service_type]}</td><td>{g.trips}</td>
+                  <td>{g.market}</td><td>{g.operator_name ?? g.operator_code ?? "—"}</td><td>{SERVICE[g.service_type]}</td><td>{g.trips}</td>
                   <td>{$(g.charged_cents)}</td><td>{$(g.refunded_cents)}</td><td>{$(g.fee_cents)}</td><td><strong>{$(g.fee_net_cents)}</strong></td><td>{$(g.paid_out_cents)}</td>
                 </tr>
               ))}

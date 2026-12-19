@@ -52,6 +52,11 @@ export interface Operator {
   neq: string | null;
   /** CTQ registration (répartiteur) or licence number, printed on receipts when set. */
   ctq_number: string | null;
+  /** Business address printed under the legal name on receipts and statements. */
+  address?: string | null;
+  logo_url?: string | null;
+  /** What it runs: 'taxi', 'parcel' (deliveries) or both. */
+  services?: ServiceType[];
 }
 
 /**
@@ -105,7 +110,10 @@ export interface MarketSettings {
   /** Jurisdiction code the settings belong to, e.g. 'CA-QC'. */
   market: string;
   brand: MarketBrand;
+  /** The taxi operator (Pro Taxi in Quebec). */
   operator: Operator | null;
+  /** The delivery operator, when deliveries are run by a company (may be the same as the taxi one). */
+  parcel_operator?: Operator | null;
   platform_fee: PlatformFee;
   receipt: MarketReceipt;
   tax: MarketTax;
@@ -128,11 +136,18 @@ export function defaultMarket(feeRate = 0): MarketSettings {
     market: 'default',
     brand: TRANSPO_BRAND,
     operator: null,
+    parcel_operator: null,
     platform_fee: { taxi: { rate: feeRate, flat_cents: 0 }, parcel: { rate: feeRate, flat_cents: 0 }, placeholder: false },
     receipt: { show_operator: false },
     tax: { remitter: null },
     parcel: { express_rate: DEFAULT_EXPRESS_RATE },
   };
+}
+
+/** The operator that runs a service in a market: the taxi operator for taxis, the delivery operator for parcels. */
+export function operatorFor(m: Pick<MarketSettings, 'operator' | 'parcel_operator'> | null | undefined, service: ServiceType): Operator | null {
+  if (!m) return null;
+  return service === 'parcel' ? m.parcel_operator ?? null : m.operator;
 }
 
 export const TAX_REMITTERS: readonly TaxRemitter[] = ['driver', 'agent', 'platform'];

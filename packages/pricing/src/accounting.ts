@@ -36,6 +36,8 @@ export interface LedgerEntry {
   /** Market code (CA-QC, CA-ON-OTTAWA...) or 'default'. */
   market: string;
   operator_code: string | null;
+  /** The operator's legal name (shown instead of the code). */
+  operator_name?: string | null;
   driver_id: string | null;
   driver_name: string | null;
   tax_remitter: TaxRemitter;
@@ -137,7 +139,7 @@ export function scaleParts(p: ChargeParts, ratio: number, targetGross: number): 
 /** What the rider paid: the price less any promo discount. */
 export const grossOf = (p: ChargeParts) => p.fare_cents + p.reg_fees_cents + taxSum(p.fare_tax) + taxSum(p.fee_tax) + p.tip_cents - (p.promo_cents ?? 0);
 
-type Base = Pick<LedgerEntry, 'trip_id' | 'service_type' | 'market' | 'operator_code' | 'driver_id' | 'driver_name' | 'tax_remitter' | 'stripe_account'>;
+type Base = Pick<LedgerEntry, 'trip_id' | 'service_type' | 'market' | 'operator_code' | 'operator_name' | 'driver_id' | 'driver_name' | 'tax_remitter' | 'stripe_account'>;
 const zero = { gross_cents: 0, fare_cents: 0, reg_fees_cents: 0, fare_tax: noTax(), fee_tax: noTax(), tip_cents: 0, platform_fee_cents: 0, platform_fee_tax: noTax(), driver_cents: 0, absorbed_cents: 0, paid_out_cents: 0, promo_cents: 0 };
 
 /** A captured payment as a ledger entry. */
@@ -476,7 +478,7 @@ export function ledgerCsv(entries: LedgerEntry[]): string {
     ['date', 'id', 'type', 'paiement', 'statut', 'course', 'service', 'marche', 'exploitant', 'chauffeur', 'qui_remet_taxes', 'stripe',
       'montant_carte', 'course_avant_taxes', 'redevance', 'tps', 'tvq', 'tvh', 'tps_redevance', 'tvq_redevance', 'pourboire',
       'frais_transpo', 'tps_frais_transpo', 'tvq_frais_transpo', 'tvh_frais_transpo', 'part_chauffeur', 'assume_par_transpo', 'verse_au_chauffeur', 'compte_stripe'],
-    ...entries.map((e) => [e.day, e.id, e.kind, e.payment_kind, e.status, e.trip_id, e.service_type, e.market, e.operator_code, e.driver_name, e.tax_remitter, e.stripe_id,
+    ...entries.map((e) => [e.day, e.id, e.kind, e.payment_kind, e.status, e.trip_id, e.service_type, e.market, e.operator_name ?? e.operator_code, e.driver_name, e.tax_remitter, e.stripe_id,
       dollars(e.gross_cents), dollars(e.fare_cents), dollars(e.reg_fees_cents), dollars(e.fare_tax.GST), dollars(e.fare_tax.QST), dollars(e.fare_tax.HST),
       dollars(e.fee_tax.GST), dollars(e.fee_tax.QST), dollars(e.tip_cents), dollars(e.platform_fee_cents),
       dollars(e.platform_fee_tax.GST), dollars(e.platform_fee_tax.QST), dollars(e.platform_fee_tax.HST), dollars(e.driver_cents), dollars(e.absorbed_cents), dollars(e.paid_out_cents), e.stripe_account ?? 'taxi']),

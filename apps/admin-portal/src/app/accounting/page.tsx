@@ -259,6 +259,9 @@ function Statement({ data, fmt, day, range, back }: { data?: AccountingStatement
       <p className="no-print"><a href="#" onClick={(e) => { e.preventDefault(); back(); }}>{x.drivers.back}</a> · <Link href={`/driver?id=${data.driver.id}`}>{name}</Link></p>
       <h2>{s.title(name)}</h2>
       <p className="sub">{s.period(day(range[0]), day(range[1]))} · {s.taxNumbers} : {c.gst} {data.driver.gst_hst_number ?? s.missing} · {c.qst} {data.driver.qst_number ?? s.missing}</p>
+      {data.operators?.length ? (
+        <p className="sub">{s.operators} : {data.operators.map((o) => [o.legal_name, o.address, o.gst_hst_number ? `${c.gst} ${o.gst_hst_number}` : "", o.qst_number ? `${c.qst} ${o.qst_number}` : ""].filter(Boolean).join(" · ")).join(" | ")}</p>
+      ) : null}
       <div className="kpis" style={{ marginTop: 14 }}>
         <div className="kpi dark"><div className="label">{c.earned}</div><div className="value">{fmt(tt.earned_cents)}</div><div className="hint">{tt.trips} {c.trips.toLowerCase()}</div></div>
         <div className="kpi"><div className="label">{c.paid}</div><div className="value">{fmt(tt.paid_out_cents)}</div></div>

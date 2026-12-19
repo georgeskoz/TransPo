@@ -73,7 +73,17 @@ export function TripReceipt({ tripId, auto }: { tripId: string; auto?: boolean }
       {r.refunds.map((x, i) => <Row key={i} label={`${s.refunded} · ${x.reason}`} value={`−${money(x.amount_cents, locale)}`} />)}
       {r.refunds.length || r.tip_after_trip_cents ? <Row label={s.netPaid} value={money(r.net_paid_cents, locale)} strong /> : null}
       {r.supplier.gst_hst_number ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.supplier}: {r.supplier.name ?? '—'} · {s.taxNumbers} {r.supplier.gst_hst_number}{r.supplier.qst_number ? ` · TVQ/QST ${r.supplier.qst_number}` : ''}</Text> : null}
-      {r.operator ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.operator}: {r.operator.name}{r.operator.ctq_number ? ` · ${s.ctqNumber} ${r.operator.ctq_number}` : ''}</Text> : null}
+      {r.operator ? (
+        <>
+          <Text style={{ color: colors.muted, fontSize: 13 }}>{s.operator}: {r.operator.legal_name ?? r.operator.name}{r.operator.ctq_number ? ` · ${s.ctqNumber} ${r.operator.ctq_number}` : ''}</Text>
+          {r.operator.address ? <Text style={{ color: colors.muted, fontSize: 13 }}>{r.operator.address}</Text> : null}
+          {r.operator.gst_hst_number || r.operator.qst_number ? (
+            <Text style={{ color: colors.muted, fontSize: 13 }}>
+              {[r.operator.gst_hst_number ? `${s.taxNumbers} ${r.operator.gst_hst_number}` : '', r.operator.qst_number ? `TVQ/QST ${r.operator.qst_number}` : ''].filter(Boolean).join(' · ')}
+            </Text>
+          ) : null}
+        </>
+      ) : null}
       <Text style={{ color: colors.muted, fontSize: 13 }}>{s.paymentCollectedBy}: {r.platform.name}</Text>
       {qi && qt ? (
         <>

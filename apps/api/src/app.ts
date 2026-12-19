@@ -737,6 +737,8 @@ export function publicBrand(m: MarketSettings) {
     ...m.brand,
     powered_by_fr: poweredByLine(m.brand, 'fr'),
     powered_by_en: poweredByLine(m.brand, 'en'),
-    operator_name: m.operator?.display_name ?? null,
+    /** Legal names of the companies running taxis and deliveries here (null = TransPo). */
+    operator_name: m.operator?.legal_name ?? null,
+    parcel_operator_name: m.parcel_operator?.legal_name ?? null,
   };
 }
