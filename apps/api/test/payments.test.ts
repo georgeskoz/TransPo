@@ -113,7 +113,8 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     await db.query(`DELETE FROM payments WHERE trip_id IN (${trips})`);
     await db.query(`DELETE FROM receipts WHERE trip_id IN (${trips})`);
     await db.query(`DELETE FROM trips WHERE customer_id = $1`, [RIDER]);
-    await db.query(`DELETE FROM promo_codes WHERE code LIKE 'PAYTEST%'`);
+    await db.query(`DELETE FROM promo_codes WHERE code LIKE 'PAYTEST%' OR description = 'paytest-random'`);
+    await db.query(`DELETE FROM promo_batches WHERE name LIKE 'paytest%'`);
     await db.query(`DELETE FROM driver_payout_accounts WHERE driver_id = $1`, [DRIVER]);
     await db.query(`DELETE FROM payment_customers WHERE user_id = $1`, [RIDER]);
     await db.query(`DELETE FROM drivers WHERE id = $1`, [DRIVER]);
@@ -308,6 +309,60 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     expect((await post('/v1/promos/check', { code: 'PAYTEST5' }, h.rider)).json().error).toBe('promo_inactive');
     const res = await post('/v1/trips', { service_type: 'taxi', operator_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE, promo_code: 'PAYTEST5' }, h.rider);
     expect(res.json().error).toBe('promo_inactive');
+  });
+
+  it('makes a batch of unique single-use random codes, exports them as CSV, and turns the batch off', async () => {
+    const res = await post('/v1/admin/promo-batches', {
+      name: 'paytest-noel', count: 300, prefix: 'paytest', kind: 'amount', value: 500, service_type: 'parcel', description: '5 $ sur une livraison',
+    }, h.staff);
+    expect(res.statusCode).toBe(201);
+    const { batch, codes } = res.json();
+    expect(codes).toHaveLength(300);
+    expect(new Set(codes).size).toBe(300);
+    for (const c of codes) expect(c).toMatch(/^PAYTEST-[A-HJKMNP-Z2-9]{8}$/);
+    const rows = (await db.query(`SELECT max_uses, per_rider_limit, service_type, active FROM promo_codes WHERE batch_id = $1`, [batch.id])).rows;
+    expect(rows).toHaveLength(300);
+    expect(rows.every((r) => r.max_uses === 1 && r.per_rider_limit === 1 && r.service_type === 'parcel' && r.active)).toBe(true);
+    // Delivery only: refused on a taxi ride, fine on a delivery, then used up once booked.
+    const code = codes[0];
+    expect((await post('/v1/promos/check', { code, service_type: 'taxi' }, h.rider)).json().error).toBe('promo_wrong_service');
+    expect((await post('/v1/promos/check', { code: code.toLowerCase(), service_type: 'parcel', total_cents: 2000, fee_cents: 400 }, h.rider)).json())
+      .toMatchObject({ code, estimated_discount_cents: 400 });
+    const parcel = await post('/v1/trips', {
+      service_type: 'parcel', pickup: PARLIAMENT, dropoff: LANSDOWNE, promo_code: code,
+      parcel: { size: 'small', weight_kg: 1, recipient_name: 'Marie', recipient_phone: '819-555-0100' },
+    }, h.rider);
+    expect(parcel.statusCode).toBe(201);
+    // No courier online in this test: keep the delivery on so the code stays used (an unfulfilled one gives it back).
+    await db.query(`UPDATE trips SET status = 'matched' WHERE id = $1`, [parcel.json().id]);
+    expect((await db.query(`SELECT p.code FROM trips t JOIN promo_codes p ON p.id = t.promo_code_id WHERE t.id = $1`, [parcel.json().id])).rows[0].code).toBe(code);
+    expect((await post('/v1/promos/check', { code, service_type: 'parcel' }, h.rider)).json().error).toBe('promo_used_up');
+    // The batch is one line in the list, not 300.
+    const list = (await get('/v1/admin/promos', h.staff)).json();
+    expect(list.promos.some((p: any) => p.code.startsWith('PAYTEST-'))).toBe(false);
+    expect(list.batches.find((b: any) => b.id === batch.id)).toMatchObject({ name: 'paytest-noel', size: 300, used_codes: 1, active: true, kind: 'amount', value: 500, service_type: 'parcel' });
+    // CSV: one line per code, the used one marked.
+    const csv = await app.inject({ method: 'GET', url: `/v1/admin/promo-batches/${batch.id}/codes?format=csv`, headers: h.staff });
+    expect(csv.headers['content-type']).toContain('text/csv');
+    const lines = csv.body.trim().split('\n');
+    expect(lines[0]).toBe('code,discount,max_discount,service,ends,used,active');
+    expect(lines).toHaveLength(301);
+    expect(lines.find((l) => l.startsWith(code))).toBe(`${code},$5.00,,delivery,,yes,yes`);
+    // Turn the whole batch off.
+    const off = await app.inject({ method: 'PATCH', url: `/v1/admin/promo-batches/${batch.id}`, payload: { active: false }, headers: h.staff });
+    expect(off.json().updated).toBe(300);
+    expect((await post('/v1/promos/check', { code: codes[1], service_type: 'parcel' }, h.rider)).json().error).toBe('promo_inactive');
+    expect((await post('/v1/admin/promo-batches', { name: 'paytest-x', count: 5001, kind: 'percent', value: 10 }, h.staff)).statusCode).toBe(400);
+  });
+
+  it('generates one random single-use code on demand, for taxi and delivery', async () => {
+    const res = await post('/v1/admin/promos', { kind: 'percent', value: 10, description: 'paytest-random' }, h.staff);
+    expect(res.statusCode).toBe(201);
+    const p = res.json();
+    expect(p.code).toMatch(/^[A-HJKMNP-Z2-9]{8}$/);
+    expect(p).toMatchObject({ max_uses: 1, per_rider_limit: 1, service_type: null, batch_id: null });
+    expect((await post('/v1/promos/check', { code: p.code, service_type: 'taxi' }, h.rider)).statusCode).toBe(200);
+    expect((await post('/v1/promos/check', { code: p.code, service_type: 'parcel' }, h.rider)).statusCode).toBe(200);
   });
 
   it('charges a meter above the hold: the hold in full, the rest as a second charge, and pays the driver from both', async () => {

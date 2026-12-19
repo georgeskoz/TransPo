@@ -107,15 +107,40 @@ const DEMO_PROMOS: Json[] = [{
   id: "promo-1", code: "BIENVENUE", description: "10 % sur la première course", kind: "percent", value: 10, max_discount_cents: 1000, service_type: "taxi",
   starts_at: null, ends_at: null, max_uses: 500, per_rider_limit: 1, active: true, created_at: new Date().toISOString(), uses: 12, given_cents: 2875,
 }];
+const DEMO_BATCHES: (Json & { codes: string[] })[] = [];
+const demoCode = (prefix = "") => {
+  const abc = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const r = Array.from({ length: 8 }, () => abc[Math.floor(Math.random() * abc.length)]).join("");
+  return prefix ? `${prefix}-${r}` : r;
+};
 function promosRoute(method: string, p: string, body: Json): Response | null {
+  if (p === "/v1/admin/promo-batches" && method === "POST") {
+    const prefix = String(body.prefix ?? "").toUpperCase();
+    const codes = new Set<string>();
+    while (codes.size < Number(body.count)) codes.add(demoCode(prefix));
+    const b = { max_discount_cents: null, service_type: null, starts_at: null, ends_at: null, max_uses: 1, per_rider_limit: 1, description: null, ...body,
+      prefix: prefix || null, id: `batch-${Date.now()}`, size: codes.size, created_at: new Date().toISOString(), active: true, used_codes: 0, given_cents: 0, codes: [...codes] };
+    DEMO_BATCHES.unshift(b); return ok({ batch: { id: b.id, name: body.name }, codes: b.codes });
+  }
+  const bm = /^\/v1\/admin\/promo-batches\/([^/]+)(\/codes)?$/.exec(p);
+  if (bm) {
+    const b = DEMO_BATCHES.find((x) => x.id === bm[1]);
+    if (!b) return fail(404, "promo_batch_not_found");
+    if (!bm[2]) { Object.assign(b, body); return ok({ id: b.id, updated: b.size }); }
+    const disc = b.kind === "percent" ? `${b.value}%` : `$${(Number(b.value) / 100).toFixed(2)}`;
+    const svc = b.service_type === "taxi" ? "taxi" : b.service_type === "parcel" ? "delivery" : "taxi+delivery";
+    const csv = ["code,discount,max_discount,service,ends,used,active", ...b.codes.map((c) => `${c},${disc},,${svc},,no,${b.active ? "yes" : "no"}`)].join("\n") + "\n";
+    return new Response(csv, { status: 200, headers: { "content-type": "text/csv; charset=utf-8" } });
+  }
   if (p === "/v1/admin/promos") {
     if (method === "POST") {
-      const code = String(body.code ?? "").trim().toUpperCase();
+      const code = String(body.code ?? "").trim().toUpperCase() || demoCode();
+      if (!body.code) body = { max_uses: 1, ...body };
       if (DEMO_PROMOS.some((x) => x.code === code)) return fail(409, "promo_code_taken");
       const a = { max_discount_cents: null, service_type: null, starts_at: null, ends_at: null, max_uses: null, per_rider_limit: 1, active: true, description: null, ...body, code, id: `promo-${Date.now()}`, created_at: new Date().toISOString(), uses: 0, given_cents: 0 };
       DEMO_PROMOS.unshift(a); return ok(a);
     }
-    return ok({ promos: DEMO_PROMOS });
+    return ok({ promos: DEMO_PROMOS, batches: DEMO_BATCHES.map(({ codes: _c, ...b }) => b) });
   }
   const m = /^\/v1\/admin\/promos\/([^/]+)$/.exec(p);
   if (!m) return null;
@@ -600,7 +625,7 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
   if (p === "/v1/admin/disputes") return ok(trips.filter((t) => t.disputed).map(row));
   if ((m = /^\/v1\/admin\/trips\/([^/]+)\/(candidates|assign|redispatch|cancel)$/.exec(p))) return dispatchRoute(method, m[1]!, m[2]!, body);
   if (p === "/v1/admin/scheduled" || p.startsWith("/v1/admin/scheduled/")) return scheduledRoute(method, p, body);
-  const promos = p.startsWith("/v1/admin/promos") ? promosRoute(method, p, body) : null;
+  const promos = p.startsWith("/v1/admin/promo") ? promosRoute(method, p, body) : null;
   if (promos) return promos;
   const biz = p.startsWith("/v1/admin/business-accounts") ? businessRoute(method, p, q, body) : null;
   if (biz) return biz;
