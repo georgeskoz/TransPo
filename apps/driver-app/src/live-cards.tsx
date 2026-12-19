@@ -161,8 +161,10 @@ export function stepLabel(trip: LiveTrip, s: Strings): string {
   return step === 'completed' ? (taxi ? s.stepCompleteTaxi : s.stepDeliver) : step ? s[STEP_LABEL[step]] : '';
 }
 
-export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNavigate }: {
+export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNavigate, acceptCash = true }: {
   trip: LiveTrip; s: Strings; locale: Locale; api: TransPoClient;
+  /** Preferences: false = the driver doesn't take cash, so no "Paid in cash" at drop-off. */
+  acceptCash?: boolean;
   /** Open in-app turn-by-turn navigation to the pickup (or the destination). */
   onNavigate?: () => void;
   onAdvance: (t: LiveTrip, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', proof?: { pin?: string; photo_key?: string }, payment?: DropoffPayment) => Promise<void>;
@@ -261,7 +263,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
       {!beforePickup ? <Notes label={s.dropoffNotes} text={trip.parcel?.dropoff_instructions ?? trip.parcel?.instructions} /> : null}
       {trip.payout_cents != null ? <Row label={taxi ? `${s.earnings} (${s.estimate.toLowerCase()})` : s.earnings} value={money(trip.payout_cents, locale)} /> : null}
       {taxi ? <TaxiMeter trip={trip} api={api} s={s} locale={locale}
-        onCash={step === 'completed' && !trip.queued && !trip.billed_to ? (c) => { void paidCash(c); } : undefined} cashBusy={busy} /> : null}
+        onCash={acceptCash && step === 'completed' && !trip.queued && !trip.billed_to ? (c) => { void paidCash(c); } : undefined} cashBusy={busy} /> : null}
       {stop ? <Text style={{ color: colors.muted }}>→ {s.stopN(nextStop.index! + 1)} · {stop.address ?? fmt(stop)}</Text>
         : !(beforePickup ? trip.pickup_address : trip.dropoff_address) ? <Text style={{ color: colors.muted }}>→ {fmt(headedTo)}</Text> : null}
       {stop ? <Button variant="secondary" title={s.stopDone} onPress={nextStop.done} /> : null}

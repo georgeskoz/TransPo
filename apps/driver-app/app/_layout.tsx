@@ -18,7 +18,8 @@ const Loading = () => (
  * documents (/legal) open without an account, over sign-up, which keeps what was typed.
  */
 function Gate() {
-  const { account, driver, setup } = useDriver();
+  const { account, driver, setup, s } = useDriver();
+  const page = (title: string) => ({ headerShown: true, title, headerBackTitle: s.insp.back, headerTitleStyle: { fontWeight: '800' as const } });
   if (account === undefined || setup.loading) return <Loading />;
   const ready = !!account && !setup.needed;
   if (ready && driver === undefined) return <Loading />;
@@ -37,6 +38,13 @@ function Gate() {
         <Stack.Screen name="(tabs)" />
         {/* Pro Taxi daily vehicle inspection, opened from the home tab. */}
         <Stack.Screen name="inspection" options={{ gestureEnabled: true }} />
+        {/* Pages opened from the Menu tab (Preferences also from Home), with a header and back button. */}
+        <Stack.Screen name="preferences" options={page(s.prefsTitle)} />
+        <Stack.Screen name="vehicle" options={page(s.menuVehicle)} />
+        <Stack.Screen name="documents" options={page(s.menuDocuments)} />
+        <Stack.Screen name="payouts" options={page(s.menuPayouts)} />
+        <Stack.Screen name="tax-info" options={page(s.menuTaxInfo)} />
+        <Stack.Screen name="profile" options={page(s.menuProfile)} />
       </Stack.Protected>
       {/* Over sign-up or the Account tab; swipe right or "Back" returns with what was typed. */}
       <Stack.Screen name="legal/[doc]" options={{ gestureEnabled: true, fullScreenGestureEnabled: true }} />

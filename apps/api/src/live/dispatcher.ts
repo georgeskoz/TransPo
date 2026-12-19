@@ -41,7 +41,7 @@ export interface DriverDiagnosis {
   driver_number: number | null;
   name: string | null;
   issue: 'offered_no_answer' | 'not_approved' | 'taxi_not_approved' | 'inspection_missing' | 'parcel_not_allowed' | 'wrong_mode'
-    | 'no_permit' | 'too_few_seats' | 'no_gps' | 'gps_stale' | 'busy' | 'too_far' | 'eligible';
+    | 'no_permit' | 'too_few_seats' | 'rider_rating' | 'no_gps' | 'gps_stale' | 'busy' | 'too_far' | 'eligible';
   distance_m?: number;
   /** Seconds since the last GPS fix or app keep-alive. */
   seen_sec_ago?: number;
@@ -472,7 +472,10 @@ export class Dispatcher {
       const { rows: sib } = await this.db.query(`SELECT driver_id FROM trips WHERE group_id = $1 AND id <> $2 AND driver_id IS NOT NULL`, [row.group_id, row.id]);
       for (const x of sib) tried.add(x.driver_id);
     }
-    const store = scopedStore(this.hub.store, tried);
+    // Drivers who asked for customers rated higher than this one (Preferences) don't get the offer.
+    const filtered = await this.ratingFiltered(row);
+    const skip = { has: (id: string) => tried.has(id) || filtered.has(id) };
+    const store = scopedStore(this.hub.store, skip);
     const deps = { store, eta: this.hub.eta, channel: this.hub.channel };
     const cfg = await this.configFor(tripId);
     const rounds = this.opts.rounds ?? 3;
@@ -496,7 +499,7 @@ export class Dispatcher {
         const req: DispatchRequest = row.service_type === 'taxi'
           ? { trip_id: tripId, service_type: 'taxi', pickup, required_permits: required, alternative_permits: alternatives, min_seats: seatsNeeded(row.passengers) }
           : { trip_id: tripId, service_type: 'parcel', pickup, required_permits: [] };
-        const fleet = await this.fleetDrivers(tried);
+        const fleet = await this.fleetDrivers(skip);
         if (fleet.length) outcome = await offerFleetWide(req, fleet, deps, cfg);
       }
       if (outcome.status === 'matched') {
@@ -524,7 +527,7 @@ export class Dispatcher {
       if (outcome.status === 'unfulfilled_retry') outcome.offered.forEach((id) => tried.add(id));
       // Nobody matched this round: look at every online driver (this also refreshes a driver whose
       // cached profile is out of date, e.g. inspection signed since they connected).
-      diagnosis = await this.diagnose(row, tried).catch((e) => { console.error('dispatch diagnosis failed', tripId, e); return undefined; });
+      diagnosis = await this.diagnose(row, tried, filtered).catch((e) => { console.error('dispatch diagnosis failed', tripId, e); return undefined; });
     }
     return this.finishUnfulfilled(row, diagnosis);
   }
@@ -534,7 +537,7 @@ export class Dispatcher {
    * rules as matching (approval, taxi approval and daily inspection, mode, permits, seats, fresh GPS,
    * free, within reach); drivers offered the trip who let it go count as "no answer".
    */
-  async diagnose(row: TripRow, offered: Set<string>): Promise<DispatchDiagnosis> {
+  async diagnose(row: TripRow, offered: Set<string>, ratingFiltered: Set<string> = new Set()): Promise<DispatchDiagnosis> {
     const taxi = row.service_type === 'taxi';
     const pickup = { lat: row.pickup_lat, lng: row.pickup_lng };
     const { rows: online } = await this.db.query(
@@ -571,6 +574,7 @@ export class Dispatcher {
           if (!(has(rules.required) || rules.alternatives.some(has))) return 'no_permit';
         }
         if (taxi && !fitsParty(p.passenger_seats, seatsNeeded(row.passengers))) return 'too_few_seats';
+        if (ratingFiltered.has(d.id)) return 'rider_rating';
         if (seen == null || !st) return 'no_gps';
         if (now - seen > this.hub.store.staleAfter) return 'gps_stale';
         if (taxi ? st.active_trip_type !== 'none' : st.active_trip_type === 'taxi') return 'busy';
@@ -587,8 +591,20 @@ export class Dispatcher {
     return { reason, drivers, at: new Date(now).toISOString() };
   }
 
+  /**
+   * Online drivers whose minimum customer rating (Preferences) is above this customer's average. A customer
+   * without a shown average yet ("new") is offered to everyone. Staff assigning by hand are not limited by it.
+   */
+  async ratingFiltered(row: TripRow): Promise<Set<string>> {
+    const avg = publicRating(row.rider_rating).average;
+    if (avg == null) return new Set();
+    const { rows } = await this.db.query(
+      `SELECT id FROM drivers WHERE min_rider_rating IS NOT NULL AND min_rider_rating > $1 AND active_mode <> 'offline'`, [avg]);
+    return new Set(rows.map((r) => r.id as string));
+  }
+
   /** Every online driver with a fresh GPS fix who has not had this trip yet (fleet-wide offer). */
-  async fleetDrivers(skip: Set<string>): Promise<DriverState[]> {
+  async fleetDrivers(skip: { has(id: string): boolean }): Promise<DriverState[]> {
     const { rows } = await this.db.query(
       `SELECT d.id FROM drivers d JOIN users u ON u.id = d.user_id WHERE d.active_mode <> 'offline' AND d.status = 'approved' AND u.disabled_at IS NULL LIMIT 500`);
     const ids = rows.map((r) => r.id as string).filter((id) => !skip.has(id));
@@ -685,7 +701,7 @@ export class Dispatcher {
 }
 
 /** Same store, but drivers who already passed on this trip are treated as busy in later rounds. */
-function scopedStore(store: DriverStateStore, skip: Set<string>): DriverStateStore {
+function scopedStore(store: DriverStateStore, skip: { has(id: string): boolean }): DriverStateStore {
   return {
     driversInCells: (c) => store.driversInCells(c),
     getStates: (ids) => store.getStates(ids),
