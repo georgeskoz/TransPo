@@ -67,12 +67,21 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
     return () => sub.remove();
   }, []);
 
+  // Coming back to the app (e.g. from Settings after allowing "Always") checks the permission again,
+  // so the "Allow Always" notice goes away by itself.
+  const [permCheck, setPermCheck] = useState(0);
   useEffect(() => {
     if (!tracking) { setGps('off'); void stopTracking(); return; }
     let cancelled = false;
     startTracking(s, colors.brand).then((st) => { if (!cancelled) setGps(st); }).catch(() => !cancelled && setGps('foreground_only'));
     return () => { cancelled = true; };
-  }, [tracking, s]);
+  }, [tracking, s, permCheck]);
+  const gpsLimited = gps === 'foreground_only' || gps === 'denied';
+  useEffect(() => {
+    if (!tracking || !gpsLimited) return;
+    const sub = AppState.addEventListener('change', (next) => { if (next === 'active') setPermCheck((n) => n + 1); });
+    return () => sub.remove();
+  }, [tracking, gpsLimited]);
 
   const active = appState === 'active';
   // Where the car is now (for in-app navigation), and the last fix sent.
@@ -83,6 +92,20 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
     setPosition(f);
     conn.current?.send({ type: 'location', lat: f.lat, lng: f.lng, heading: f.heading, speed_kmh: f.speed_kmh, accuracy_m: f.accuracy_m });
   }, []);
+
+  /**
+   * Send a fresh position now. Called right after the server confirms "online": a fix sent while the
+   * mode switch was still on its way is dropped by the server (the driver was still offline there),
+   * which showed "GPS position received" as missing until the next 20 s beat.
+   */
+  const refreshPosition = useCallback(async () => {
+    if (api.demo) return;
+    const recent = lastFix.current && Date.now() - (lastFix.current.timestamp ?? 0) < 15_000 ? { ...lastFix.current } : undefined;
+    if (recent) send(recent);
+    const fresh = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }).then(toFix)
+      .catch(() => (recent ? undefined : Location.getLastKnownPositionAsync().then((x) => (x ? toFix(x) : undefined)).catch(() => undefined)));
+    if (fresh) send(fresh);
+  }, [api.demo, send]);
 
   // Online and parked: the OS sends no new fix while the phone doesn't move, so the driver would drop
   // off the dispatch map after a minute. Send a position as soon as the socket is up, then every 20 s.
@@ -148,5 +171,5 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
 
   const rated = useCallback((tripId: string) => setToRate((l) => l.filter((x) => x.id !== tripId)), []);
 
-  return { offer, trips, connected, notice, respond, advance, cancel, gps, toRate, rated, position };
+  return { offer, trips, connected, notice, respond, advance, cancel, gps, toRate, rated, position, refreshPosition };
 }

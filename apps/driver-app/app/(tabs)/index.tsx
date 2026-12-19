@@ -33,15 +33,27 @@ export default function HomeScreen() {
 
   // "Can I get rides?": each condition dispatch needs, checked by the API every 30 s while online.
   const online = !!driver && driver.active_mode !== 'offline';
+  // Every 30 s when ready, every 5 s while something is missing; a missing GPS position first sends a
+  // fresh one. onlineAt: the first seconds after going online show "Finding your GPS position…", not a red alert.
   const [readiness, setReadiness] = useState<DriverReadiness>();
+  const [recheck, setRecheck] = useState(0);
+  const onlineAt = useRef(0);
+  const refreshPosition = live.refreshPosition;
   useEffect(() => {
     if (!online || api.demo) { setReadiness(undefined); return; }
     let gone = false;
-    const load = () => api.readiness().then((r) => { if (!gone) setReadiness(r); }).catch(() => undefined);
-    const first = setTimeout(load, 3000); // after the first GPS fix
-    const t = setInterval(load, 30_000);
-    return () => { gone = true; clearTimeout(first); clearInterval(t); };
-  }, [online, api, live.connected, inspection?.status]);
+    let t: ReturnType<typeof setTimeout>;
+    const load = async (first: boolean) => {
+      if (!first) await refreshPosition().catch(() => undefined);
+      const r = await api.readiness().catch(() => undefined);
+      if (gone) return;
+      if (r) setReadiness(r);
+      if (r && !r.ready && !r.checks.gps) void refreshPosition().catch(() => undefined);
+      t = setTimeout(() => { void load(false); }, r && r.ready ? 30_000 : 5_000);
+    };
+    t = setTimeout(() => { void load(true); }, 1500);
+    return () => { gone = true; clearTimeout(t); };
+  }, [online, api, live.connected, inspection?.status, recheck, refreshPosition]);
 
   // In-app navigation: opens by itself when a ride is accepted and when the passenger is aboard.
   const [navId, setNavId] = useState<string>();
@@ -96,6 +108,11 @@ export default function HomeScreen() {
     try {
       const r = await api.setMode(mode);
       setDriver({ ...driver, active_mode: r.active_mode });
+      if (r.active_mode !== 'offline') {
+        // The server takes positions only once it knows the driver is online: send one now and recheck.
+        if (before === 'offline') onlineAt.current = Date.now();
+        void live.refreshPosition().finally(() => setRecheck((n) => n + 1));
+      }
       if (r.active_mode !== 'taxi' && r.active_mode !== 'both' && canTaxi) api.inspection().then(setInspection).catch(() => undefined);
     } catch (e) {
       // The API (and the database) refuse taxi for delivery-only or unverified drivers. Other refusals
@@ -110,7 +127,11 @@ export default function HomeScreen() {
   const modeText = driver.active_mode === 'taxi' ? s.taxi : driver.active_mode === 'parcel' ? s.parcel : s.both;
   const insp = inspection ? inspectionStatusText(inspection, s, locale) : null;
   const inspNeeded = !!inspection && inspection.status !== 'valid' && inspection.status !== 'no_vehicle' && !!insp;
-  const notReady = !!readiness && !readiness.ready && driver.status === 'approved';
+  const missing = readiness ? (Object.keys(readiness.checks) as (keyof DriverReadiness['checks'])[]).filter((k) => !readiness.checks[k]) : [];
+  // Just went online and only the position/connection is still on its way: that's normal for a few seconds.
+  const locating = online && driver.status === 'approved' && Date.now() - onlineAt.current < 20_000
+    && (readiness ? !readiness.ready && missing.every((k) => k === 'gps' || k === 'connected') : true) && onlineAt.current > 0;
+  const notReady = !!readiness && !readiness.ready && driver.status === 'approved' && !locating;
   const sheetUp = !!live.offer || live.trips.length > 0 || live.toRate.length > 0;
   const headedTo = shownTrip && !live.offer ? (shownTrip.status === 'matched' || shownTrip.status === 'arrived'
     ? shownTrip.pickup_address : shownTrip.dropoff_address) : null;
@@ -120,9 +141,10 @@ export default function HomeScreen() {
   if (api.demo) warnings.push({ text: s.demoMode, tone: 'info' });
   if (notice) warnings.push({ text: notice, tone: 'warn', onPress: () => setNotice(undefined) });
   if (inspNeeded) warnings.push({ text: `${insp!.text} ${inspection!.status === 'missing' ? s.insp.cta : s.insp.redo} ›`, tone: insp!.tone === 'danger' ? 'danger' : 'warn', onPress: () => router.push('/inspection') });
-  if (notReady) warnings.push({ text: `${s.notReadyTitle} ${(Object.keys(readiness!.checks) as (keyof DriverReadiness['checks'])[]).filter((k) => !readiness!.checks[k]).map((k) => s.readiness[k]).join(', ')}`, tone: 'danger', onPress: () => setMenu(true) });
+  if (notReady) warnings.push({ text: `${s.notReadyTitle} ${missing.map((k) => s.readiness[k]).join(', ')}`, tone: 'danger', onPress: () => setMenu(true) });
+  if (locating && !(readiness?.ready)) warnings.push({ text: s.gpsLocating, tone: 'info' });
   // The live feed only accepts approved drivers: a driver still in review is not "disconnected".
-  if (!api.demo && driver.status === 'approved' && !live.connected && online) warnings.push({ text: s.liveOffline, tone: 'warn' });
+  if (!api.demo && driver.status === 'approved' && !live.connected && online && !locating) warnings.push({ text: s.liveOffline, tone: 'warn' });
   if (live.notice) warnings.push({ text: s[live.notice], tone: 'warn' });
   if (live.gps === 'foreground_only' || live.gps === 'denied') warnings.push({ text: `${live.gps === 'denied' ? s.locationDenied : s.bgLocationNeeded} ${s.openSettings} ›`, tone: 'warn', onPress: () => { void Linking.openSettings(); } });
   if (pushState === 'denied' && online) warnings.push({ text: `${s.notificationsOffDriver} ${s.openSettings} ›`, tone: 'warn', onPress: () => { void Linking.openSettings(); } });
@@ -252,7 +274,8 @@ export default function HomeScreen() {
               <Text style={{ fontSize: 16, fontWeight: '700', color: readiness.ready ? colors.parcel : colors.danger }}>
                 {readiness.ready ? `✓ ${s.readyTitle}` : s.notReadyTitle}
               </Text>
-              {!readiness.ready ? (Object.keys(readiness.checks) as (keyof DriverReadiness['checks'])[]).filter((k) => !readiness.checks[k]).map((k) => (
+              {locating && !readiness.ready ? <Text style={{ fontSize: 15 }}>{s.gpsLocating}</Text> : null}
+              {!readiness.ready && !locating ? (Object.keys(readiness.checks) as (keyof DriverReadiness['checks'])[]).filter((k) => !readiness.checks[k]).map((k) => (
                 <Text key={k} style={{ fontSize: 15 }}>✗ {s.readiness[k]}</Text>
               )) : null}
             </Card>

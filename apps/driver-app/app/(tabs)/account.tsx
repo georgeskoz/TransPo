@@ -5,8 +5,6 @@ import { driverNumber, legalPath } from '@transpo/client';
 import { Banner, Button, Card, ContactSettings, DeleteAccount, MyRating, Field, Label, Row, Screen, Segmented, Title } from '@transpo/ui';
 import { stopTracking } from '@/src/background-location';
 import { useDriver } from '@/src/driver-context';
-import { Payouts } from '@/src/payouts';
-import { Earnings } from '@/src/earnings';
 import { VehicleCard } from '@/src/vehicle';
 import { SeatsCard } from '@/src/seats';
 
@@ -37,8 +35,6 @@ export default function AccountScreen() {
       </Card>
       <MyRating api={api} s={s} locale={locale} />
       {account ? <ContactSettings api={api} s={s} locale={locale === 'en' ? 'en-CA' : 'fr-CA'} account={account} onChanged={setAccount} /> : null}
-      {driver ? <Earnings /> : null}
-      {driver ? <Payouts /> : null}
       {driver?.driver_class === 'taxi_and_delivery' && !api.demo ? <VehicleCard /> : null}
       {driver?.driver_class === 'taxi_and_delivery' ? <SeatsCard /> : null}
       <Card>
