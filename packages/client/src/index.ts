@@ -797,6 +797,15 @@ export interface DriverEarnings {
   }[];
 }
 
+/** Driver Earnings tab: one finished trip and what it paid the driver (card = Stripe transfers, tips included). */
+export interface DriverTripItem {
+  id: string; service_type: 'taxi' | 'parcel'; status: 'completed' | 'cancelled'; ended_at: string;
+  pickup_address: string | null; dropoff_address: string | null; distance_m: number; tip_cents: number;
+  payment_method: string | null; card_cents: number; cash_cents: number;
+}
+/** Driver Earnings tab: the last 7 days (oldest first, YYYY-MM-DD local) and the latest trips. */
+export interface DriverTrips { days: { day: string; trips: number; card_cents: number; cash_cents: number }[]; trips: DriverTripItem[] }
+
 export interface PayoutStatus {
   account: { details_submitted: boolean; payouts_enabled: boolean; transfers_active: boolean; requirements_due: string[] } | null;
   /** Earnings are being sent to the driver's bank. */
@@ -1593,6 +1602,27 @@ export function createClient(opts: ClientOptions = {}) {
           ] });
         }
         return call('/v1/drivers/me/earnings');
+      },
+      /** Driver: the last 7 days day by day and the latest finished trips (before = ISO time, to load older ones). */
+      trips(opts: { limit?: number; before?: string } = {}): Promise<DriverTrips> {
+        if (demo) {
+          const now = Date.now();
+          const day = (i: number) => new Date(now - (6 - i) * 86_400_000).toISOString().slice(0, 10);
+          const cents = [8450, 0, 12300, 9900, 15200, 4300, 7970];
+          return Promise.resolve({
+            days: cents.map((c, i) => ({ day: day(i), trips: Math.round(c / 1700), card_cents: Math.round(c * 0.75), cash_cents: Math.round(c * 0.25) })),
+            trips: [
+              { id: 'demo-t1', service_type: 'taxi', status: 'completed', ended_at: new Date(now - 3_600_000).toISOString(), pickup_address: '25 rue Laurier, Gatineau', dropoff_address: '200 Promenade du Portage, Gatineau', distance_m: 4200, tip_cents: 300, payment_method: 'card', card_cents: 1890, cash_cents: 0 },
+              { id: 'demo-t2', service_type: 'parcel', status: 'completed', ended_at: new Date(now - 7_200_000).toISOString(), pickup_address: '120 boul. Saint-Joseph, Gatineau', dropoff_address: '45 rue Eddy, Gatineau', distance_m: 2900, tip_cents: 0, payment_method: 'card', card_cents: 920, cash_cents: 0 },
+              { id: 'demo-t3', service_type: 'taxi', status: 'completed', ended_at: new Date(now - 10_800_000).toISOString(), pickup_address: '1 rue Principale, Aylmer', dropoff_address: '50 rue Montcalm, Gatineau', distance_m: 9600, tip_cents: 0, payment_method: 'cash', card_cents: 0, cash_cents: 2650 },
+            ],
+          });
+        }
+        const q = new URLSearchParams();
+        if (opts.limit) q.set('limit', String(opts.limit));
+        if (opts.before) q.set('before', opts.before);
+        const qs = q.toString();
+        return call(`/v1/drivers/me/trips${qs ? `?${qs}` : ''}`);
       },
       /** Driver: payout account and earnings status. */
       payouts(account?: StripeAccountKey): Promise<PayoutStatus> {

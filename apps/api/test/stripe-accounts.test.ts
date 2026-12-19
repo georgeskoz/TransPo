@@ -267,6 +267,27 @@ describe.skipIf(!url)('separate Stripe accounts for taxi rides and parcel delive
     expect((await get('/v1/drivers/me/earnings', h.rider)).statusCode).toBe(403);
   });
 
+  it('lists the driver\'s latest trips and the last 7 days for the Earnings tab', async () => {
+    const e = (await get('/v1/drivers/me/earnings', h.driver)).json();
+    const res = await get('/v1/drivers/me/trips?limit=50', h.driver);
+    const r = res.json();
+    expect(r.days).toHaveLength(7);
+    // Today (last bar) matches the earnings card of today.
+    const today = r.days[6];
+    const card = e.services.reduce((a: number, x: any) => a + x.today.card_cents, 0);
+    const trips = e.services.reduce((a: number, x: any) => a + x.today.trips, 0);
+    expect(today.card_cents).toBe(card);
+    expect(today.trips).toBe(trips);
+    expect(r.trips.length).toBeGreaterThan(0);
+    for (const t of r.trips) expect(['completed', 'cancelled']).toContain(t.status);
+    const paid = r.trips.filter((t: any) => t.status === 'completed').reduce((a: number, t: any) => a + t.card_cents, 0);
+    expect(paid).toBe(card);
+    // Older page: strictly before the given time.
+    const older = (await get(`/v1/drivers/me/trips?limit=1&before=${encodeURIComponent(r.trips[0].ended_at)}`, h.driver)).json();
+    for (const t of older.trips) expect(t.ended_at < r.trips[0].ended_at).toBe(true);
+    expect((await get('/v1/drivers/me/trips', h.rider)).statusCode).toBe(403);
+  });
+
   it('reconciles each Stripe account on its own in the accounting pages', async () => {
     const parcel = (await get(`/v1/admin/accounting/stripe?from=${DAY}&to=${TOMORROW}&account=parcel`, h.staff)).json();
     const taxi = (await get(`/v1/admin/accounting/stripe?from=${DAY}&to=${TOMORROW}&account=taxi`, h.staff)).json();

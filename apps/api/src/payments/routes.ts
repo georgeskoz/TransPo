@@ -95,6 +95,40 @@ export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; paym
     return { separate_accounts: info.length > 1, services };
   });
 
+  /**
+   * Driver Earnings tab: the last 7 days day by day (for the bar chart, Ottawa/Gatineau time) and the
+   * latest finished trips with what each one paid the driver. Works with payments off too (cash only).
+   */
+  app.get('/v1/drivers/me/trips', async (req, reply) => {
+    const me = await requireDriver(req, reply, db);
+    if (!me) return reply;
+    const { limit, before } = z.object({ limit: z.coerce.number().int().min(1).max(100).default(30), before: z.string().datetime({ offset: true }).optional() }).parse(req.query);
+    const trips = (await db.query(
+      `SELECT tr.id, tr.service_type, tr.status, COALESCE(tr.completed_at, tr.cancelled_at, tr.requested_at) AS ended_at,
+              tr.pickup_address, tr.dropoff_address, tr.distance_m, tr.tip_cents, tr.payment_method,
+              CASE WHEN tr.payment_method = 'cash' THEN COALESCE(tr.cash_collected_cents, 0) ELSE 0 END::int AS cash_cents,
+              (SELECT COALESCE(sum(x.amount_cents - x.reversed_cents), 0) FROM driver_transfers x
+                WHERE x.trip_id = tr.id AND x.driver_id = $1 AND x.status <> 'failed')::int AS card_cents
+         FROM trips tr
+        WHERE tr.driver_id = $1 AND tr.status IN ('completed', 'cancelled')
+          AND ($3::timestamptz IS NULL OR COALESCE(tr.completed_at, tr.cancelled_at, tr.requested_at) < $3)
+        ORDER BY COALESCE(tr.completed_at, tr.cancelled_at, tr.requested_at) DESC
+        LIMIT $2`, [me.driverId, limit, before ?? null])).rows;
+    const days = (await db.query(
+      `WITH d AS (SELECT generate_series(date_trunc('day', now() AT TIME ZONE 'America/Toronto') - interval '6 days',
+                                         date_trunc('day', now() AT TIME ZONE 'America/Toronto'), interval '1 day') AS local_day)
+       SELECT to_char(d.local_day, 'YYYY-MM-DD') AS day,
+              count(tr.id)::int AS trips,
+              COALESCE(sum(CASE WHEN tr.payment_method = 'cash' THEN COALESCE(tr.cash_collected_cents, 0) ELSE 0 END), 0)::int AS cash_cents,
+              COALESCE(sum((SELECT COALESCE(sum(x.amount_cents - x.reversed_cents), 0) FROM driver_transfers x
+                             WHERE x.trip_id = tr.id AND x.driver_id = $1 AND x.status <> 'failed')), 0)::int AS card_cents
+         FROM d LEFT JOIN trips tr ON tr.driver_id = $1 AND tr.status = 'completed'
+          AND (tr.completed_at AT TIME ZONE 'America/Toronto') >= d.local_day
+          AND (tr.completed_at AT TIME ZONE 'America/Toronto') < d.local_day + interval '1 day'
+        GROUP BY d.local_day ORDER BY d.local_day`, [me.driverId])).rows;
+    return { days, trips: trips.map((t) => ({ ...t, ended_at: new Date(t.ended_at).toISOString() })) };
+  });
+
   // Everything below needs payments switched on.
   app.addHook('preHandler', async (req, reply) => {
     const path = req.url.split('?')[0]!;
