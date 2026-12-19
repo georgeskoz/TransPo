@@ -7,7 +7,7 @@ import { approveDriver } from "./approve";
 import { tag, useLang } from "../i18n";
 import { RatingCell } from "../ratings/rating-cell";
 
-const FILTERS: (DriverAccountStatus | "all")[] = ["pending_review", "approved", "suspended", "all"];
+const FILTERS: (DriverAccountStatus | "all")[] = ["all", "pending_review", "approved", "suspended"];
 type Work = "all" | "taxi" | "parcel";
 const WORK: Work[] = ["all", "taxi", "parcel"];
 /** Taxi drivers: accounts that may drive a taxi. Couriers: delivery accounts, and taxi drivers who delivered parcels. */
@@ -18,7 +18,7 @@ export default function DriversPage() {
   const { lang, t } = useLang();
   const d_ = t.drivers;
   const STATUS_LABEL = d_.status, CLASS_LABEL = d_.class, TAX_LABEL = d_.tax;
-  const [filter, setFilter] = useState<DriverAccountStatus | "all">("pending_review");
+  const [filter, setFilter] = useState<DriverAccountStatus | "all">("all");
   const [rows, setRows] = useState<AdminDriver[]>();
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState<string>();
