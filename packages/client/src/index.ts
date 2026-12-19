@@ -226,13 +226,25 @@ export interface BusinessInvoice {
 
 /** A promo code as the admin portal makes it. value: percent (1-100) or cents. */
 export interface PromoInput {
-  code: string; description?: string | null; kind: 'percent' | 'amount'; value: number; max_discount_cents?: number | null;
+  /** Left out: the server picks a random unique code (single-use unless max_uses says otherwise). */
+  code?: string; description?: string | null; kind: 'percent' | 'amount'; value: number; max_discount_cents?: number | null;
   service_type?: 'taxi' | 'parcel' | null; starts_at?: string | null; ends_at?: string | null; max_uses?: number | null;
   per_rider_limit?: number; active?: boolean;
 }
 /** A promo code in the admin list: uses so far and the total given (completed rides). */
 export interface AdminPromo extends Required<Omit<PromoInput, 'description'>> {
   id: string; description: string | null; created_at: string; uses: number; given_cents: number;
+}
+/** Many random unique codes with one discount (e.g. 500 single-use codes to email one per person). */
+export interface PromoBatchInput extends Omit<PromoInput, 'code' | 'active'> {
+  name: string; count: number; prefix?: string;
+}
+/** A batch in the admin list: the shared discount, how many codes were used, the total given. */
+export interface AdminPromoBatch {
+  id: string; name: string; prefix: string | null; size: number; created_at: string;
+  description: string | null; kind: 'percent' | 'amount'; value: number; max_discount_cents: number | null;
+  service_type: 'taxi' | 'parcel' | null; starts_at: string | null; ends_at: string | null; max_uses: number | null; per_rider_limit: number;
+  active: boolean; used_codes: number; given_cents: number;
 }
 
 /** A promo code as the rider sees it (POST /v1/promos/check). */
@@ -1701,9 +1713,14 @@ export function createClient(opts: ClientOptions = {}) {
       /** Business accounts: companies that order taxis for employees or customers, billed monthly. */
       /** Promo codes: admins create and turn off; the discount never goes over TransPo's fee on a ride. */
       promos: {
-        list: () => call<{ promos: AdminPromo[] }>('/v1/admin/promos'),
+        list: () => call<{ promos: AdminPromo[]; batches: AdminPromoBatch[] }>('/v1/admin/promos'),
         create: (b: PromoInput) => call<AdminPromo>('/v1/admin/promos', { method: 'POST', body: JSON.stringify(b) }),
         update: (id: string, b: Partial<Omit<PromoInput, 'code' | 'kind'>>) => call<AdminPromo>(`/v1/admin/promos/${id}`, { method: 'PATCH', body: JSON.stringify(b) }),
+        /** Make `count` random unique codes with the same discount; returns them (also as CSV with batchCsv). */
+        createBatch: (b: PromoBatchInput) => call<{ batch: { id: string; name: string }; codes: string[] }>('/v1/admin/promo-batches', { method: 'POST', body: JSON.stringify(b) }),
+        updateBatch: (id: string, b: { active?: boolean; ends_at?: string | null }) => call<{ id: string; updated: number }>(`/v1/admin/promo-batches/${id}`, { method: 'PATCH', body: JSON.stringify(b) }),
+        /** The batch's codes as CSV (code, discount, service, end date, used, active), to email one per person. */
+        batchCsv: async (id: string) => (await call<{ csv: string }>(`/v1/admin/promo-batches/${id}/codes?format=csv`)).csv,
       },
       business: {
         list: () => call<{ accounts: AdminBusinessAccount[] }>('/v1/admin/business-accounts'),
