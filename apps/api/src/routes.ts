@@ -18,6 +18,7 @@ import { randomUUID } from 'node:crypto';
 import type { PaymentsService } from './payments/service';
 import { BillTo, checkBusinessBooking } from './business';
 import { checkPromo } from './promos';
+import { MIN_RIDER_RATING_CHOICES } from './ratings';
 
 type Priced =
   | { error: { status: number; body: Record<string, unknown> } }
@@ -305,9 +306,29 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     if (!me) return reply;
     const id = me.driverId;
     const { rows } = await db.query(
-      `SELECT id, fleet_number, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type, passenger_seats
+      `SELECT id, fleet_number, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type, passenger_seats, accept_cash, min_rider_rating::float AS min_rider_rating
          FROM drivers WHERE id = $1`, [id]);
     return rows[0] ?? reply.status(404).send({ error: 'driver_not_found' });
+  });
+
+  /**
+   * Driver preferences (Preferences screen): accept cash at drop-off, and the lowest customer average
+   * they take trips from (null = everyone; customers without a shown average are always offered).
+   */
+  app.put('/v1/drivers/me/preferences', async (req, reply) => {
+    const me = await requireDriver(req, reply, db);
+    if (!me) return reply;
+    const body = z.object({
+      accept_cash: z.boolean().optional(),
+      min_rider_rating: z.union([z.null(), z.number().refine((n) => (MIN_RIDER_RATING_CHOICES as readonly number[]).includes(n))]).optional(),
+    }).parse(req.body);
+    const { rows } = await db.query(
+      `UPDATE drivers SET accept_cash = COALESCE($2, accept_cash),
+              min_rider_rating = CASE WHEN $3 THEN $4::numeric ELSE min_rider_rating END
+        WHERE id = $1
+       RETURNING accept_cash, min_rider_rating::float AS min_rider_rating`,
+      [me.driverId, body.accept_cash ?? null, body.min_rider_rating !== undefined, body.min_rider_rating ?? null]);
+    return { ...rows[0], min_rider_rating_choices: MIN_RIDER_RATING_CHOICES };
   });
 
   /** First step for a new driver: pick a class. The account starts in review and offline. */
@@ -322,7 +343,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     const seats = body.vehicle_type === 'car' || body.vehicle_type === 'suv_van' ? body.passenger_seats ?? null : null;
     const { rows } = await db.query(
       `INSERT INTO drivers (user_id, driver_class, vehicle_type, passenger_seats) VALUES ($1, $2, $3, $4) ON CONFLICT (user_id) DO NOTHING
-       RETURNING id, fleet_number, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type, passenger_seats`,
+       RETURNING id, fleet_number, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type, passenger_seats, accept_cash, min_rider_rating::float AS min_rider_rating`,
       [me.userId, body.driver_class, body.vehicle_type, seats]);
     return rows[0] ? reply.status(201).send(rows[0]) : reply.status(409).send({ error: 'driver_exists' });
   });

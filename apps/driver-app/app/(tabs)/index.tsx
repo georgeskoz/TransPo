@@ -3,7 +3,7 @@ import { router, useFocusEffect } from 'expo-router';
 import { Linking, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Banner, Button, Card, Label, RatingPrompt, Screen, Segmented, colors } from '@transpo/ui';
-import { ApiError, errorText, nextStep, type DriverMode, type DriverReadiness, type InspectionForm } from '@transpo/client';
+import { ApiError, errorText, money, nextStep, type DriverMode, type DriverReadiness, type InspectionForm } from '@transpo/client';
 import { inspectionStatusText } from '@/src/inspection-status';
 import { useDriver } from '@/src/driver-context';
 import { useLiveDispatch } from '@/src/use-live-dispatch';
@@ -13,15 +13,15 @@ import { DriverMap, focusOf, useFocusRoutes } from '@/src/driver-map';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function HomeScreen() {
-  const { s, api, driver, setDriver, locale, pushState } = useDriver();
+  const { s, api, driver, setDriver, locale, pushState, workMode: picked, setWorkMode } = useDriver();
   const [notice, setNotice] = useState<string>();
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState(false);
   const [sheetH, setSheetH] = useState(0);
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
-  const lastWork = useRef<DriverMode | undefined>(undefined);
-  useEffect(() => { if (driver && driver.active_mode !== 'offline') lastWork.current = driver.active_mode; }, [driver]);
+  // The kind of work in use is remembered (Preferences shows it; GO goes back online as it).
+  useEffect(() => { if (driver && driver.active_mode !== 'offline' && driver.active_mode !== picked) setWorkMode(driver.active_mode); }, [driver, picked, setWorkMode]);
   // Offers, active trips and GPS streaming (simulated in demo mode).
   const live = useLiveDispatch(api, !!driver && driver.active_mode !== 'offline', s);
   // Pro Taxi daily vehicle inspection: refreshed each time the tab shows (taxi drivers only).
@@ -55,6 +55,16 @@ export default function HomeScreen() {
     return () => { gone = true; clearTimeout(t); };
   }, [online, api, live.connected, inspection?.status, recheck, refreshPosition]);
 
+  // Today's earnings on the map while online (refreshed when a trip ends).
+  const [today, setToday] = useState<number>();
+  const tripCount = live.trips.length;
+  useEffect(() => {
+    if (!online) return;
+    api.payments.earnings()
+      .then((e) => setToday(e.services.reduce((a, x) => a + x.today.card_cents + x.today.cash_cents, 0)))
+      .catch(() => undefined);
+  }, [online, api, tripCount, live.toRate.length]);
+
   // In-app navigation: opens by itself when a ride is accepted and when the passenger is aboard.
   const [navId, setNavId] = useState<string>();
   const [navBusy, setNavBusy] = useState(false);
@@ -78,7 +88,7 @@ export default function HomeScreen() {
   } : undefined;
   // Full meter on the navigation screen: "Paid in cash" ends the ride with the amount taken.
   const [cashError, setCashError] = useState<string>();
-  const navCash = navTrip && navStep === 'completed' && navTrip.service_type === 'taxi' && !navTrip.queued && !navTrip.billed_to ? async (cents: number) => {
+  const navCash = navTrip && driver?.accept_cash !== false && navStep === 'completed' && navTrip.service_type === 'taxi' && !navTrip.queued && !navTrip.billed_to ? async (cents: number) => {
     setNavBusy(true); setCashError(undefined);
     try { await live.advance(navTrip, 'completed', undefined, { method: 'cash', collected_cents: cents }); setNavId(undefined); }
     catch (e) { setCashError(errorText(e, locale)); }
@@ -94,9 +104,9 @@ export default function HomeScreen() {
   if (!driver) return <Screen><Text>…</Text></Screen>;
 
   const taxiLocked = !driver.can_drive_taxi;
-  // Going online resumes the last kind of work (or the widest one allowed).
+  // Going online uses the kind of work picked in Preferences (or last used), else the widest one allowed.
   const allowed: DriverMode = !taxiLocked && driver.can_deliver_parcel ? 'both' : !taxiLocked ? 'taxi' : 'parcel';
-  const workMode: DriverMode = lastWork.current ?? allowed;
+  const workMode: DriverMode = picked && (picked === 'parcel' ? driver.can_deliver_parcel : !taxiLocked && (picked === 'taxi' || driver.can_deliver_parcel)) ? picked : allowed;
   const lockReason = driver.driver_class === 'delivery_only' ? s.taxiLockedDelivery : s.taxiLockedPending;
 
   async function choose(mode: DriverMode) {
@@ -159,10 +169,14 @@ export default function HomeScreen() {
       {/* Top: options, status, readiness. */}
       <View style={[st.topRow, { top: insets.top + 8 }]} pointerEvents="box-none">
         <RoundButton icon="options" label={s.driverOptions} onPress={() => setMenu(true)} />
-        <Pressable onPress={() => setMenu(true)} accessibilityRole="button" accessibilityLabel={`${online ? s.online : s.offline}. ${s.driverOptions}`}
+        {/* Online: today's earnings (opens Earnings), like a taxi meter's day total. Offline: the status. */}
+        <Pressable onPress={() => (online && today != null ? router.push('/earnings') : setMenu(true))} accessibilityRole="button"
+          accessibilityLabel={online && today != null ? `${s.earningsToday} ${money(today, locale)}` : `${online ? s.online : s.offline}. ${s.driverOptions}`}
           style={[st.pill, { backgroundColor: online ? colors.ink : '#fff' }]}>
           <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: online ? colors.parcel : colors.muted }} />
-          <Text style={{ fontSize: 17, fontWeight: '800', color: online ? '#fff' : colors.ink }}>{online ? `${s.online} · ${modeText}` : s.offline}</Text>
+          <Text style={{ fontSize: 17, fontWeight: '800', color: online ? '#fff' : colors.ink }}>
+            {online ? (today != null ? money(today, locale) : `${s.online} · ${modeText}`) : s.offline}
+          </Text>
         </Pressable>
         <RoundButton icon={notReady || inspNeeded ? 'alert' : 'checkmark'} tint={notReady || inspNeeded ? colors.danger : online ? colors.parcel : colors.muted}
           label={notReady ? s.notReadyTitle : s.readyTitle} onPress={() => setMenu(true)} />
@@ -191,7 +205,7 @@ export default function HomeScreen() {
           <ScrollView style={[st.sheet, { maxHeight: height * 0.62 }]} contentContainerStyle={{ padding: 12, gap: 12 }} keyboardShouldPersistTaps="handled">
             <View style={st.grip} />
             {live.trips.length > 1 ? <Label>{s.activeTrips}</Label> : null}
-            {live.trips.map((t) => <ActiveTripCard key={t.id} trip={t} api={api} s={s} locale={locale} onAdvance={live.advance} onCancel={live.cancel} onNavigate={() => setNavId(t.id)} />)}
+            {live.trips.map((t) => <ActiveTripCard key={t.id} trip={t} acceptCash={driver.accept_cash !== false} api={api} s={s} locale={locale} onAdvance={live.advance} onCancel={live.cancel} onNavigate={() => setNavId(t.id)} />)}
             {/* After drop-off: rate the customer (1-5 stars, optional comment for staff), or skip. */}
             {live.toRate.map((t) => (
               <Card key={`rate-${t.id}`}>
@@ -280,6 +294,7 @@ export default function HomeScreen() {
               )) : null}
             </Card>
           ) : null}
+          <Button variant="secondary" title={s.prefsTitle} onPress={() => { setMenu(false); router.push('/preferences'); }} />
           <Button variant="secondary" title={s.closeLabel} onPress={() => setMenu(false)} />
         </Screen>
       </Modal>

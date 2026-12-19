@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { ApiError, createClient, t, type Account, type DriverProfile, type Locale, type Strings, type TransPoClient } from '@transpo/client';
+import { ApiError, createClient, t, type Account, type DriverMode, type DriverProfile, type Locale, type Strings, type TransPoClient } from '@transpo/client';
 import { router } from 'expo-router';
-import { deviceStore, localeStore } from './session-store';
+import { deviceStore, localeStore, valueStore } from './session-store';
 import { usePush, type PushState } from './push';
 import { stopTracking } from './background-location';
 import { useAccountSetup, useLocaleChoice, type AccountSetup } from '@transpo/ui';
@@ -29,6 +29,9 @@ interface Ctx {
   signOut: () => Promise<void>;
   /** Whether offers can reach this phone while the app is closed. */
   pushState: PushState | undefined;
+  /** Kind of work picked in Preferences (or last used): what "GO" goes online as. Kept on this phone. */
+  workMode: Exclude<DriverMode, 'offline'> | undefined;
+  setWorkMode: (m: Exclude<DriverMode, 'offline'>) => void;
 }
 
 const DriverContext = createContext<Ctx | null>(null);
@@ -43,6 +46,12 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
     onSignedOut: () => { setAccount(null); setDriver(undefined); },
   }), []);
   const langStore = useMemo(() => localeStore('transpo.driver.lang'), []);
+  const workStore = useMemo(() => valueStore('transpo.driver.work'), []);
+  const [workMode, setWorkModeState] = useState<Exclude<DriverMode, 'offline'>>();
+  useEffect(() => {
+    workStore.load().then((v) => { if (v === 'taxi' || v === 'parcel' || v === 'both') setWorkModeState((x) => x ?? v); }).catch(() => undefined);
+  }, [workStore]);
+  const setWorkMode = useCallback((m: Exclude<DriverMode, 'offline'>) => { setWorkModeState(m); void workStore.save(m).catch(() => undefined); }, [workStore]);
   const geo = useMemo(() => createGeoProvider({
     provider: process.env.EXPO_PUBLIC_API_URL ? 'api' : process.env.EXPO_PUBLIC_MAP_PROVIDER,
     apiUrl: process.env.EXPO_PUBLIC_API_URL,
@@ -74,8 +83,8 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<Ctx>(() => ({
     locale, setLocale, s: t(locale), api, geo, account, setAccount, setup, driver, refresh, setDriver,
     signOut: async () => { await stopTracking(); await api.auth.signOut(); },
-    pushState,
-  }), [locale, api, geo, account, setup, driver, refresh, pushState]);
+    pushState, workMode, setWorkMode,
+  }), [locale, api, geo, account, setup, driver, refresh, pushState, workMode, setWorkMode]);
   return <DriverContext.Provider value={value}>{children}</DriverContext.Provider>;
 }
 

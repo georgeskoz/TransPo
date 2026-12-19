@@ -14,8 +14,9 @@ export default function TabLayout() {
       <Tabs.Screen name="earnings" options={{ title: s.earningsTab, tabBarIcon: icon('wallet') }} />
       {/* The meter tab is hidden entirely for drivers who can't drive taxi. */}
       <Tabs.Screen name="meter" options={{ title: s.meterTitle, tabBarIcon: icon('speedometer'), href: driver?.can_drive_taxi ? undefined : null }} />
-      <Tabs.Screen name="onboarding" options={{ title: s.onboarding, tabBarIcon: icon('document-text') }} />
-      <Tabs.Screen name="account" options={{ title: s.account, tabBarIcon: icon('person-circle') }} />
+      {/* Sign-up stays a tab until the driver is approved; then documents are in Menu. */}
+      <Tabs.Screen name="onboarding" options={{ title: s.onboarding, tabBarIcon: icon('document-text'), href: driver?.status === 'approved' ? null : undefined }} />
+      <Tabs.Screen name="menu" options={{ title: s.menuTab, tabBarIcon: icon('menu') }} />
     </Tabs>
   );
 }
