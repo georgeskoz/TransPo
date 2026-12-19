@@ -26,7 +26,7 @@ describe('GoogleRoutes', () => {
     expect(calls[0]!.url).toContain('computeRoutes');
     expect(calls[0]!.headers['x-goog-api-key']).toBe('KEY');
     expect(calls[0]!.headers['x-goog-fieldmask']).toBe('routes.distanceMeters,routes.duration');
-    expect(calls[0]!.body.origin.waypoint.location.latLng).toEqual({ latitude: gatineau.lat, longitude: gatineau.lng });
+    expect(calls[0]!.body.origin.location.latLng).toEqual({ latitude: gatineau.lat, longitude: gatineau.lng });
   });
 
   it('refuses to guess a price when Google fails', async () => {
@@ -47,6 +47,7 @@ describe('GoogleRoutes', () => {
     const m = await g.matrix([gatineau, kanata, ottawa], [ottawa]);
     expect(m).toEqual([[100], [Infinity], [0]]); // third origin is the destination itself: no call needed
     expect(calls[0]!.body.origins).toHaveLength(2);
+    expect(calls[0]!.body.origins[0].waypoint.location.latLng).toBeDefined(); // the matrix wraps each point, computeRoutes does not
     expect(calls[0]!.headers['x-goog-fieldmask']).toContain('duration');
     // Second round: the reachable pair comes from the cache, only the unreachable one is asked again.
     await g.matrix([gatineau, kanata], [ottawa]);

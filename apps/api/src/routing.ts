@@ -33,7 +33,9 @@ const MATRIX_URL = 'https://routes.googleapis.com/distanceMatrix/v2:computeRoute
 /** Google's limit for driving matrices is 625 elements; dispatch pools are far smaller. */
 const MAX_ELEMENTS = 625;
 
-const waypoint = (p: LatLng) => ({ waypoint: { location: { latLng: { latitude: p.lat, longitude: p.lng } } } });
+/** computeRoutes takes a bare waypoint as origin/destination; computeRouteMatrix wraps each one in { waypoint }. */
+const place = (p: LatLng) => ({ location: { latLng: { latitude: p.lat, longitude: p.lng } } });
+const waypoint = (p: LatLng) => ({ waypoint: place(p) });
 const seconds = (d: unknown) => (typeof d === 'string' && d.endsWith('s') ? Number(d.slice(0, -1)) : NaN);
 
 /**
@@ -65,7 +67,7 @@ export class GoogleRoutes implements RouteProvider, EtaProvider {
     let json: { routes?: { distanceMeters?: number; duration?: string }[] };
     try {
       json = (await this.post(ROUTES_URL, 'routes.distanceMeters,routes.duration', {
-        origin: waypoint(a), destination: waypoint(b), travelMode: 'DRIVE', routingPreference: 'TRAFFIC_AWARE',
+        origin: place(a), destination: place(b), travelMode: 'DRIVE', routingPreference: 'TRAFFIC_AWARE',
       })) as typeof json;
     } catch (e) {
       throw e instanceof RoutingUnavailableError ? e : new RoutingUnavailableError(`google routes: ${(e as Error).message}`);
