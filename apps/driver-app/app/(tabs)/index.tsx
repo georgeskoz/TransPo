@@ -30,6 +30,18 @@ export default function HomeScreen() {
   useFocusEffect(useCallback(() => {
     if (canTaxi) api.inspection().then(setInspection).catch(() => setInspection(null));
   }, [api, canTaxi, driver?.active_mode]));
+  // The inspection opens by itself when the app starts (once per day) if today's is not signed, so the
+  // driver doesn't have to find it in Options. Offline or parcel only: it can't be signed while taking taxis.
+  const promptedDay = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!inspection || !driver) return;
+    const due = inspection.status === 'missing' || inspection.status === 'expired' || inspection.status === 'defect';
+    const day = new Date().toDateString();
+    if (!due || promptedDay.current === day) return;
+    if (driver.active_mode === 'taxi' || driver.active_mode === 'both') return;
+    promptedDay.current = day;
+    router.push('/inspection');
+  }, [inspection, driver, api]);
 
   // "Can I get rides?": each condition dispatch needs, checked by the API every 30 s while online.
   const online = !!driver && driver.active_mode !== 'offline';
@@ -89,6 +101,8 @@ export default function HomeScreen() {
 
   async function choose(mode: DriverMode) {
     if (!driver) return;
+    // Going online for taxis without today's inspection: open it first instead of a refusal.
+    if ((mode === 'taxi' || mode === 'both') && inspNeeded) { setMenu(false); router.push('/inspection'); return; }
     // The switch moves at once; the server confirms (or refuses, and it moves back).
     const before = driver.active_mode;
     setDriver({ ...driver, active_mode: mode });
@@ -102,6 +116,11 @@ export default function HomeScreen() {
       // (account not approved yet, Quebec car not verified yet) say what is missing.
       const locked = e instanceof ApiError && (e.code === 'taxi_not_permitted' || e.code === 'taxi_not_approved');
       setDriver({ ...driver, active_mode: before });
+      // The server says the inspection is due (it expired since the screen last checked): open it.
+      if (e instanceof ApiError && (e.code === 'inspection_required' || e.code === 'inspection_expired' || e.code === 'vehicle_defect_reported')) {
+        api.inspection().then(setInspection).catch(() => undefined);
+        setMenu(false); router.push('/inspection'); return;
+      }
       setNotice(locked ? `${s.taxiLocked}. ${lockReason}` : errorText(e, locale));
     } finally { setBusy(false); }
   }
