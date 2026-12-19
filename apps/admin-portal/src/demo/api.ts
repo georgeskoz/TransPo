@@ -3,12 +3,26 @@
  * the network, so every page works the same way it will against the real server. Changes (approve a
  * driver, edit a fee, refund) last until the page is reloaded.
  */
-import type { AdminDriverProfile, AdminTripPayments, OpsReport, PlatformFeeReport, QuebecBillingStatus, QuebecReport, QuebecReportKind, Receipt } from "@transpo/client";
+import type { AdminDriverProfile, AdminOperators, OperatorSettings, AdminTripPayments, OpsReport, PlatformFeeReport, QuebecBillingStatus, QuebecReport, QuebecReportKind, Receipt } from "@transpo/client";
 import { DEMO_STRIPE_ACCOUNTS, accountingRoute } from "./accounting";
 import { inspectionRoute } from "./inspections";
 import { changes, drivers, markets, permitPicture, permits, riders, STAFF_NAME, tariffs, trips, vehicles, type DemoTrip } from "./data";
 
 type Json = Record<string, unknown>;
+
+/** Operators added in demo mode (Pro Taxi first), and where each runs taxis and deliveries. */
+const DEMO_OPERATORS: OperatorSettings[] = [];
+function demoOperators(): AdminOperators {
+  for (const mk of markets) for (const o of [mk.operator, mk.parcel_operator]) if (o && !DEMO_OPERATORS.some((x) => x.code === o.code)) DEMO_OPERATORS.push(o);
+  return {
+    operators: DEMO_OPERATORS.map((o) => ({
+      ...o, services: o.services ?? ["taxi", "parcel"],
+      markets: markets.filter((mk) => mk.operator?.code === o.code || mk.parcel_operator?.code === o.code)
+        .map((mk) => ({ market: mk.market, name: mk.jurisdiction_name, taxi: mk.operator?.code === o.code, parcel: mk.parcel_operator?.code === o.code })),
+    })),
+    markets: markets.map((mk) => ({ market: mk.market, name: mk.jurisdiction_name, taxi: mk.operator?.code ?? null, parcel: mk.parcel_operator?.code ?? null })),
+  };
+}
 const ok = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const fail = (status: number, error: string, extra: Json = {}) => ok({ error, ...extra }, status);
 const later = () => new Promise((r) => setTimeout(r, 120 + Math.random() * 180));
@@ -704,11 +718,24 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
     changes.unshift({ id: `chg-${Date.now()}`, changed_at: new Date().toISOString(), changed_by: "demo-staff", changed_by_name: STAFF_NAME, area: m[2] ? "platform_fee" : (Object.keys(patch)[0] as "market") ?? "market", target: mk.market, before: null, after: patch, reason: (reason as string) ?? null });
     return ok({ id: mk.id, version: mk.version, changed: Object.keys(patch) });
   }
-  if ((m = /^\/v1\/admin\/operators\/([^/]+)$/.exec(p))) {
-    const mk = markets.find((x) => x.operator?.code === decodeURIComponent(m![1]!)); if (!mk) return fail(404, "not_found");
-    const { reason: _r, ...o } = body;
-    mk.operator = { ...mk.operator!, ...(o as object) };
-    return ok(mk.operator);
+  if (p === "/v1/admin/operators" && method === "GET") return ok(demoOperators());
+  const opPath = /^\/v1\/admin\/operators\/([^/]+)$/.exec(p);
+  if ((p === "/v1/admin/operators" && method === "POST") || opPath) {
+    m = opPath;
+    const { reason: _r, markets: where, ...o } = body as { reason?: string; markets?: string[] } & Record<string, unknown>;
+    const code = m ? decodeURIComponent(m[1]!) : String(o.legal_name ?? "OP").toUpperCase().replace(/[^A-Z0-9]+/g, "_").slice(0, 30);
+    const cur = DEMO_OPERATORS.find((x) => x.code === code);
+    if (m && !cur) return fail(404, "operator_not_found");
+    const op = { ...(cur ?? { code, services: ["taxi", "parcel"] }), ...o } as unknown as OperatorSettings;
+    if (cur) Object.assign(cur, op); else DEMO_OPERATORS.push(op);
+    const services = op.services ?? ["taxi", "parcel"];
+    const keep = where ?? markets.filter((mk) => mk.operator?.code === code || mk.parcel_operator?.code === code).map((mk) => mk.market);
+    for (const mk of markets) {
+      const want = keep.includes(mk.market);
+      if (want && services.includes("taxi")) mk.operator = op; else if (mk.operator?.code === code) mk.operator = null;
+      if (want && services.includes("parcel")) mk.parcel_operator = op; else if (mk.parcel_operator?.code === code) mk.parcel_operator = null;
+    }
+    return ok(op, m ? 200 : 201);
   }
   if (p === "/v1/admin/settings/changes") return ok({ changes: changes.slice(0, Number(q.get("limit") ?? 50)) });
 

@@ -83,7 +83,10 @@ export interface Brand {
   color: string | null;
   powered_by_fr: string | null;
   powered_by_en: string | null;
+  /** Legal name of the taxi operator here (null = TransPo). */
   operator_name: string | null;
+  /** Legal name of the delivery operator here (null = TransPo). */
+  parcel_operator_name?: string | null;
   /** How many stops a taxi rider may add in this market (0 = off; default 3). */
   max_stops?: number;
   /** How many taxis a rider may order at once in this market (1 = off; default 3). */
@@ -402,8 +405,11 @@ export interface Receipt {
   receipt_number: number;
   /** Name at the top (Pro Taxi in Quebec), with "Powered by TransPo" under it. */
   brand?: { name: string; logo_url: string | null; color: string | null; powered_by_fr: string | null; powered_by_en: string | null };
-  /** The licensed taxi company that operates the market, when printed. */
-  operator?: { name: string; ctq_number: string | null; neq: string | null } | null;
+  /** The company running the ride or delivery, under its legal name (with address and GST/QST numbers), when printed. */
+  operator?: {
+    name: string; legal_name?: string; address?: string | null; gst_hst_number?: string | null; qst_number?: string | null;
+    ctq_number: string | null; neq: string | null;
+  } | null;
   issued_at: string;
   trip_id: string;
   service_type: ServiceType;
@@ -472,7 +478,24 @@ export interface FeeRule { rate: number; flat_cents: number }
  */
 export type TaxRemitterMode = 'driver' | 'agent' | 'platform';
 export interface MarketBrandSettings { name: string; tagline_fr: string | null; tagline_en: string | null; powered_by: boolean; logo_url: string | null; color: string | null }
-export interface OperatorSettings { code: string; legal_name: string; display_name: string; gst_hst_number: string | null; qst_number: string | null; neq: string | null; ctq_number: string | null }
+export interface OperatorSettings {
+  code: string; legal_name: string; display_name: string; gst_hst_number: string | null; qst_number: string | null; neq: string | null; ctq_number: string | null;
+  address?: string | null; logo_url?: string | null;
+  /** What it runs: 'taxi', 'parcel' (deliveries) or both. */
+  services?: ServiceType[];
+}
+/** An operator in the portal list, with the markets where it runs taxis and/or deliveries. */
+export interface AdminOperator extends OperatorSettings {
+  services: ServiceType[];
+  markets: { market: string; name: string; taxi: boolean; parcel: boolean }[];
+}
+export interface AdminOperators {
+  operators: AdminOperator[];
+  /** Each market and the codes of its taxi and delivery operators (null = TransPo). */
+  markets: { market: string; name: string; taxi: string | null; parcel: string | null }[];
+}
+/** Add or change an operator. markets: where it runs its services (it replaces the operator there). */
+export type OperatorInput = Omit<OperatorSettings, 'code' | 'services'> & { services: ServiceType[]; markets?: string[]; reason?: string };
 export interface AdminMarket {
   id: string; market: string; jurisdiction_name: string; version: number; effective_from: string; created_at?: string;
   brand: MarketBrandSettings;
@@ -493,7 +516,10 @@ export interface AdminMarket {
   scheduling?: SchedulingSettings;
   /** Drivers in this market with their own GST/QST mode. */
   driver_tax_exceptions: number;
+  /** Taxi operator. */
   operator: OperatorSettings | null;
+  /** Delivery operator. */
+  parcel_operator?: OperatorSettings | null;
 }
 export interface AdminMarkets {
   markets: AdminMarket[];
@@ -512,6 +538,8 @@ export interface MarketPatch {
   dispatch?: Partial<DispatchSettings>;
   pickup_rules?: PickupRulesSettings;
   scheduling?: SchedulingSettings;
+  /** Who runs taxis and deliveries here (operator codes; null = TransPo). */
+  operators?: { taxi?: string | null; parcel?: string | null };
   reason?: string;
 }
 /**
@@ -534,7 +562,7 @@ export interface SettingsChange {
 }
 export interface PlatformFeeReport {
   period: string;
-  summary: { market: string; operator_code: string | null; service_type: ServiceType; trips: number; charged_cents: number; refunded_cents: number; fee_cents: number; fee_net_cents: number; paid_out_cents: number }[];
+  summary: { market: string; operator_code: string | null; operator_name?: string | null; service_type: ServiceType; trips: number; charged_cents: number; refunded_cents: number; fee_cents: number; fee_net_cents: number; paid_out_cents: number }[];
   total: { trips: number; charged_cents: number; fee_cents: number; fee_net_cents: number };
   detail: QuebecReport;
 }
@@ -549,6 +577,8 @@ export interface AccountingDrivers { from: string; to: string; drivers: ({ drive
 export interface AccountingStatement extends ReturnType<typeof driverStatement> {
   from: string; to: string;
   driver: { id: string; full_name: string | null; phone: string | null; email: string | null; gst_hst_number: string | null; qst_number: string | null };
+  /** Companies the driver drove for in the period, under their legal names. */
+  operators?: { code: string; legal_name: string; address: string | null; gst_hst_number: string | null; qst_number: string | null; neq: string | null; ctq_number: string | null }[];
   quick_method: { gst_cents: number; qst_cents: number } | null;
 }
 export interface AccountingLedger { from: string; to: string; entries: LedgerEntry[]; count: number }
@@ -1675,7 +1705,11 @@ export function createClient(opts: ClientOptions = {}) {
       /** Start a market for a jurisdiction (TransPo brand, default fee). */
       createMarket: (jurisdiction_code: string, reason?: string) =>
         call<{ id: string; version: number }>('/v1/admin/markets', { method: 'POST', body: JSON.stringify({ jurisdiction_code, reason }) }),
-      updateOperator: (code: string, o: Omit<OperatorSettings, 'code'> & { reason?: string }) =>
+      /** Every taxi and delivery operator, with the markets it runs. */
+      operators: () => call<AdminOperators>('/v1/admin/operators'),
+      /** Add an operator (legal name, address, GST/QST, logo, services, markets). */
+      createOperator: (o: OperatorInput) => call<OperatorSettings>('/v1/admin/operators', { method: 'POST', body: JSON.stringify(o) }),
+      updateOperator: (code: string, o: (Omit<OperatorSettings, 'code'> | OperatorInput) & { reason?: string }) =>
         call<OperatorSettings>(`/v1/admin/operators/${encodeURIComponent(code)}`, { method: 'PUT', body: JSON.stringify(o) }),
       /** New version of a tariff from now on (taxi meter / parcel price). */
       updateTariff: (id: string, t: TariffPatch) =>

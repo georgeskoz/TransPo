@@ -10,7 +10,7 @@ import { requireDriver, requireRole } from './auth';
 import { staffMay } from './staff-access';
 import { DocumentError, persistDocuments } from './documents';
 import type { ObjectStore } from './storage';
-import { parcelTier } from '@transpo/pricing';
+import { operatorFor, parcelTier } from '@transpo/pricing';
 import { MAX_SEATS, MAX_TAXIS_LIMIT, maxTaxis, dispatchAt, scheduleError, schedulingRules, suggestPickup } from '@transpo/dispatch';
 import { ParcelBody, needsPin, newTrackingToken, recipientText, toE164, trackingUrl, type TextSender } from './parcels';
 import { passengerBookedText } from './passenger-texts';
@@ -194,7 +194,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
             p.q.fare_cents, p.q.fees.reduce((a, f) => a + f.amount_cents, 0),
             Object.fromEntries(p.q.taxes.map((t) => [t.code, t.amount_cents])), p.q.tip_cents, p.q.total_cents,
             p.q.driver_payout.platform_fee_cents, body.service_type === 'taxi' ? 'taxi' : body.operator_type, body.conditions,
-            p.market.id, p.market.operator?.code ?? null, body.service_type === 'taxi' ? body.passengers ?? null : null,
+            p.market.id, operatorFor(p.market, body.service_type)?.code ?? null, body.service_type === 'taxi' ? body.passengers ?? null : null,
             startAt, staffBy, arriveBy,
             JSON.stringify(body.stops.map((x) => ({ lat: x.lat, lng: x.lng, address: x.address ?? null }))),
             groupId, groupId ? i + 1 : null, body.client_ref ?? null, who?.name ?? null, who ? toE164(who.phone) : null,

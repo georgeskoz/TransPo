@@ -289,7 +289,8 @@ export const markets: AdminMarket[] = [
     pickup_rules: { delay_warn_min: 12, delay_alert_min: 15, no_show_wait_min: 5, max_stops: 3, max_taxis: 3 },
     scheduling: { lead_min: 60, min_ahead_min: 60, max_days: 30, reminder_min: 90, arrive_buffer_min: 30 },
     driver_tax_exceptions: 1,
-    operator: { code: "PROTAXI", legal_name: "Pro Taxi Gatineau inc.", display_name: "Pro Taxi", gst_hst_number: "123456789 RT0001", qst_number: "1234567890 TQ0001", neq: "1170000000", ctq_number: "R-000000-0" },
+    operator: { code: "PROTAXI", legal_name: "Pro Taxi Gatineau inc.", display_name: "Pro Taxi", gst_hst_number: "123456789 RT0001", qst_number: "1234567890 TQ0001", neq: "1170000000", ctq_number: "R-000000-0", address: "123, rue Principale, Gatineau (Québec) J8X 0A0", logo_url: null, services: ["taxi", "parcel"] },
+    parcel_operator: null,
   },
   {
     id: uuid("e0", 2), market: "CA-ON-OTTAWA", jurisdiction_name: "Ottawa", version: 1, effective_from: iso(NOW - 30 * DAY),

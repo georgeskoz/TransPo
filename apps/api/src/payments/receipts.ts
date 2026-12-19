@@ -1,4 +1,4 @@
-import { isQuebec, lineLabel, poweredByLine, QC_PRICING_TYPES, qcPricingType, TRANSPO_BRAND, type MarketSettings, type Quote, type TaxRemitter } from '@transpo/pricing';
+import { isQuebec, lineLabel, operatorFor, poweredByLine, QC_PRICING_TYPES, qcPricingType, TRANSPO_BRAND, type MarketSettings, type Quote, type TaxRemitter } from '@transpo/pricing';
 
 export interface ReceiptLine { code: string; label: string; label_fr: string; label_en: string; amount_cents: number }
 
@@ -48,8 +48,13 @@ export function buildReceipt(
   const supplier = opts.remitter !== 'platform'
     ? { name: t.driver_name, gst_hst_number: t.driver_gst_hst_number, qst_number: t.driver_qst_number }
     : { name: opts.platform.name, gst_hst_number: opts.platform.gst_hst_number, qst_number: opts.platform.qst_number };
-  const brand = opts.market?.brand ?? TRANSPO_BRAND;
-  const op = opts.market?.receipt.show_operator ? opts.market.operator : null;
+  const runBy = operatorFor(opts.market, t.service_type);
+  const marketBrand = opts.market?.brand ?? TRANSPO_BRAND;
+  // A delivery run by another company than the market's taxi operator carries that company's name and logo.
+  const brand = runBy && runBy.code !== opts.market?.operator?.code
+    ? { ...marketBrand, name: runBy.display_name, logo_url: runBy.logo_url ?? null, powered_by: true }
+    : { ...marketBrand, logo_url: marketBrand.logo_url ?? runBy?.logo_url ?? null };
+  const op = opts.market?.receipt.show_operator ? runBy : null;
   const quebec = isQuebec(t.jurisdiction_code);
   const passenger = t.service_type === 'taxi';
   const pricingType = qcPricingType(q, t.service_type);
@@ -61,8 +66,14 @@ export function buildReceipt(
       name: brand.name, logo_url: brand.logo_url, color: brand.color,
       powered_by_fr: poweredByLine(brand, 'fr'), powered_by_en: poweredByLine(brand, 'en'),
     },
-    /** The licensed taxi company operating the market, when the market prints it. */
-    operator: op ? { name: op.legal_name, ctq_number: op.ctq_number, neq: op.neq } : null,
+    /**
+     * The company running the service (taxi or delivery operator), under its legal name, with its
+     * address and GST/QST numbers, when the market prints it. The brand above stays the display name.
+     */
+    operator: op ? {
+      name: op.legal_name, legal_name: op.legal_name, address: op.address ?? null,
+      gst_hst_number: op.gst_hst_number, qst_number: op.qst_number, ctq_number: op.ctq_number, neq: op.neq,
+    } : null,
     service_type: t.service_type,
     jurisdiction_code: t.jurisdiction_code,
     /** Language to print first. Quebec receipts are French first; elsewhere the reader's language. */
