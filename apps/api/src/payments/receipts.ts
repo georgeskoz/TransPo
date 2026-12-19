@@ -1,4 +1,4 @@
-import { isQuebec, lineLabel, poweredByLine, QC_PRICING_TYPES, qcPricingType, TRANSPO_BRAND, type MarketSettings, type Quote, type TaxRemitter } from '@transpo/pricing';
+import { isQuebec, lineLabel, operatorFor, poweredByLine, QC_PRICING_TYPES, qcPricingType, TRANSPO_BRAND, type MarketSettings, type Quote, type TaxRemitter } from '@transpo/pricing';
 
 export interface ReceiptLine { code: string; label: string; label_fr: string; label_en: string; amount_cents: number }
 
@@ -24,6 +24,8 @@ export function buildReceipt(
     charged_cents: number | null; jurisdiction_code: string; driver_name: string | null;
     /** 'cash' = paid to the driver at drop-off; otherwise paid in the app. */
     payment_method?: string | null;
+    /** Promo code used and the discount taken off the total (rides paid in the app). */
+    promo_code?: string | null; promo_discount_cents?: number | null;
     driver_gst_hst_number: string | null; driver_qst_number: string | null;
   },
   opts: {
@@ -40,13 +42,19 @@ export function buildReceipt(
     ...q.taxes.filter((x) => x.amount_cents !== 0).map((x) => line(x.code, x.label, x.amount_cents)),
   ];
   if (q.tip_cents) lines.push(line('TIP', 'Tip', q.tip_cents));
+  if (t.promo_discount_cents) lines.push(line('PROMO', 'Promotion', -t.promo_discount_cents));
+  // Delivery receipts are TransPo's (Mr. Kozah 2026-12-19): TransPo's brand, legal name and tax
+  // numbers, never an operator. Operators (Pro Taxi...) appear on taxi receipts only.
+  const parcel = t.service_type === 'parcel';
   // Who the tax numbers belong to: the supplier of the ride. That is the driver, unless the
   // platform itself is the supplier; as the driver's agent (Quebec) it only remits for them.
-  const supplier = opts.remitter !== 'platform'
+  const supplier = opts.remitter !== 'platform' && !parcel
     ? { name: t.driver_name, gst_hst_number: t.driver_gst_hst_number, qst_number: t.driver_qst_number }
     : { name: opts.platform.name, gst_hst_number: opts.platform.gst_hst_number, qst_number: opts.platform.qst_number };
-  const brand = opts.market?.brand ?? TRANSPO_BRAND;
-  const op = opts.market?.receipt.show_operator ? opts.market.operator : null;
+  const runBy = parcel ? null : operatorFor(opts.market, 'taxi');
+  const marketBrand = opts.market?.brand ?? TRANSPO_BRAND;
+  const brand = parcel ? TRANSPO_BRAND : { ...marketBrand, logo_url: marketBrand.logo_url ?? runBy?.logo_url ?? null };
+  const op = opts.market?.receipt.show_operator ? runBy : null;
   const quebec = isQuebec(t.jurisdiction_code);
   const passenger = t.service_type === 'taxi';
   const pricingType = qcPricingType(q, t.service_type);
@@ -58,8 +66,14 @@ export function buildReceipt(
       name: brand.name, logo_url: brand.logo_url, color: brand.color,
       powered_by_fr: poweredByLine(brand, 'fr'), powered_by_en: poweredByLine(brand, 'en'),
     },
-    /** The licensed taxi company operating the market, when the market prints it. */
-    operator: op ? { name: op.legal_name, ctq_number: op.ctq_number, neq: op.neq } : null,
+    /**
+     * The company running the service (taxi or delivery operator), under its legal name, with its
+     * address and GST/QST numbers, when the market prints it. The brand above stays the display name.
+     */
+    operator: op ? {
+      name: op.legal_name, legal_name: op.legal_name, address: op.address ?? null,
+      gst_hst_number: op.gst_hst_number, qst_number: op.qst_number, ctq_number: op.ctq_number, neq: op.neq,
+    } : null,
     service_type: t.service_type,
     jurisdiction_code: t.jurisdiction_code,
     /** Language to print first. Quebec receipts are French first; elsewhere the reader's language. */
@@ -85,6 +99,8 @@ export function buildReceipt(
     meter: t.meter ? { distance_m: t.meter.distance_m, wait_seconds: t.meter.wait_seconds } : null,
     /** 'cash' (paid to the driver), 'invoice' (billed to a company account) or 'card' (paid in the app). */
     payment_method: t.payment_method === 'invoice' ? 'invoice' : cash ? 'cash' : 'card',
+    /** Promo code and the discount taken off what the rider paid (TransPo's or the driver's share pays it, not the taxes). */
+    promo: t.promo_discount_cents ? { code: t.promo_code ?? null, discount_cents: t.promo_discount_cents } : null,
     supplier,
     tax_remitter: opts.remitter,
     /** The platform that takes the payment in the app; regulatory fees are collected and remitted by it. */

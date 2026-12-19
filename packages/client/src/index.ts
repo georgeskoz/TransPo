@@ -83,7 +83,10 @@ export interface Brand {
   color: string | null;
   powered_by_fr: string | null;
   powered_by_en: string | null;
+  /** Legal name of the taxi operator here (null = TransPo). */
   operator_name: string | null;
+  /** Legal name of the delivery operator here (null = TransPo). */
+  parcel_operator_name?: string | null;
   /** How many stops a taxi rider may add in this market (0 = off; default 3). */
   max_stops?: number;
   /** How many taxis a rider may order at once in this market (1 = off; default 3). */
@@ -224,6 +227,37 @@ export interface BusinessInvoice {
   totals: { rides: number; fare_cents: number; fees_cents: number; gst_cents: number; qst_cents: number; hst_cents: number; total_cents: number; driver_share_cents: number };
 }
 
+/** A promo code as the admin portal makes it. value: percent (1-100) or cents. */
+export interface PromoInput {
+  /** Left out: the server picks a random unique code (single-use unless max_uses says otherwise). */
+  code?: string; description?: string | null; kind: 'percent' | 'amount'; value: number; max_discount_cents?: number | null;
+  service_type?: 'taxi' | 'parcel' | null; starts_at?: string | null; ends_at?: string | null; max_uses?: number | null;
+  per_rider_limit?: number; active?: boolean;
+}
+/** A promo code in the admin list: uses so far and the total given (completed rides). */
+export interface AdminPromo extends Required<Omit<PromoInput, 'description'>> {
+  id: string; description: string | null; created_at: string; uses: number; given_cents: number;
+}
+/** Many random unique codes with one discount (e.g. 500 single-use codes to email one per person). */
+export interface PromoBatchInput extends Omit<PromoInput, 'code' | 'active'> {
+  name: string; count: number; prefix?: string;
+}
+/** A batch in the admin list: the shared discount, how many codes were used, the total given. */
+export interface AdminPromoBatch {
+  id: string; name: string; prefix: string | null; size: number; created_at: string;
+  description: string | null; kind: 'percent' | 'amount'; value: number; max_discount_cents: number | null;
+  service_type: 'taxi' | 'parcel' | null; starts_at: string | null; ends_at: string | null; max_uses: number | null; per_rider_limit: number;
+  active: boolean; used_codes: number; given_cents: number;
+}
+
+/** A promo code as the rider sees it (POST /v1/promos/check). */
+export interface PromoInfo {
+  code: string; description: string | null; kind: 'percent' | 'amount'; value: number; max_discount_cents: number | null;
+  service_type: 'taxi' | 'parcel' | null; ends_at: string | null;
+  /** About how much off this estimate (never more than TransPo's fee); null without an estimate. */
+  estimated_discount_cents: number | null;
+}
+
 export interface TripRequest extends QuoteRequest {
   /** Book for later: the pickup time, or arrive_by (the pickup is worked out from the trip time). */
   scheduled_for?: string;
@@ -240,6 +274,10 @@ export interface TripRequest extends QuoteRequest {
   allow_duplicate?: boolean;
   /** Bill to a company account (businessAccounts()): monthly invoice, no card at booking. */
   bill_to?: { business_id: string; reference?: string };
+  /** Taxi: a note for the driver ("door 3", "I have a big suitcase"), shown on the offer and the trip. */
+  rider_note?: string;
+  /** Promo code (checkPromo first): the discount comes off the charge at the end of a ride paid in the app. */
+  promo_code?: string;
   /** Shown to the driver on the offer. */
   pickup_address?: string;
   dropoff_address?: string;
@@ -367,8 +405,11 @@ export interface Receipt {
   receipt_number: number;
   /** Name at the top (Pro Taxi in Quebec), with "Powered by TransPo" under it. */
   brand?: { name: string; logo_url: string | null; color: string | null; powered_by_fr: string | null; powered_by_en: string | null };
-  /** The licensed taxi company that operates the market, when printed. */
-  operator?: { name: string; ctq_number: string | null; neq: string | null } | null;
+  /** The company running the ride or delivery, under its legal name (with address and GST/QST numbers), when printed. */
+  operator?: {
+    name: string; legal_name?: string; address?: string | null; gst_hst_number?: string | null; qst_number?: string | null;
+    ctq_number: string | null; neq: string | null;
+  } | null;
   issued_at: string;
   trip_id: string;
   service_type: ServiceType;
@@ -437,7 +478,24 @@ export interface FeeRule { rate: number; flat_cents: number }
  */
 export type TaxRemitterMode = 'driver' | 'agent' | 'platform';
 export interface MarketBrandSettings { name: string; tagline_fr: string | null; tagline_en: string | null; powered_by: boolean; logo_url: string | null; color: string | null }
-export interface OperatorSettings { code: string; legal_name: string; display_name: string; gst_hst_number: string | null; qst_number: string | null; neq: string | null; ctq_number: string | null }
+export interface OperatorSettings {
+  code: string; legal_name: string; display_name: string; gst_hst_number: string | null; qst_number: string | null; neq: string | null; ctq_number: string | null;
+  address?: string | null; logo_url?: string | null;
+  /** What it runs: 'taxi', 'parcel' (deliveries) or both. */
+  services?: ServiceType[];
+}
+/** An operator in the portal list, with the markets where it runs taxis and/or deliveries. */
+export interface AdminOperator extends OperatorSettings {
+  services: ServiceType[];
+  markets: { market: string; name: string; taxi: boolean; parcel: boolean }[];
+}
+export interface AdminOperators {
+  operators: AdminOperator[];
+  /** Each market and the codes of its taxi and delivery operators (null = TransPo). */
+  markets: { market: string; name: string; taxi: string | null; parcel: string | null }[];
+}
+/** Add or change an operator. markets: where it runs its services (it replaces the operator there). */
+export type OperatorInput = Omit<OperatorSettings, 'code' | 'services'> & { services: ServiceType[]; markets?: string[]; reason?: string };
 export interface AdminMarket {
   id: string; market: string; jurisdiction_name: string; version: number; effective_from: string; created_at?: string;
   brand: MarketBrandSettings;
@@ -458,7 +516,10 @@ export interface AdminMarket {
   scheduling?: SchedulingSettings;
   /** Drivers in this market with their own GST/QST mode. */
   driver_tax_exceptions: number;
+  /** Taxi operator. */
   operator: OperatorSettings | null;
+  /** Delivery operator. */
+  parcel_operator?: OperatorSettings | null;
 }
 export interface AdminMarkets {
   markets: AdminMarket[];
@@ -477,6 +538,8 @@ export interface MarketPatch {
   dispatch?: Partial<DispatchSettings>;
   pickup_rules?: PickupRulesSettings;
   scheduling?: SchedulingSettings;
+  /** Who runs taxis and deliveries here (operator codes; null = TransPo). */
+  operators?: { taxi?: string | null; parcel?: string | null };
   reason?: string;
 }
 /**
@@ -499,7 +562,7 @@ export interface SettingsChange {
 }
 export interface PlatformFeeReport {
   period: string;
-  summary: { market: string; operator_code: string | null; service_type: ServiceType; trips: number; charged_cents: number; refunded_cents: number; fee_cents: number; fee_net_cents: number; paid_out_cents: number }[];
+  summary: { market: string; operator_code: string | null; operator_name?: string | null; service_type: ServiceType; trips: number; charged_cents: number; refunded_cents: number; fee_cents: number; fee_net_cents: number; paid_out_cents: number }[];
   total: { trips: number; charged_cents: number; fee_cents: number; fee_net_cents: number };
   detail: QuebecReport;
 }
@@ -514,6 +577,8 @@ export interface AccountingDrivers { from: string; to: string; drivers: ({ drive
 export interface AccountingStatement extends ReturnType<typeof driverStatement> {
   from: string; to: string;
   driver: { id: string; full_name: string | null; phone: string | null; email: string | null; gst_hst_number: string | null; qst_number: string | null };
+  /** Companies the driver drove for in the period, under their legal names. */
+  operators?: { code: string; legal_name: string; address: string | null; gst_hst_number: string | null; qst_number: string | null; neq: string | null; ctq_number: string | null }[];
   quick_method: { gst_cents: number; qst_cents: number } | null;
 }
 export interface AccountingLedger { from: string; to: string; entries: LedgerEntry[]; count: number }
@@ -711,8 +776,25 @@ export interface AdminPerson {
   driver_id: string | null; staff_role: StaffRole | null;
   /** As a rider. */
   trips: number; last_trip_at: string | null; charged_cents: number; cancelled: number;
+  /** Of those trips: taxi rides and parcels sent (null from older servers). */
+  taxi_trips?: number; parcel_trips?: number;
   /** Given by drivers to this person as a customer. */
   rating?: RatingSummary;
+}
+
+/** Driver earnings for one period of one service. Card = paid to the driver through Stripe (tips included). */
+export interface EarningsPeriod { trips: number; card_cents: number; cash_cents: number }
+/** Driver: taxi rides and deliveries apart, as they can be paid from two separate Stripe accounts. */
+export interface DriverEarnings {
+  separate_accounts: boolean;
+  services: {
+    service: 'taxi' | 'parcel';
+    stripe_account: StripeAccountKey | null;
+    account_label: string | null;
+    today: EarningsPeriod; week: EarningsPeriod; month: EarningsPeriod;
+    /** All time: sent to the bank, and waiting for payout setup. */
+    sent_cents: number; held_cents: number;
+  }[];
 }
 
 export interface PayoutStatus {
@@ -750,6 +832,8 @@ export type DriverAccountStatus = 'pending_review' | 'approved' | 'suspended';
 
 export interface AdminDriver {
   id: string;
+  /** Completed taxi rides and deliveries (null from older servers). */
+  taxi_trips?: number; parcel_trips?: number;
   /** Driver ID: fleet / roof-light number (show with driverNumber()). */
   fleet_number?: number | null;
   full_name: string | null;
@@ -1253,6 +1337,16 @@ export function createClient(opts: ClientOptions = {}) {
       return call(`/v1/trips/${id}/meter`);
     },
     /** Rider: company accounts this rider may bill rides to (TripRequest.bill_to). */
+    /** Is the promo code good for this kind of ride; with the estimate's total and TransPo's fee, about how much off. */
+    checkPromo(req: { code: string; service_type: 'taxi' | 'parcel'; total_cents?: number; fee_cents?: number }): Promise<PromoInfo> {
+      if (demo) {
+        const code = req.code.trim().toUpperCase();
+        if (code !== 'DEMO10') return Promise.reject(new ApiError(404, 'promo_not_found'));
+        const est = req.total_cents != null && req.fee_cents != null ? Math.min(Math.round(req.total_cents * 0.1), req.fee_cents) : null;
+        return Promise.resolve({ code, description: '10 %', kind: 'percent', value: 10, max_discount_cents: null, service_type: null, ends_at: null, estimated_discount_cents: est });
+      }
+      return call('/v1/promos/check', { method: 'POST', body: JSON.stringify(req) });
+    },
     businessAccounts(): Promise<{ accounts: RiderBusinessAccount[] }> {
       return demo ? Promise.resolve({ accounts: [] }) : call('/v1/business/me');
     },
@@ -1489,6 +1583,17 @@ export function createClient(opts: ClientOptions = {}) {
       receipt(tripId: string): Promise<Receipt> {
         return call(`/v1/trips/${tripId}/receipt`);
       },
+      /** Driver: earnings of today, this week and this month, taxi rides and deliveries apart. */
+      earnings(): Promise<DriverEarnings> {
+        if (demo) {
+          const p = (trips: number, card_cents: number, cash_cents: number): EarningsPeriod => ({ trips, card_cents, cash_cents });
+          return Promise.resolve({ separate_accounts: true, services: [
+            { service: 'taxi', stripe_account: 'taxi', account_label: null, today: p(4, 6120, 1850), week: p(23, 35480, 9200), month: p(61, 92750, 24100), sent_cents: 81300, held_cents: 0 },
+            { service: 'parcel', stripe_account: 'parcel', account_label: null, today: p(2, 1840, 0), week: p(9, 8260, 0), month: p(17, 15420, 0), sent_cents: 12600, held_cents: 0 },
+          ] });
+        }
+        return call('/v1/drivers/me/earnings');
+      },
       /** Driver: payout account and earnings status. */
       payouts(account?: StripeAccountKey): Promise<PayoutStatus> {
         if (demo) return Promise.resolve({ account: null, ready: false, held_cents: 0, sent_cents: 0 });
@@ -1603,6 +1708,14 @@ export function createClient(opts: ClientOptions = {}) {
         call<{ trip_id: string; status: TripStatusName; driver_id: string | null }>(`/v1/admin/trips/${tripId}/cancel`, { method: 'POST', body: JSON.stringify({ reason }) }),
       /** Support: people by phone (as typed), email, name or id. */
       people: (q: string) => call<AdminPerson[]>(`/v1/admin/riders?q=${encodeURIComponent(q)}`),
+      /** Customers list: everyone, taxi riders or delivery clients, optionally narrowed by a search. */
+      customers: (p: { service?: 'taxi' | 'parcel'; q?: string } = {}) => {
+        const qs = new URLSearchParams();
+        if (p.service) qs.set('service', p.service);
+        if (p.q && p.q.trim().length >= 2) qs.set('q', p.q.trim());
+        const s = qs.toString();
+        return call<AdminPerson[]>(`/v1/admin/riders${s ? `?${s}` : ''}`);
+      },
       /** Trips with an open card dispute (chargeback). */
       disputes: () => call<AdminTripRow[]>('/v1/admin/disputes'),
       /** Payments, driver transfers and refunds of one trip. */
@@ -1630,7 +1743,11 @@ export function createClient(opts: ClientOptions = {}) {
       /** Start a market for a jurisdiction (TransPo brand, default fee). */
       createMarket: (jurisdiction_code: string, reason?: string) =>
         call<{ id: string; version: number }>('/v1/admin/markets', { method: 'POST', body: JSON.stringify({ jurisdiction_code, reason }) }),
-      updateOperator: (code: string, o: Omit<OperatorSettings, 'code'> & { reason?: string }) =>
+      /** Every taxi and delivery operator, with the markets it runs. */
+      operators: () => call<AdminOperators>('/v1/admin/operators'),
+      /** Add an operator (legal name, address, GST/QST, logo, services, markets). */
+      createOperator: (o: OperatorInput) => call<OperatorSettings>('/v1/admin/operators', { method: 'POST', body: JSON.stringify(o) }),
+      updateOperator: (code: string, o: (Omit<OperatorSettings, 'code'> | OperatorInput) & { reason?: string }) =>
         call<OperatorSettings>(`/v1/admin/operators/${encodeURIComponent(code)}`, { method: 'PUT', body: JSON.stringify(o) }),
       /** New version of a tariff from now on (taxi meter / parcel price). */
       updateTariff: (id: string, t: TariffPatch) =>
@@ -1666,6 +1783,17 @@ export function createClient(opts: ClientOptions = {}) {
         },
       },
       /** Business accounts: companies that order taxis for employees or customers, billed monthly. */
+      /** Promo codes: admins create and turn off; the discount never goes over TransPo's fee on a ride. */
+      promos: {
+        list: () => call<{ promos: AdminPromo[]; batches: AdminPromoBatch[] }>('/v1/admin/promos'),
+        create: (b: PromoInput) => call<AdminPromo>('/v1/admin/promos', { method: 'POST', body: JSON.stringify(b) }),
+        update: (id: string, b: Partial<Omit<PromoInput, 'code' | 'kind'>>) => call<AdminPromo>(`/v1/admin/promos/${id}`, { method: 'PATCH', body: JSON.stringify(b) }),
+        /** Make `count` random unique codes with the same discount; returns them (also as CSV with batchCsv). */
+        createBatch: (b: PromoBatchInput) => call<{ batch: { id: string; name: string }; codes: string[] }>('/v1/admin/promo-batches', { method: 'POST', body: JSON.stringify(b) }),
+        updateBatch: (id: string, b: { active?: boolean; ends_at?: string | null }) => call<{ id: string; updated: number }>(`/v1/admin/promo-batches/${id}`, { method: 'PATCH', body: JSON.stringify(b) }),
+        /** The batch's codes as CSV (code, discount, service, end date, used, active), to email one per person. */
+        batchCsv: async (id: string) => (await call<{ csv: string }>(`/v1/admin/promo-batches/${id}/codes?format=csv`)).csv,
+      },
       business: {
         list: () => call<{ accounts: AdminBusinessAccount[] }>('/v1/admin/business-accounts'),
         get: (id: string) => call<AdminBusinessAccount & { members_list: BusinessMember[] }>(`/v1/admin/business-accounts/${id}`),

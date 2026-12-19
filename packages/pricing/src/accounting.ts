@@ -36,6 +36,8 @@ export interface LedgerEntry {
   /** Market code (CA-QC, CA-ON-OTTAWA...) or 'default'. */
   market: string;
   operator_code: string | null;
+  /** The operator's legal name (shown instead of the code). */
+  operator_name?: string | null;
   driver_id: string | null;
   driver_name: string | null;
   tax_remitter: TaxRemitter;
@@ -69,6 +71,8 @@ export interface LedgerEntry {
   absorbed_cents: number;
   /** Payouts: sent to the driver's Stripe account (+), reversed (-). Held and failed payouts are still owed. */
   paid_out_cents: number;
+  /** Promo code discount on a charge (+, refunds -): paid by TransPo, the driver's share doesn't change. */
+  promo_cents: number;
 }
 
 // ---------------------------------------------------------------------------------------------- building
@@ -77,6 +81,8 @@ export interface LedgerEntry {
 export interface ChargeParts {
   fare_cents: number; reg_fees_cents: number; fare_tax: TaxAmounts; fee_tax: TaxAmounts; tip_cents: number;
   platform_fee_cents: number; platform_fee_tax: TaxAmounts;
+  /** Promo code discount taken off what the rider paid (TransPo's cost). */
+  promo_cents?: number;
 }
 
 /**
@@ -124,15 +130,17 @@ export function scaleParts(p: ChargeParts, ratio: number, targetGross: number): 
   const out: ChargeParts = {
     fare_cents: 0, reg_fees_cents: r(p.reg_fees_cents), fare_tax: rt(p.fare_tax), fee_tax: rt(p.fee_tax), tip_cents: r(p.tip_cents),
     platform_fee_cents: r(p.platform_fee_cents), platform_fee_tax: rt(p.platform_fee_tax),
+    ...(p.promo_cents ? { promo_cents: r(p.promo_cents) } : {}),
   };
-  out.fare_cents = targetGross - out.reg_fees_cents - taxSum(out.fare_tax) - taxSum(out.fee_tax) - out.tip_cents;
+  out.fare_cents = targetGross - out.reg_fees_cents - taxSum(out.fare_tax) - taxSum(out.fee_tax) - out.tip_cents + (out.promo_cents ?? 0);
   return out;
 }
 
-export const grossOf = (p: ChargeParts) => p.fare_cents + p.reg_fees_cents + taxSum(p.fare_tax) + taxSum(p.fee_tax) + p.tip_cents;
+/** What the rider paid: the price less any promo discount. */
+export const grossOf = (p: ChargeParts) => p.fare_cents + p.reg_fees_cents + taxSum(p.fare_tax) + taxSum(p.fee_tax) + p.tip_cents - (p.promo_cents ?? 0);
 
-type Base = Pick<LedgerEntry, 'trip_id' | 'service_type' | 'market' | 'operator_code' | 'driver_id' | 'driver_name' | 'tax_remitter' | 'stripe_account'>;
-const zero = { gross_cents: 0, fare_cents: 0, reg_fees_cents: 0, fare_tax: noTax(), fee_tax: noTax(), tip_cents: 0, platform_fee_cents: 0, platform_fee_tax: noTax(), driver_cents: 0, absorbed_cents: 0, paid_out_cents: 0 };
+type Base = Pick<LedgerEntry, 'trip_id' | 'service_type' | 'market' | 'operator_code' | 'operator_name' | 'driver_id' | 'driver_name' | 'tax_remitter' | 'stripe_account'>;
+const zero = { gross_cents: 0, fare_cents: 0, reg_fees_cents: 0, fare_tax: noTax(), fee_tax: noTax(), tip_cents: 0, platform_fee_cents: 0, platform_fee_tax: noTax(), driver_cents: 0, absorbed_cents: 0, paid_out_cents: 0, promo_cents: 0 };
 
 /** A captured payment as a ledger entry. */
 export function chargeEntry(base: Base, e: { id: string; at: string; day: string; payment_kind: PaymentKind; status: string; stripe_id: string | null; parts: ChargeParts }): LedgerEntry {
@@ -141,6 +149,7 @@ export function chargeEntry(base: Base, e: { id: string; at: string; day: string
     ...base, ...zero, id: `charge:${e.id}`, at: e.at, day: e.day, kind: 'charge', payment_kind: e.payment_kind, status: e.status, stripe_id: e.stripe_id,
     gross_cents: grossOf(p), fare_cents: p.fare_cents, reg_fees_cents: p.reg_fees_cents, fare_tax: p.fare_tax, fee_tax: p.fee_tax, tip_cents: p.tip_cents,
     platform_fee_cents: p.platform_fee_cents, platform_fee_tax: p.platform_fee_tax, driver_cents: driverPart(p, base.tax_remitter),
+    promo_cents: p.promo_cents ?? 0,
   };
 }
 
@@ -157,7 +166,7 @@ export function refundEntry(base: Base, e: { id: string; at: string; day: string
   return {
     ...base, ...zero, id: `refund:${e.id}`, at: e.at, day: e.day, kind: 'refund', payment_kind: e.payment_kind, status: e.status, stripe_id: e.stripe_id,
     gross_cents: -e.amount_cents, fare_cents: -p.fare_cents, reg_fees_cents: -p.reg_fees_cents, fare_tax: neg(p.fare_tax), fee_tax: neg(p.fee_tax), tip_cents: -p.tip_cents,
-    platform_fee_cents: -p.platform_fee_cents, platform_fee_tax: neg(p.platform_fee_tax),
+    platform_fee_cents: -p.platform_fee_cents, platform_fee_tax: neg(p.platform_fee_tax), promo_cents: -(p.promo_cents ?? 0),
     driver_cents: -e.reversal_cents, absorbed_cents: driverShare - e.reversal_cents,
   };
 }
@@ -193,13 +202,15 @@ export interface SummaryRow {
   charged_cents: number; refunded_cents: number; net_sales_cents: number;
   fare_cents: number; reg_fees_cents: number; gst_cents: number; qst_cents: number; hst_cents: number; tips_cents: number;
   platform_fee_cents: number; platform_fee_tax_cents: number; absorbed_cents: number;
+  /** Promo code discounts TransPo paid (comes off its net revenue). */
+  promo_cents: number;
   driver_earned_cents: number; paid_out_cents: number; held_cents: number; failed_cents: number;
-  /** TransPo's own revenue: platform fee after refunds, less refunds it absorbed (before Stripe's fees). */
+  /** TransPo's own revenue: platform fee after refunds, less refunds it absorbed and promo discounts (before Stripe's fees). */
   transpo_net_cents: number;
 }
 
 const SUM_KEYS = ['trips', 'charged_cents', 'refunded_cents', 'net_sales_cents', 'fare_cents', 'reg_fees_cents', 'gst_cents', 'qst_cents', 'hst_cents', 'tips_cents',
-  'platform_fee_cents', 'platform_fee_tax_cents', 'absorbed_cents', 'driver_earned_cents', 'paid_out_cents', 'held_cents', 'failed_cents', 'transpo_net_cents'] as const;
+  'platform_fee_cents', 'platform_fee_tax_cents', 'absorbed_cents', 'promo_cents', 'driver_earned_cents', 'paid_out_cents', 'held_cents', 'failed_cents', 'transpo_net_cents'] as const;
 
 function emptyRow(period: string): SummaryRow {
   return Object.fromEntries([['period', period], ...SUM_KEYS.map((k) => [k, 0])]) as unknown as SummaryRow;
@@ -231,7 +242,8 @@ function addEntry(r: SummaryRow, e: LedgerEntry, trips: Set<string>) {
     r.gst_cents += e.fare_tax.GST + e.fee_tax.GST; r.qst_cents += e.fare_tax.QST + e.fee_tax.QST; r.hst_cents += e.fare_tax.HST + e.fee_tax.HST;
     r.platform_fee_cents += e.platform_fee_cents; r.platform_fee_tax_cents += taxSum(e.platform_fee_tax);
     r.absorbed_cents += e.absorbed_cents; r.driver_earned_cents += e.driver_cents;
-    r.transpo_net_cents += e.platform_fee_cents - e.absorbed_cents;
+    r.promo_cents += e.promo_cents;
+    r.transpo_net_cents += e.platform_fee_cents - e.absorbed_cents - e.promo_cents;
   } else if (e.kind === 'payout') {
     if (e.status === 'sent') r.paid_out_cents += e.paid_out_cents;
     else if (e.status === 'held') r.held_cents += e.paid_out_cents;
@@ -332,6 +344,7 @@ export const ACCOUNTS = {
   regFees: { code: '2300', fr: 'Redevance à remettre', en: 'Regulatory fees payable' },
   revenue: { code: '4000', fr: 'Revenus – frais de plateforme', en: 'Platform fee revenue' },
   absorbed: { code: '5100', fr: 'Remboursements assumés par TransPo', en: 'Refunds absorbed by TransPo' },
+  promotions: { code: '5200', fr: 'Promotions (codes promo)', en: 'Promotions (promo codes)' },
 } satisfies Record<string, Account>;
 
 export interface JournalLine { day: string; ref: string; trip_id: string; account: Account; debit_cents: number; credit_cents: number; memo: string }
@@ -357,6 +370,7 @@ export function journal(entries: LedgerEntry[]): JournalLine[] {
         lines.push([ACCOUNTS[c], transpoTax]);
       }
       if (e.absorbed_cents) lines.push([ACCOUNTS.absorbed, -e.absorbed_cents]);
+      if (e.promo_cents) lines.push([ACCOUNTS.promotions, -e.promo_cents]);
     } else {
       if (e.kind === 'payout' && e.status !== 'sent') continue;
       lines.push([ACCOUNTS.drivers, -e.paid_out_cents]);
@@ -464,7 +478,7 @@ export function ledgerCsv(entries: LedgerEntry[]): string {
     ['date', 'id', 'type', 'paiement', 'statut', 'course', 'service', 'marche', 'exploitant', 'chauffeur', 'qui_remet_taxes', 'stripe',
       'montant_carte', 'course_avant_taxes', 'redevance', 'tps', 'tvq', 'tvh', 'tps_redevance', 'tvq_redevance', 'pourboire',
       'frais_transpo', 'tps_frais_transpo', 'tvq_frais_transpo', 'tvh_frais_transpo', 'part_chauffeur', 'assume_par_transpo', 'verse_au_chauffeur', 'compte_stripe'],
-    ...entries.map((e) => [e.day, e.id, e.kind, e.payment_kind, e.status, e.trip_id, e.service_type, e.market, e.operator_code, e.driver_name, e.tax_remitter, e.stripe_id,
+    ...entries.map((e) => [e.day, e.id, e.kind, e.payment_kind, e.status, e.trip_id, e.service_type, e.market, e.operator_name ?? e.operator_code, e.driver_name, e.tax_remitter, e.stripe_id,
       dollars(e.gross_cents), dollars(e.fare_cents), dollars(e.reg_fees_cents), dollars(e.fare_tax.GST), dollars(e.fare_tax.QST), dollars(e.fare_tax.HST),
       dollars(e.fee_tax.GST), dollars(e.fee_tax.QST), dollars(e.tip_cents), dollars(e.platform_fee_cents),
       dollars(e.platform_fee_tax.GST), dollars(e.platform_fee_tax.QST), dollars(e.platform_fee_tax.HST), dollars(e.driver_cents), dollars(e.absorbed_cents), dollars(e.paid_out_cents), e.stripe_account ?? 'taxi']),
@@ -481,7 +495,7 @@ export function journalCsv(lines: JournalLine[]): string {
 export function summaryCsv(s: { rows: SummaryRow[]; total: SummaryRow }): string {
   return csv([
     ['periode', 'courses', 'facture', 'rembourse', 'ventes_nettes', 'courses_avant_taxes', 'redevance', 'tps', 'tvq', 'tvh', 'pourboires',
-      'frais_transpo', 'taxes_sur_frais_transpo', 'assume_par_transpo', 'gagne_par_chauffeurs', 'verse', 'retenu', 'echoue', 'revenu_net_transpo'],
+      'frais_transpo', 'taxes_sur_frais_transpo', 'assume_par_transpo', 'promotions', 'gagne_par_chauffeurs', 'verse', 'retenu', 'echoue', 'revenu_net_transpo'],
     ...[...s.rows, s.total].map((r) => [r.period, r.trips, ...SUM_KEYS.slice(1).map((k) => dollars(r[k] as number))]),
   ]);
 }

@@ -28,6 +28,7 @@ import { registerAdminLive } from './admin-live';
 import { registerPayoutsReport } from './payouts-report';
 import { registerAccounting } from './accounting';
 import { registerBusiness } from './business';
+import { registerPromos } from './promos';
 import { registerAdminDispatch } from './admin-dispatch';
 import { purgeExpiredAccounts, registerAccountDeletion, retryPendingExternal } from './account-deletion';
 import { storeFromEnv, type ObjectStore } from './storage';
@@ -483,6 +484,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   });
   registerAdminDispatch(app, { db: opts.db, hub: live.hub, dispatcher: live.dispatcher, payments });
   registerBusiness(app, { db: opts.db });
+  registerPromos(app, { db: opts.db });
   const scheduled = registerScheduled(app, { db: opts.db, hub: live.hub, dispatcher: live.dispatcher, notifier: notifier ?? undefined, payments, createTrip: v2.createTrip });
   registerConsents(app, { db: opts.db });
 
@@ -639,7 +641,10 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
               count(p.*) FILTER (WHERE p.verified_status = 'verified')::int AS documents_verified,
               count(p.*) FILTER (WHERE p.verified_status = 'pending')::int  AS documents_pending,
               count(p.*) FILTER (WHERE p.verified_status = 'rejected')::int AS documents_rejected,
-              ${driverRatingSql('d.id')} AS rating
+              ${driverRatingSql('d.id')} AS rating,
+              -- Completed work by service, so staff can tell taxi drivers from couriers.
+              (SELECT count(*) FROM trips t WHERE t.driver_id = d.id AND t.status = 'completed' AND t.service_type = 'taxi')::int AS taxi_trips,
+              (SELECT count(*) FROM trips t WHERE t.driver_id = d.id AND t.status = 'completed' AND t.service_type = 'parcel')::int AS parcel_trips
          FROM drivers d JOIN users u ON u.id = d.user_id
          LEFT JOIN driver_permits p ON p.driver_id = d.id
         WHERE ($1::text IS NULL OR d.status = $1)
@@ -735,6 +740,8 @@ export function publicBrand(m: MarketSettings) {
     ...m.brand,
     powered_by_fr: poweredByLine(m.brand, 'fr'),
     powered_by_en: poweredByLine(m.brand, 'en'),
-    operator_name: m.operator?.display_name ?? null,
+    /** Legal names of the companies running taxis and deliveries here (null = TransPo). */
+    operator_name: m.operator?.legal_name ?? null,
+    parcel_operator_name: m.parcel_operator?.legal_name ?? null,
   };
 }

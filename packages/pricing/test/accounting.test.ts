@@ -40,6 +40,27 @@ describe('ledger entries', () => {
     }
   });
 
+  it('a promo code: the card pays less, the driver share is the same, TransPo pays it and the journal balances', () => {
+    for (const r of ['driver', 'agent'] as const) {
+      const { share, parts } = settled(r);
+      const promo = Math.min(500, q.driver_payout.platform_fee_cents);
+      const b = base(r);
+      const e = chargeEntry(b, { id: 'p2', at: '2026-12-08T20:00:00Z', day: '2026-12-08', payment_kind: 'fare', status: 'captured', stripe_id: 'ch_2', parts: { ...parts, promo_cents: promo } });
+      expect(e.gross_cents).toBe(q.total_cents - promo);
+      expect(e.driver_cents).toBe(share.amount_cents);
+      expect(e.promo_cents).toBe(promo);
+      const j = journal([e]);
+      expect(j.reduce((s, l) => s + l.debit_cents - l.credit_cents, 0)).toBe(0);
+      expect(j.find((l) => l.account.code === '5200')?.debit_cents).toBe(promo);
+      const sum = summarize([e], 'day').total;
+      expect(sum.transpo_net_cents).toBe(q.driver_payout.platform_fee_cents - promo);
+      // A full refund of a promo ride gives back what the card paid, and the promo cost with it.
+      const back = refundEntry(b, { id: 'r2', at: '2026-12-09T15:00:00Z', day: '2026-12-09', payment_kind: 'fare', status: 'succeeded', stripe_id: 're_2', amount_cents: e.gross_cents, reversal_cents: share.amount_cents, charge: { ...parts, promo_cents: promo } });
+      expect(back.promo_cents).toBe(-promo);
+      expect(journal([back]).reduce((s, l) => s + l.debit_cents - l.credit_cents, 0)).toBe(0);
+    }
+  });
+
   it('a partial refund takes back the same share of every part, and the journal always balances', () => {
     const { parts, share } = settled('driver');
     const b = base('driver');

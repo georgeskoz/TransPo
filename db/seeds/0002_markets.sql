@@ -10,8 +10,8 @@ INSERT INTO operators (code, legal_name, display_name)
 VALUES ('PRO_TAXI', 'Pro Taxi', 'Pro Taxi')
 ON CONFLICT (code) DO NOTHING;
 
-INSERT INTO market_settings (jurisdiction_id, version, operator_code, brand, platform_fee, receipt, inspection)
-SELECT id, 1, 'PRO_TAXI',
+INSERT INTO market_settings (jurisdiction_id, version, operator_code, parcel_operator_code, brand, platform_fee, receipt, inspection)
+SELECT id, 1, 'PRO_TAXI', 'PRO_TAXI',
   '{"name":"Pro Taxi","tagline_fr":"Le taxi de Gatineau","tagline_en":"Gatineau''s taxi","powered_by":true,"logo_url":null,"color":"#F2B705"}',
   '{"taxi":{"rate":0.25,"flat_cents":0},"parcel":{"rate":0.25,"flat_cents":0},"placeholder":false}',
   '{"show_operator":true}',

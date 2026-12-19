@@ -31,6 +31,8 @@ export interface LiveTrip {
   /** Ordered for someone else: who rides. The driver also gets the phone number, to call or text them. */
   passenger_contact?: { name: string | null; phone: string | null };
   /** Taxi party size booked, when the rider gave one (5+ = larger vehicle). */
+  /** The rider's note for the driver (taxi). */
+  rider_note?: string;
   passengers?: number;
   /** Billed to a company account (monthly invoice): the driver takes no payment. reference: rider side only. */
   billed_to?: { name: string; reference?: string | null };

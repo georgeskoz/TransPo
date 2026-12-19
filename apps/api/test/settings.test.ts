@@ -262,6 +262,47 @@ describe.skipIf(!url)('admin settings (PostGIS)', () => {
     expect(after).toMatchObject({ id: ok.json().id, min_fare_cents: 500, per_km_cents: 110, max_surge_multiplier: 1.8, version: 2 });
   });
 
+  it('adds a taxi/delivery operator from the portal, puts it in a market, shows its legal name', async () => {
+    const post = (payload: object) => app.inject({ method: 'POST', url: '/v1/admin/operators', payload, headers: h.admin });
+    const body = {
+      legal_name: 'Livraisons Ztest Inc.', display_name: 'Ztest Livraison', address: '1 rue Test, Gatineau (Québec)',
+      gst_hst_number: '123456789 RT 0001', qst_number: '1234567890TQ0001', neq: '', ctq_number: '', logo_url: '',
+      services: ['taxi', 'parcel'], markets: [MARKET], reason: 'nouvel exploitant',
+    };
+    let code = '';
+    try {
+      expect((await post({ ...body, markets: ['CA-NOWHERE'] })).statusCode).toBe(400);
+      const res = await post(body);
+      expect(res.statusCode).toBe(201);
+      code = res.json().code;
+      expect(res.json()).toMatchObject({ legal_name: 'Livraisons Ztest Inc.', gst_hst_number: '123456789RT0001', address: '1 rue Test, Gatineau (Québec)', logo_url: null });
+      // The same legal name twice is refused (double click).
+      expect((await post(body)).statusCode).toBe(409);
+
+      const list = (await get('/v1/admin/operators')).json();
+      expect(list.operators.find((o: any) => o.code === code).markets).toEqual([expect.objectContaining({ market: MARKET, taxi: true, parcel: true })]);
+      let m = await repo.marketForChain(await repo.chainForCode(MARKET), new Date());
+      expect(m.operator?.legal_name).toBe('Livraisons Ztest Inc.');
+      expect(m.parcel_operator?.address).toBe('1 rue Test, Gatineau (Québec)');
+
+      // Deliveries only: it leaves the taxi side of the market.
+      const upd = await put(`/v1/admin/operators/${code}`, { ...body, services: ['parcel'], markets: undefined });
+      expect(upd.statusCode).toBe(200);
+      m = await repo.marketForChain(await repo.chainForCode(MARKET), new Date());
+      expect(m.operator).toBeNull();
+      expect(m.parcel_operator?.code).toBe(code);
+      const log = (await get(`/v1/admin/settings/changes?target=${MARKET}`)).json().changes.filter((c: any) => c.area === 'operator');
+      expect(log[0]).toMatchObject({ before: { taxi: code, parcel: code }, after: { taxi: null, parcel: code } });
+    } finally {
+      if (code) {
+        await db.query(`UPDATE market_settings SET operator_code = NULL WHERE operator_code = $1`, [code]);
+        await db.query(`UPDATE market_settings SET parcel_operator_code = NULL WHERE parcel_operator_code = $1`, [code]);
+        await db.query(`DELETE FROM settings_changes WHERE target = $1`, [code]);
+        await db.query(`DELETE FROM operators WHERE code = $1`, [code]);
+      }
+    }
+  });
+
   it('edits the operator and logs every change with who and why', async () => {
     await db.query(`INSERT INTO operators (code, legal_name, display_name) VALUES ('ZTEST_OP', 'Taxi Test Inc.', 'Taxi Test') ON CONFLICT (code) DO NOTHING`);
     try {

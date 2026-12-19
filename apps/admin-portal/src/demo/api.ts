@@ -3,12 +3,26 @@
  * the network, so every page works the same way it will against the real server. Changes (approve a
  * driver, edit a fee, refund) last until the page is reloaded.
  */
-import type { AdminDriverProfile, AdminTripPayments, OpsReport, PlatformFeeReport, QuebecBillingStatus, QuebecReport, QuebecReportKind, Receipt } from "@transpo/client";
+import type { AdminDriverProfile, AdminOperators, OperatorSettings, AdminTripPayments, OpsReport, PlatformFeeReport, QuebecBillingStatus, QuebecReport, QuebecReportKind, Receipt } from "@transpo/client";
 import { DEMO_STRIPE_ACCOUNTS, accountingRoute } from "./accounting";
 import { inspectionRoute } from "./inspections";
 import { changes, drivers, markets, permitPicture, permits, riders, STAFF_NAME, tariffs, trips, vehicles, type DemoTrip } from "./data";
 
 type Json = Record<string, unknown>;
+
+/** Operators added in demo mode (Pro Taxi first), and where each runs taxis and deliveries. */
+const DEMO_OPERATORS: OperatorSettings[] = [];
+function demoOperators(): AdminOperators {
+  for (const mk of markets) for (const o of [mk.operator, mk.parcel_operator]) if (o && !DEMO_OPERATORS.some((x) => x.code === o.code)) DEMO_OPERATORS.push(o);
+  return {
+    operators: DEMO_OPERATORS.map((o) => ({
+      ...o, services: o.services ?? ["taxi", "parcel"],
+      markets: markets.filter((mk) => mk.operator?.code === o.code || mk.parcel_operator?.code === o.code)
+        .map((mk) => ({ market: mk.market, name: mk.jurisdiction_name, taxi: mk.operator?.code === o.code, parcel: mk.parcel_operator?.code === o.code })),
+    })),
+    markets: markets.map((mk) => ({ market: mk.market, name: mk.jurisdiction_name, taxi: mk.operator?.code ?? null, parcel: mk.parcel_operator?.code ?? null })),
+  };
+}
 const ok = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const fail = (status: number, error: string, extra: Json = {}) => ok({ error, ...extra }, status);
 const later = () => new Promise((r) => setTimeout(r, 120 + Math.random() * 180));
@@ -102,6 +116,53 @@ const DEMO_BUSINESS: Json[] = [{
   id: "biz-1", name: "Hôtel Démo Gatineau", billing_email: "comptes@hotel-demo.invalid", billing_address: "25 rue Laurier, Gatineau", gst_number: null, qst_number: null,
   monthly_limit_cents: 300000, require_reference: true, active: true, notes: null, created_at: new Date().toISOString(), members: 1, month_spent_cents: 5430,
 }];
+/** Promo codes (sample: a welcome code used a few times). */
+const DEMO_PROMOS: Json[] = [{
+  id: "promo-1", code: "BIENVENUE", description: "10 % sur la première course", kind: "percent", value: 10, max_discount_cents: 1000, service_type: "taxi",
+  starts_at: null, ends_at: null, max_uses: 500, per_rider_limit: 1, active: true, created_at: new Date().toISOString(), uses: 12, given_cents: 2875,
+}];
+const DEMO_BATCHES: (Json & { codes: string[] })[] = [];
+const demoCode = (prefix = "") => {
+  const abc = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const r = Array.from({ length: 8 }, () => abc[Math.floor(Math.random() * abc.length)]).join("");
+  return prefix ? `${prefix}-${r}` : r;
+};
+function promosRoute(method: string, p: string, body: Json): Response | null {
+  if (p === "/v1/admin/promo-batches" && method === "POST") {
+    const prefix = String(body.prefix ?? "").toUpperCase();
+    const codes = new Set<string>();
+    while (codes.size < Number(body.count)) codes.add(demoCode(prefix));
+    const b = { max_discount_cents: null, service_type: null, starts_at: null, ends_at: null, max_uses: 1, per_rider_limit: 1, description: null, ...body,
+      prefix: prefix || null, id: `batch-${Date.now()}`, size: codes.size, created_at: new Date().toISOString(), active: true, used_codes: 0, given_cents: 0, codes: [...codes] };
+    DEMO_BATCHES.unshift(b); return ok({ batch: { id: b.id, name: body.name }, codes: b.codes });
+  }
+  const bm = /^\/v1\/admin\/promo-batches\/([^/]+)(\/codes)?$/.exec(p);
+  if (bm) {
+    const b = DEMO_BATCHES.find((x) => x.id === bm[1]);
+    if (!b) return fail(404, "promo_batch_not_found");
+    if (!bm[2]) { Object.assign(b, body); return ok({ id: b.id, updated: b.size }); }
+    const disc = b.kind === "percent" ? `${b.value}%` : `$${(Number(b.value) / 100).toFixed(2)}`;
+    const svc = b.service_type === "taxi" ? "taxi" : b.service_type === "parcel" ? "delivery" : "taxi+delivery";
+    const csv = ["code,discount,max_discount,service,ends,used,active", ...b.codes.map((c) => `${c},${disc},,${svc},,no,${b.active ? "yes" : "no"}`)].join("\n") + "\n";
+    return new Response(csv, { status: 200, headers: { "content-type": "text/csv; charset=utf-8" } });
+  }
+  if (p === "/v1/admin/promos") {
+    if (method === "POST") {
+      const code = String(body.code ?? "").trim().toUpperCase() || demoCode();
+      if (!body.code) body = { max_uses: 1, ...body };
+      if (DEMO_PROMOS.some((x) => x.code === code)) return fail(409, "promo_code_taken");
+      const a = { max_discount_cents: null, service_type: null, starts_at: null, ends_at: null, max_uses: null, per_rider_limit: 1, active: true, description: null, ...body, code, id: `promo-${Date.now()}`, created_at: new Date().toISOString(), uses: 0, given_cents: 0 };
+      DEMO_PROMOS.unshift(a); return ok(a);
+    }
+    return ok({ promos: DEMO_PROMOS, batches: DEMO_BATCHES.map(({ codes: _c, ...b }) => b) });
+  }
+  const m = /^\/v1\/admin\/promos\/([^/]+)$/.exec(p);
+  if (!m) return null;
+  const a = DEMO_PROMOS.find((x) => x.id === m[1]);
+  if (!a) return fail(404, "promo_not_found");
+  Object.assign(a, body); return ok(a);
+}
+
 function businessRoute(method: string, p: string, q: URLSearchParams, body: Json): Response | null {
   if (p === "/v1/admin/business-accounts") {
     if (method === "POST") { const a = { ...body, id: `biz-${Date.now()}`, active: true, members: 0, month_spent_cents: 0, require_reference: !!body.require_reference, created_at: new Date().toISOString() }; DEMO_BUSINESS.push(a); return ok(a); }
@@ -521,7 +582,13 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
     staffList.splice(i, 1);
     return ok({ ok: true });
   }
-  if (p === "/v1/admin/drivers") return ok(drivers.filter((d) => !q.get("status") || d.status === q.get("status")).map((d) => { const { vehicle: _v, market: _m, online: _o, ...rest } = d; return { ...rest, rating: driverRating(d) }; }));
+  if (p === "/v1/admin/drivers") {
+    const done = (id: string, s: string) => trips.filter((t) => t.driver_id === id && t.status === "completed" && t.service_type === s).length;
+    return ok(drivers.filter((d) => !q.get("status") || d.status === q.get("status")).map((d) => {
+      const { vehicle: _v, market: _m, online: _o, ...rest } = d;
+      return { ...rest, rating: driverRating(d), taxi_trips: done(d.id, "taxi"), parcel_trips: done(d.id, "parcel") };
+    }));
+  }
   if (p === "/v1/admin/ratings") {
     const lowDrivers = drivers.map((d) => ({ d, r: driverRating(d) })).filter((x) => x.r.low)
       .map(({ d, r }) => ({ id: d.id, full_name: d.full_name, phone: d.phone, status: d.status, average: r.average!, count: r.count, window_count: Math.min(50, r.count), low_count: driverRated(d).filter((x) => x.stars <= 2).length }));
@@ -578,6 +645,8 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
   if (p === "/v1/admin/disputes") return ok(trips.filter((t) => t.disputed).map(row));
   if ((m = /^\/v1\/admin\/trips\/([^/]+)\/(candidates|assign|redispatch|cancel)$/.exec(p))) return dispatchRoute(method, m[1]!, m[2]!, body);
   if (p === "/v1/admin/scheduled" || p.startsWith("/v1/admin/scheduled/")) return scheduledRoute(method, p, body);
+  const promos = p.startsWith("/v1/admin/promo") ? promosRoute(method, p, body) : null;
+  if (promos) return promos;
   const biz = p.startsWith("/v1/admin/business-accounts") ? businessRoute(method, p, q, body) : null;
   if (biz) return biz;
   if ((m = /^\/v1\/(?:admin\/)?trips\/([^/]+)(\/payments|\/refunds|\/receipt)?$/.exec(p))) {
@@ -597,11 +666,17 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
   }
   if (p === "/v1/admin/riders") {
     const s = (q.get("q") ?? "").toLowerCase().replace(/[\s()-]/g, "");
+    const service = q.get("service");
+    const count = (id: string, sv: string) => trips.filter((t) => t.rider_id === id && t.service_type === sv).length;
     const people = [
-      ...riders.map((r, i) => ({ ...r, rating: riderRating(i) })),
-      ...drivers.map((d, i) => ({ id: `u-${d.id}`, full_name: d.full_name, phone: d.phone, email: null, locale: "fr-CA", created_at: d.created_at, disabled_at: disabledUsers.get(`u-${d.id}`) ?? null, deleted_at: null, driver_id: d.id, staff_role: null, trips: i % 4, last_trip_at: null, charged_cents: 0, cancelled: 0 })),
+      ...riders.map((r, i) => ({ ...r, rating: riderRating(i), taxi_trips: count(r.id, "taxi"), parcel_trips: count(r.id, "parcel") })),
+      // Drivers show up only when searched for by name, phone...
+      ...(s ? drivers.map((d, i) => ({ id: `u-${d.id}`, full_name: d.full_name, phone: d.phone, email: null, locale: "fr-CA", created_at: d.created_at, disabled_at: disabledUsers.get(`u-${d.id}`) ?? null, deleted_at: null, driver_id: d.id, staff_role: null, trips: i % 4, last_trip_at: null, charged_cents: 0, cancelled: 0, taxi_trips: i % 4, parcel_trips: 0 })) : []),
     ];
-    return ok(people.filter((r) => [r.id, r.full_name, r.phone, r.email].join(" ").toLowerCase().replace(/[\s()-]/g, "").includes(s)));
+    return ok(people
+      .filter((r) => !service || (service === "taxi" ? r.taxi_trips : r.parcel_trips) > 0)
+      .filter((r) => s || !r.deleted_at)
+      .filter((r) => [r.id, r.full_name, r.phone, r.email].join(" ").toLowerCase().replace(/[\s()-]/g, "").includes(s)));
   }
   if ((m = /^\/v1\/admin\/users\/([^/]+)\/delete$/.exec(p))) {
     if (trips.some((t) => (t.rider_id === m![1] || `u-${t.driver_id}` === m![1]) && ["requested", "matched", "arrived", "in_progress", "picked_up"].includes(t.status))) {
@@ -655,11 +730,24 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
     changes.unshift({ id: `chg-${Date.now()}`, changed_at: new Date().toISOString(), changed_by: "demo-staff", changed_by_name: STAFF_NAME, area: m[2] ? "platform_fee" : (Object.keys(patch)[0] as "market") ?? "market", target: mk.market, before: null, after: patch, reason: (reason as string) ?? null });
     return ok({ id: mk.id, version: mk.version, changed: Object.keys(patch) });
   }
-  if ((m = /^\/v1\/admin\/operators\/([^/]+)$/.exec(p))) {
-    const mk = markets.find((x) => x.operator?.code === decodeURIComponent(m![1]!)); if (!mk) return fail(404, "not_found");
-    const { reason: _r, ...o } = body;
-    mk.operator = { ...mk.operator!, ...(o as object) };
-    return ok(mk.operator);
+  if (p === "/v1/admin/operators" && method === "GET") return ok(demoOperators());
+  const opPath = /^\/v1\/admin\/operators\/([^/]+)$/.exec(p);
+  if ((p === "/v1/admin/operators" && method === "POST") || opPath) {
+    m = opPath;
+    const { reason: _r, markets: where, ...o } = body as { reason?: string; markets?: string[] } & Record<string, unknown>;
+    const code = m ? decodeURIComponent(m[1]!) : String(o.legal_name ?? "OP").toUpperCase().replace(/[^A-Z0-9]+/g, "_").slice(0, 30);
+    const cur = DEMO_OPERATORS.find((x) => x.code === code);
+    if (m && !cur) return fail(404, "operator_not_found");
+    const op = { ...(cur ?? { code, services: ["taxi", "parcel"] }), ...o } as unknown as OperatorSettings;
+    if (cur) Object.assign(cur, op); else DEMO_OPERATORS.push(op);
+    const services = op.services ?? ["taxi", "parcel"];
+    const keep = where ?? markets.filter((mk) => mk.operator?.code === code || mk.parcel_operator?.code === code).map((mk) => mk.market);
+    for (const mk of markets) {
+      const want = keep.includes(mk.market);
+      if (want && services.includes("taxi")) mk.operator = op; else if (mk.operator?.code === code) mk.operator = null;
+      if (want && services.includes("parcel")) mk.parcel_operator = op; else if (mk.parcel_operator?.code === code) mk.parcel_operator = null;
+    }
+    return ok(op, m ? 200 : 201);
   }
   if (p === "/v1/admin/settings/changes") return ok({ changes: changes.slice(0, Number(q.get("limit") ?? 50)) });
 

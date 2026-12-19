@@ -1,7 +1,7 @@
 "use client";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  money, type AdminMarket, type AdminMarkets, type MarketPatch, type SettingsChange, type TariffRow, type TaxRemitterMode,
+  money, type AdminMarket, type AdminMarkets, type AdminOperator, type AdminOperators, type ServiceType, type MarketPatch, type SettingsChange, type TariffRow, type TaxRemitterMode,
 } from "@transpo/client";
 import { brandErrors, tariffEditErrors, type TariffEdit } from "@transpo/pricing";
 import { errorText, type StaffPaymentAccount } from "@transpo/client";
@@ -112,10 +112,10 @@ export default function SettingsPage() {
           <PickupRulesCard m={market} onSaved={done} onError={fail} />
           <SchedulingCard m={market} onSaved={done} onError={fail} />
           <BrandCard m={market} onSaved={done} onError={fail} />
-          {market.operator ? <OperatorCard m={market} onSaved={done} onError={fail} /> : null}
         </div>
       ) : null}
 
+      <OperatorsCard onSaved={done} onError={fail} />
       {tariffs ? <TariffsCard rows={tariffs} onSaved={done} onError={fail} /> : null}
       <StripeAccountsCard />
       {data ? <NewMarketCard data={data} onSaved={done} onError={fail} /> : null}
@@ -557,51 +557,142 @@ function BrandCard({ m, onSaved, onError }: CardProps) {
   );
 }
 
-function OperatorCard({ m, onSaved, onError }: CardProps) {
+type OperatorForm = {
+  legal_name: string; display_name: string; address: string; gst_hst_number: string; qst_number: string; neq: string; ctq_number: string;
+  logo_url: string; services: ServiceType[]; markets: string[];
+};
+const emptyOperator: OperatorForm = {
+  legal_name: "", display_name: "", address: "", gst_hst_number: "", qst_number: "", neq: "", ctq_number: "", logo_url: "", services: ["taxi"], markets: [],
+};
+
+/**
+ * Exploitants: every taxi and delivery company, shown under its legal name on receipts, driver
+ * statements and accounting. "Add operator" opens an empty form; each operator can be edited in place.
+ */
+function OperatorsCard({ onSaved, onError }: { onSaved: (msg: string) => Promise<void>; onError: (e: unknown) => void }) {
   const { t, x } = useFmt();
-  const o = m.operator!;
-  const init = {
-    legal_name: o.legal_name, display_name: o.display_name, gst_hst_number: o.gst_hst_number ?? "", qst_number: o.qst_number ?? "",
-    neq: o.neq ?? "", ctq_number: o.ctq_number ?? "",
-  };
+  const [data, setData] = useState<AdminOperators>();
+  const [editing, setEditing] = useState<string | "new">();
+  // The page passes a new onError each render: keep the latest without reloading every time.
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+  const load = useCallback(async () => {
+    try { setData(await adminClient().admin.operators()); } catch (e) { onErrorRef.current(e); }
+  }, []);
+  useEffect(() => { void load(); }, [load]);
+  const saved = async (msg: string) => { setEditing(undefined); await load(); await onSaved(msg); };
+  if (!data) return null;
+  const svc = (s: ServiceType) => (s === "taxi" ? t.common.taxi : t.common.parcel);
+  return (
+    <div className="card">
+      <h2>{x.operatorsTitle}</h2>
+      <p className="sub" style={{ marginBottom: 12 }}>{x.operatorsIntro}</p>
+      {data.operators.map((o) => editing === o.code ? (
+        <OperatorEditor key={o.code} data={data} op={o} onDone={saved} onCancel={() => setEditing(undefined)} onError={onError} />
+      ) : (
+        <div key={o.code} className="row" style={{ alignItems: "flex-start", justifyContent: "space-between", borderBottom: "1px solid var(--line, #e5e7eb)", padding: "8px 0" }}>
+          <div>
+            <strong>{o.legal_name}</strong>{o.display_name !== o.legal_name ? ` (${o.display_name})` : ""}
+            <div className="sub">{o.services.map(svc).join(" + ")}{o.address ? ` · ${o.address}` : ""}</div>
+            <div className="sub">
+              {[o.gst_hst_number ? `${x.gst} ${o.gst_hst_number}` : "", o.qst_number ? `${x.qst} ${o.qst_number}` : "", o.ctq_number ? `CTQ ${o.ctq_number}` : ""].filter(Boolean).join(" · ")}
+            </div>
+            <div className="sub">
+              {x.runsIn} {o.markets.length ? o.markets.map((m) => `${m.name} (${[m.taxi ? svc("taxi") : "", m.parcel ? svc("parcel") : ""].filter(Boolean).join(" + ")})`).join(", ") : x.noMarkets}
+            </div>
+          </div>
+          <button className="secondary" onClick={() => setEditing(o.code)} disabled={!!editing}>{t.common.edit}</button>
+        </div>
+      ))}
+      {editing === "new" ? (
+        <OperatorEditor data={data} onDone={saved} onCancel={() => setEditing(undefined)} onError={onError} />
+      ) : (
+        <div className="row" style={{ marginTop: 12 }}><button onClick={() => setEditing("new")} disabled={!!editing}>+ {x.addOperator}</button></div>
+      )}
+    </div>
+  );
+}
+
+function OperatorEditor({ data, op, onDone, onCancel, onError }: {
+  data: AdminOperators; op?: AdminOperator; onDone: (msg: string) => Promise<void>; onCancel: () => void; onError: (e: unknown) => void;
+}) {
+  const { t, x } = useFmt();
+  const init: OperatorForm = op ? {
+    legal_name: op.legal_name, display_name: op.display_name, address: op.address ?? "", gst_hst_number: op.gst_hst_number ?? "",
+    qst_number: op.qst_number ?? "", neq: op.neq ?? "", ctq_number: op.ctq_number ?? "", logo_url: op.logo_url ?? "",
+    services: op.services, markets: op.markets.map((m) => m.market),
+  } : emptyOperator;
   const [v, setV] = useState(init);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const errors = [
     ...(!v.legal_name.trim() ? [x.legalNameRequired] : []),
-    ...(v.gst_hst_number && !/^\d{9}\s?RT\s?\d{4}$/i.test(v.gst_hst_number) ? [x.gstFormat] : []),
-    ...(v.qst_number && !/^\d{10}\s?TQ\s?\d{4}$/i.test(v.qst_number) ? [x.qstFormat] : []),
-    ...(v.neq && !/^\d{10}$/.test(v.neq) ? [x.neqFormat] : []),
+    ...(!v.services.length ? [x.servicesRequired] : []),
+    ...(v.gst_hst_number && !/^\d{9}\s?RT\s?\d{4}$/i.test(v.gst_hst_number.trim()) ? [x.gstFormat] : []),
+    ...(v.qst_number && !/^\d{10}\s?TQ\s?\d{4}$/i.test(v.qst_number.trim()) ? [x.qstFormat] : []),
+    ...(v.neq && !/^\d{10}$/.test(v.neq.trim()) ? [x.neqFormat] : []),
+    ...(v.logo_url && !/^https:\/\/\S+$/.test(v.logo_url.trim()) ? [x.logoFormat] : []),
   ];
-  const dirty = JSON.stringify(v) !== JSON.stringify(init);
-  const text = (k: keyof typeof v, label: string) => (
-    <div className="field" style={{ flex: 1 }}><label htmlFor={`${o.code}-${k}`}>{label}</label>
-      <input id={`${o.code}-${k}`} value={v[k]} onChange={(e) => setV({ ...v, [k]: e.target.value })} /></div>
+  const id = op?.code ?? "new-operator";
+  const svc = (s: ServiceType) => (s === "taxi" ? t.common.taxi : t.common.parcel);
+  // Which operators this one would replace, per market and service.
+  const names = new Map(data.operators.map((o) => [o.code, o.legal_name]));
+  const replaced = data.markets.filter((m) => v.markets.includes(m.market)).flatMap((m) => v.services
+    .map((s) => ({ s, cur: m[s] }))
+    .filter(({ cur }) => cur && cur !== op?.code)
+    .map(({ s, cur }) => x.replaces(svc(s), m.name, names.get(cur!) ?? cur!)));
+  const text = (k: Exclude<keyof OperatorForm, "services" | "markets">, label: string, placeholder?: string) => (
+    <div className="field" style={{ flex: 1 }}><label htmlFor={`${id}-${k}`}>{label}</label>
+      <input id={`${id}-${k}`} value={v[k]} placeholder={placeholder} onChange={(e) => setV({ ...v, [k]: e.target.value })} /></div>
   );
+  const toggle = <T extends string>(list: T[], item: T, on: boolean) => (on ? [...list.filter((y) => y !== item), item] : list.filter((y) => y !== item));
   async function save() {
     setBusy(true);
+    const body = {
+      legal_name: v.legal_name.trim(), display_name: v.display_name.trim() || v.legal_name.trim(), address: v.address.trim() || null,
+      gst_hst_number: v.gst_hst_number.trim() || null, qst_number: v.qst_number.trim() || null, neq: v.neq.trim() || null,
+      ctq_number: v.ctq_number.trim() || null, logo_url: v.logo_url.trim() || null, services: v.services, markets: v.markets, reason: reason || undefined,
+    };
     try {
-      await adminClient().admin.updateOperator(o.code, { ...v, reason: reason || undefined });
-      await onSaved(x.operatorSaved(o.display_name));
+      if (op) {
+        await adminClient().admin.updateOperator(op.code, body);
+        await onDone(x.operatorSaved(body.legal_name));
+      } else {
+        await adminClient().admin.createOperator(body);
+        await onDone(x.operatorCreated(body.legal_name));
+      }
     } catch (e) { onError(e); } finally { setBusy(false); }
   }
   return (
-    <div className="card">
-      <h2>{x.operatorTitle(o.display_name)}</h2>
-      <div className="row">{text("legal_name", x.legalName)}{text("display_name", x.displayName)}</div>
-      <div className="row">{text("gst_hst_number", x.gst)}{text("qst_number", x.qst)}</div>
+    <div style={{ border: "1px solid var(--line, #e5e7eb)", borderRadius: 8, padding: 12, margin: "8px 0" }}>
+      <h3 style={{ marginTop: 0 }}>{op ? x.operatorTitle(op.legal_name) : x.newOperatorTitle}</h3>
+      <div className="row">{text("legal_name", x.legalName, "Pro Taxi Gatineau Inc.")}{text("display_name", x.displayName, "Pro Taxi")}</div>
+      <div className="row">{text("address", x.address)}</div>
+      <div className="row">{text("gst_hst_number", x.gst, "123456789RT0001")}{text("qst_number", x.qst, "1234567890TQ0001")}</div>
       <div className="row">{text("neq", x.neq)}{text("ctq_number", x.ctq)}</div>
+      <div className="row">{text("logo_url", x.logoUrl, "https://…")}</div>
+      <div className="row" style={{ marginBottom: 8 }}>
+        <strong>{x.services}</strong>
+        {(["taxi", "parcel"] as const).map((s) => (
+          <label key={s}><input type="checkbox" checked={v.services.includes(s)} onChange={(e) => setV({ ...v, services: toggle(v.services, s, e.target.checked) })} /> {svc(s)}</label>
+        ))}
+      </div>
+      <div className="row" style={{ marginBottom: 8, flexWrap: "wrap" }}>
+        <strong>{x.markets}</strong>
+        {data.markets.map((m) => (
+          <label key={m.market}><input type="checkbox" checked={v.markets.includes(m.market)} onChange={(e) => setV({ ...v, markets: toggle(v.markets, m.market, e.target.checked) })} /> {m.name}</label>
+        ))}
+      </div>
+      {replaced.map((r) => <p key={r} className="banner">{r}</p>)}
       {errors.map((e) => <p key={e} className="err">{e}</p>)}
-      {dirty ? (
-        <>
-          <Reason value={reason} onChange={setReason} />
-          <div className="row"><button onClick={save} disabled={busy || errors.length > 0}>{t.common.save}</button><button className="secondary" onClick={() => setV(init)}>{t.common.cancel}</button></div>
-        </>
-      ) : null}
+      <Reason value={reason} onChange={setReason} />
+      <div className="row">
+        <button onClick={save} disabled={busy || errors.length > 0}>{op ? t.common.save : x.addOperator}</button>
+        <button className="secondary" onClick={onCancel}>{t.common.cancel}</button>
+      </div>
     </div>
   );
 }
-
 
 function TariffsCard({ rows, onSaved, onError }: { rows: TariffRow[]; onSaved: (msg: string) => Promise<void>; onError: (e: unknown) => void }) {
   const { lang, t, x, $ } = useFmt();

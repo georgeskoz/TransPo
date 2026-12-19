@@ -89,9 +89,9 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
   }
 
   /** Books a ride, has the driver accept it and drive it to the given status. */
-  async function ride(until: 'matched' | 'in_progress' = 'in_progress') {
+  async function ride(until: 'matched' | 'in_progress' = 'in_progress', extra: object = {}) {
     const driver = await driverOnline();
-    const res = await post('/v1/trips', { service_type: 'taxi', operator_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE, tip_rate: 0.1 }, h.rider);
+    const res = await post('/v1/trips', { service_type: 'taxi', operator_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE, tip_rate: 0.1, ...extra }, h.rider);
     expect(res.statusCode).toBe(201);
     const trip = res.json();
     const offer = await driver.next((m) => m.type === 'offer');
@@ -113,6 +113,8 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     await db.query(`DELETE FROM payments WHERE trip_id IN (${trips})`);
     await db.query(`DELETE FROM receipts WHERE trip_id IN (${trips})`);
     await db.query(`DELETE FROM trips WHERE customer_id = $1`, [RIDER]);
+    await db.query(`DELETE FROM promo_codes WHERE code LIKE 'PAYTEST%' OR description = 'paytest-random'`);
+    await db.query(`DELETE FROM promo_batches WHERE name LIKE 'paytest%'`);
     await db.query(`DELETE FROM driver_payout_accounts WHERE driver_id = $1`, [DRIVER]);
     await db.query(`DELETE FROM payment_customers WHERE user_id = $1`, [RIDER]);
     await db.query(`DELETE FROM drivers WHERE id = $1`, [DRIVER]);
@@ -257,6 +259,110 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     expect((await db.query(`SELECT count(*)::int AS n FROM driver_transfers WHERE trip_id = $1`, [trip.id])).rows[0].n).toBe(0);
     const staff = (await get(`/v1/admin/trips/${trip.id}`, h.staff)).json();
     expect(staff.cash).toEqual({ collected_cents: 2500, fee_owed_cents: row.platform_fee_cents });
+  });
+
+  it('takes a promo code off the charge, never more than TransPo fee, and leaves the driver pay unchanged', async () => {
+    const made = await post('/v1/admin/promos', { code: 'paytest50', kind: 'percent', value: 50, description: 'Moitié prix' }, h.staff);
+    expect(made.statusCode).toBe(201);
+    expect(made.json()).toMatchObject({ code: 'PAYTEST50', per_rider_limit: 1, active: true });
+    expect((await post('/v1/admin/promos', { code: 'PAYTEST50', kind: 'amount', value: 500 }, h.staff)).statusCode).toBe(409);
+    const check = await post('/v1/promos/check', { code: ' paytest50 ', service_type: 'taxi', total_cents: 2000, fee_cents: 400 }, h.rider);
+    expect(check.json()).toMatchObject({ code: 'PAYTEST50', estimated_discount_cents: 400 });
+    expect((await post('/v1/promos/check', { code: 'NOPE123' }, h.rider)).json().error).toBe('promo_not_found');
+
+    const trip = await ride('in_progress', { promo_code: 'paytest50' });
+    await meterRanFor(trip.id, 10);
+    const done = await post(`/v1/trips/${trip.id}/status`, { status: 'completed', meter: { distance_m: 3_000, wait_seconds: 0 } }, h.driver);
+    expect(done.json().payment.status).toBe('captured');
+    const row = (await db.query(`SELECT final_quote, charged_cents, promo_discount_cents FROM trips WHERE id = $1`, [trip.id])).rows[0];
+    const fee = row.final_quote.driver_payout.platform_fee_cents;
+    // 50 % of the total is more than TransPo's 20 % fee: the discount stops at the fee.
+    expect(row.promo_discount_cents).toBe(fee);
+    expect(row.charged_cents).toBe(row.final_quote.total_cents - fee);
+    expect((await paymentRow(trip.id)).captured_cents).toBe(row.charged_cents);
+    const t = await transferRow(trip.id);
+    const f = row.final_quote;
+    expect(t.amount_cents).toBe(f.fare_cents - fee - Math.round(fee * 0.13) + f.tax_total_cents + f.tip_cents);
+    const receipt = (await get(`/v1/trips/${trip.id}/receipt`, h.rider)).json();
+    expect(receipt.promo).toEqual({ code: 'PAYTEST50', discount_cents: fee });
+    expect(receipt.lines.at(-1)).toMatchObject({ code: 'PROMO', amount_cents: -fee, label_fr: 'Promotion' });
+    expect(receipt.lines.reduce((s: number, l: any) => s + l.amount_cents, 0)).toBe(row.charged_cents);
+    // Once per rider by default.
+    expect((await post('/v1/promos/check', { code: 'PAYTEST50' }, h.rider)).json().error).toBe('promo_already_used');
+    const list = (await get('/v1/admin/promos', h.staff)).json().promos.find((p: any) => p.code === 'PAYTEST50');
+    expect(list).toMatchObject({ uses: 1, given_cents: fee });
+    // TransPo's net revenue in the accounting summary is its fee less the promo.
+    const day = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Toronto' });
+    const next = new Date(Date.now() + 86_400_000).toLocaleDateString('en-CA', { timeZone: 'America/Toronto' });
+    const sum = (await get(`/v1/admin/accounting/summary?from=${day}&to=${next}`, h.staff)).json();
+    expect(sum.total.promo_cents).toBeGreaterThanOrEqual(fee);
+  });
+
+  it('keeps a promo code for later when the ride is paid in cash, and refuses it on a turned-off code', async () => {
+    const made = (await post('/v1/admin/promos', { code: 'PAYTEST5', kind: 'amount', value: 500 }, h.staff)).json();
+    const trip = await ride('in_progress', { promo_code: 'PAYTEST5' });
+    await meterRanFor(trip.id, 10);
+    await post(`/v1/trips/${trip.id}/status`, { status: 'completed', meter: { distance_m: 3_000, wait_seconds: 0 }, payment: { method: 'cash' } }, h.driver);
+    expect((await db.query(`SELECT promo_discount_cents FROM trips WHERE id = $1`, [trip.id])).rows[0].promo_discount_cents).toBeNull();
+    expect((await post('/v1/promos/check', { code: 'PAYTEST5' }, h.rider)).statusCode).toBe(200);
+    expect((await app.inject({ method: 'PATCH', url: `/v1/admin/promos/${made.id}`, payload: { active: false }, headers: h.staff })).json().active).toBe(false);
+    expect((await post('/v1/promos/check', { code: 'PAYTEST5' }, h.rider)).json().error).toBe('promo_inactive');
+    const res = await post('/v1/trips', { service_type: 'taxi', operator_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE, promo_code: 'PAYTEST5' }, h.rider);
+    expect(res.json().error).toBe('promo_inactive');
+  });
+
+  it('makes a batch of unique single-use random codes, exports them as CSV, and turns the batch off', async () => {
+    const res = await post('/v1/admin/promo-batches', {
+      name: 'paytest-noel', count: 300, prefix: 'paytest', kind: 'amount', value: 500, service_type: 'parcel', description: '5 $ sur une livraison',
+    }, h.staff);
+    expect(res.statusCode).toBe(201);
+    const { batch, codes } = res.json();
+    expect(codes).toHaveLength(300);
+    expect(new Set(codes).size).toBe(300);
+    for (const c of codes) expect(c).toMatch(/^PAYTEST-[A-HJKMNP-Z2-9]{8}$/);
+    const rows = (await db.query(`SELECT max_uses, per_rider_limit, service_type, active FROM promo_codes WHERE batch_id = $1`, [batch.id])).rows;
+    expect(rows).toHaveLength(300);
+    expect(rows.every((r) => r.max_uses === 1 && r.per_rider_limit === 1 && r.service_type === 'parcel' && r.active)).toBe(true);
+    // Delivery only: refused on a taxi ride, fine on a delivery, then used up once booked.
+    const code = codes[0];
+    expect((await post('/v1/promos/check', { code, service_type: 'taxi' }, h.rider)).json().error).toBe('promo_wrong_service');
+    expect((await post('/v1/promos/check', { code: code.toLowerCase(), service_type: 'parcel', total_cents: 2000, fee_cents: 400 }, h.rider)).json())
+      .toMatchObject({ code, estimated_discount_cents: 400 });
+    const parcel = await post('/v1/trips', {
+      service_type: 'parcel', pickup: PARLIAMENT, dropoff: LANSDOWNE, promo_code: code,
+      parcel: { size: 'small', weight_kg: 1, recipient_name: 'Marie', recipient_phone: '819-555-0100' },
+    }, h.rider);
+    expect(parcel.statusCode).toBe(201);
+    // No courier online in this test: keep the delivery on so the code stays used (an unfulfilled one gives it back).
+    await db.query(`UPDATE trips SET status = 'matched' WHERE id = $1`, [parcel.json().id]);
+    expect((await db.query(`SELECT p.code FROM trips t JOIN promo_codes p ON p.id = t.promo_code_id WHERE t.id = $1`, [parcel.json().id])).rows[0].code).toBe(code);
+    expect((await post('/v1/promos/check', { code, service_type: 'parcel' }, h.rider)).json().error).toBe('promo_used_up');
+    // The batch is one line in the list, not 300.
+    const list = (await get('/v1/admin/promos', h.staff)).json();
+    expect(list.promos.some((p: any) => p.code.startsWith('PAYTEST-'))).toBe(false);
+    expect(list.batches.find((b: any) => b.id === batch.id)).toMatchObject({ name: 'paytest-noel', size: 300, used_codes: 1, active: true, kind: 'amount', value: 500, service_type: 'parcel' });
+    // CSV: one line per code, the used one marked.
+    const csv = await app.inject({ method: 'GET', url: `/v1/admin/promo-batches/${batch.id}/codes?format=csv`, headers: h.staff });
+    expect(csv.headers['content-type']).toContain('text/csv');
+    const lines = csv.body.trim().split('\n');
+    expect(lines[0]).toBe('code,discount,max_discount,service,ends,used,active');
+    expect(lines).toHaveLength(301);
+    expect(lines.find((l) => l.startsWith(code))).toBe(`${code},$5.00,,delivery,,yes,yes`);
+    // Turn the whole batch off.
+    const off = await app.inject({ method: 'PATCH', url: `/v1/admin/promo-batches/${batch.id}`, payload: { active: false }, headers: h.staff });
+    expect(off.json().updated).toBe(300);
+    expect((await post('/v1/promos/check', { code: codes[1], service_type: 'parcel' }, h.rider)).json().error).toBe('promo_inactive');
+    expect((await post('/v1/admin/promo-batches', { name: 'paytest-x', count: 5001, kind: 'percent', value: 10 }, h.staff)).statusCode).toBe(400);
+  });
+
+  it('generates one random single-use code on demand, for taxi and delivery', async () => {
+    const res = await post('/v1/admin/promos', { kind: 'percent', value: 10, description: 'paytest-random' }, h.staff);
+    expect(res.statusCode).toBe(201);
+    const p = res.json();
+    expect(p.code).toMatch(/^[A-HJKMNP-Z2-9]{8}$/);
+    expect(p).toMatchObject({ max_uses: 1, per_rider_limit: 1, service_type: null, batch_id: null });
+    expect((await post('/v1/promos/check', { code: p.code, service_type: 'taxi' }, h.rider)).statusCode).toBe(200);
+    expect((await post('/v1/promos/check', { code: p.code, service_type: 'parcel' }, h.rider)).statusCode).toBe(200);
   });
 
   it('charges a meter above the hold: the hold in full, the rest as a second charge, and pays the driver from both', async () => {

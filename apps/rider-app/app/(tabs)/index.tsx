@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { Switch, Text, TextInput, View } from 'react-native';
 import { ApiError, isActive } from '@transpo/client';
 import { Banner, Button, Card, Field, Screen, Segmented, colors } from '@transpo/ui';
-import { errorText, money, type Place, type QuoteResponse, type RiderBusinessAccount } from '@transpo/client';
+import { errorText, money, type Place, type PromoInfo, type QuoteResponse, type RiderBusinessAccount } from '@transpo/client';
 import { useApp } from '@/src/app-context';
 import { bookTrip } from '@/src/book';
 import { WhenPicker, firstSlot, whenText } from '@/src/when-picker';
 import { TripTracker } from '@/src/trip-tracker';
 import { TripPlanner, filledStops, type StopSlot } from '@/src/trip-planner';
 import { QuoteSummary } from '@/src/components';
+import { PromoField } from '@/src/promo-field';
 
 export default function RideScreen() {
   const { s, api, addTrip, locale, brand, brandAt, live, dismissed, dismissTrip } = useApp();
@@ -48,6 +49,10 @@ export default function RideScreen() {
   const [companies, setCompanies] = useState<RiderBusinessAccount[]>([]);
   const [payer, setPayer] = useState<string>('me');
   const [reference, setReference] = useState('');
+  // A note for the driver ("door 3", "big suitcase"), shown on the offer and the trip.
+  const [note, setNote] = useState('');
+  // Promo code: checked when applied; the discount is taken at the end of a ride paid in the app.
+  const [promo, setPromo] = useState<PromoInfo>();
   useEffect(() => { api.businessAccounts().then((r) => setCompanies(r.accounts)).catch(() => undefined); }, [api]);
   const company = companies.find((c) => c.id === payer);
 
@@ -70,6 +75,8 @@ export default function RideScreen() {
     ...(taxis > 1 ? { taxis } : {}),
     ...(contactList.some(Boolean) ? { passenger_contacts: contactList } : {}),
     ...(when === 'now' ? {} : mode === 'pickup' ? { scheduled_for: at.toISOString() } : { arrive_by: at.toISOString() }),
+    ...(note.trim() ? { rider_note: note.trim() } : {}),
+    ...(promo && !company ? { promo_code: promo.code } : {}),
     ...(company ? { bill_to: { business_id: company.id, ...(reference.trim() ? { reference: reference.trim() } : {}) } } : {}),
   } : undefined;
   const sched = quote?.schedule;
@@ -247,6 +254,16 @@ export default function RideScreen() {
             ) : null}
           </View>
         </Card>
+      ) : null}
+
+      {from && to ? (
+        <Card>
+          <Field label={s.noteForDriver} placeholder={s.noteForDriverHint} value={note} onChangeText={setNote} maxLength={200} multiline />
+        </Card>
+      ) : null}
+
+      {from && to && !company ? (
+        <PromoField service="taxi" quote={quote} promo={promo} onChange={setPromo} />
       ) : null}
 
       {error ? <Banner tone="danger" text={error} /> : null}

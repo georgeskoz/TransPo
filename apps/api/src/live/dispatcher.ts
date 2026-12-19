@@ -107,6 +107,8 @@ export interface TripRow {
   /** Ordered for someone else: who rides (the driver calls this number). */
   passenger_name?: string | null;
   passenger_phone?: string | null;
+  /** The rider's note for the driver. */
+  rider_note?: string | null;
   /** The market's brand name (texts to the passenger). */
   brand_name?: string | null;
   /** Ride billed to a company account (no card, no cash) and the company's reference. */
@@ -131,7 +133,7 @@ const TRIP_SQL = `
          p.pickup_instructions, p.proof_required, p.is_heavy, p.pod_method, p.delivered_at,
          t.charged_cents, t.cancelled_by, t.dispatch_charge, t.passengers, t.delay_level, t.transit_started_at, t.arrived_at,
          t.scheduled_for, t.arrive_by, t.dispatched_at,
-         t.group_id, t.group_seq, t.passenger_name, t.passenger_phone,
+         t.group_id, t.group_seq, t.passenger_name, t.passenger_phone, t.rider_note,
          CASE WHEN t.group_id IS NOT NULL THEN (SELECT count(*)::int FROM trips g WHERE g.group_id = t.group_id) END AS group_size,
          (SELECT brand->>'name' FROM market_settings WHERE id = t.market_setting_id) AS brand_name,
          t.business_reference, (SELECT name FROM business_accounts WHERE id = t.business_account_id) AS business_name,
@@ -176,6 +178,7 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
   if (r.status === 'cancelled' && r.cancelled_by) t.cancelled_by = r.cancelled_by;
   if (r.status === 'cancelled' && r.cancel_reason && r.cancelled_by === 'driver') t.cancel_reason = r.cancel_reason;
   if (r.passengers) t.passengers = r.passengers;
+  if (r.rider_note) t.rider_note = r.rider_note;
   if (r.group_id && r.group_seq) t.group = { id: r.group_id, seq: r.group_seq, size: r.group_size ?? r.group_seq };
   // Ordered for someone else: the rider sees who rides; the driver gets their name and number to call.
   if (r.passenger_name || r.passenger_phone) {

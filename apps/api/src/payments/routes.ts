@@ -36,6 +36,65 @@ export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; paym
     accounts: deps.payments ? await deps.payments.accountsForStaff() : [],
   }));
 
+  /**
+   * Driver: what they earned, taxi rides and deliveries apart (they can be paid from two separate Stripe
+   * accounts). For today, this week (from Monday) and this month, Ottawa/Gatineau time: completed trips,
+   * card earnings (transfers to the driver, tips included) and cash collected; plus all-time sent and held.
+   * Works with payments off too (cash only).
+   */
+  app.get('/v1/drivers/me/earnings', async (req, reply) => {
+    const me = await requireDriver(req, reply, db);
+    if (!me) return reply;
+    const d = (await db.query(`SELECT driver_class FROM drivers WHERE id = $1`, [me.driverId])).rows[0];
+    const { rows } = await db.query(
+      `WITH z AS (SELECT (now() AT TIME ZONE 'America/Toronto') AS local),
+            b AS (SELECT date_trunc('day', local) AT TIME ZONE 'America/Toronto' AS day,
+                         date_trunc('week', local) AT TIME ZONE 'America/Toronto' AS week,
+                         date_trunc('month', local) AT TIME ZONE 'America/Toronto' AS month FROM z),
+            t AS (SELECT tr.service_type, tr.completed_at,
+                         CASE WHEN tr.payment_method = 'cash' THEN COALESCE(tr.cash_collected_cents, 0) ELSE 0 END AS cash,
+                         (SELECT COALESCE(sum(x.amount_cents - x.reversed_cents), 0) FROM driver_transfers x
+                           WHERE x.trip_id = tr.id AND x.driver_id = $1 AND x.status <> 'failed') AS card
+                    FROM trips tr, b
+                   WHERE tr.driver_id = $1 AND tr.status = 'completed' AND tr.completed_at >= LEAST(b.week, b.month))
+       SELECT s.service,
+              count(t.*) FILTER (WHERE t.completed_at >= b.day)::int AS today_trips,
+              COALESCE(sum(t.card) FILTER (WHERE t.completed_at >= b.day), 0)::int AS today_card,
+              COALESCE(sum(t.cash) FILTER (WHERE t.completed_at >= b.day), 0)::int AS today_cash,
+              count(t.*) FILTER (WHERE t.completed_at >= b.week)::int AS week_trips,
+              COALESCE(sum(t.card) FILTER (WHERE t.completed_at >= b.week), 0)::int AS week_card,
+              COALESCE(sum(t.cash) FILTER (WHERE t.completed_at >= b.week), 0)::int AS week_cash,
+              count(t.*) FILTER (WHERE t.completed_at >= b.month)::int AS month_trips,
+              COALESCE(sum(t.card) FILTER (WHERE t.completed_at >= b.month), 0)::int AS month_card,
+              COALESCE(sum(t.cash) FILTER (WHERE t.completed_at >= b.month), 0)::int AS month_cash,
+              (SELECT COALESCE(sum(x.amount_cents - x.reversed_cents), 0) FROM driver_transfers x JOIN trips y ON y.id = x.trip_id
+                WHERE x.driver_id = $1 AND x.status = 'sent' AND y.service_type = s.service)::int AS sent_cents,
+              (SELECT COALESCE(sum(x.amount_cents - x.reversed_cents), 0) FROM driver_transfers x JOIN trips y ON y.id = x.trip_id
+                WHERE x.driver_id = $1 AND x.status = 'held' AND y.service_type = s.service)::int AS held_cents
+         FROM (VALUES ('taxi'), ('parcel')) s(service) CROSS JOIN b
+         LEFT JOIN t ON t.service_type = s.service
+        GROUP BY s.service, b.day, b.week, b.month`, [me.driverId]);
+    const p = deps.payments;
+    const info = p?.accountInfo() ?? [];
+    const period = (r: Record<string, number>, k: string) => ({ trips: r[`${k}_trips`]!, card_cents: r[`${k}_card`]!, cash_cents: r[`${k}_cash`]! });
+    const services = (['taxi', 'parcel'] as const)
+      // Delivery-only couriers have no taxi part, unless old taxi trips exist.
+      .map((service) => rows.find((r) => r.service === service)!)
+      .filter((r) => r.service === 'parcel' || d?.driver_class !== 'delivery_only' || r.month_trips > 0 || r.sent_cents > 0 || r.held_cents > 0)
+      .map((r) => {
+        const account = p ? p.accountFor(r.service) : null;
+        return {
+          service: r.service as 'taxi' | 'parcel',
+          /** The Stripe account this service is paid from (null: payments off). */
+          stripe_account: account,
+          account_label: info.find((a) => a.key === account)?.label ?? null,
+          today: period(r, 'today'), week: period(r, 'week'), month: period(r, 'month'),
+          sent_cents: r.sent_cents, held_cents: r.held_cents,
+        };
+      });
+    return { separate_accounts: info.length > 1, services };
+  });
+
   // Everything below needs payments switched on.
   app.addHook('preHandler', async (req, reply) => {
     const path = req.url.split('?')[0]!;

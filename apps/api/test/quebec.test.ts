@@ -393,7 +393,7 @@ describe.skipIf(!url)('Quebec compliance (PostGIS + fake Stripe + fake MEV-WEB)'
     const fees = (await get(`/v1/admin/reports/platform-fees?period=${quarter}`, h.staff)).json();
     const rows = fees.detail.rows.filter((r: any[]) => mineIds.some((t) => t.id === r[0]));
     expect(rows.length).toBe(mineIds.length);
-    expect(rows.every((r: any[]) => r[2] === 'CA-QC' && r[3] === 'PRO_TAXI' && r[4] === 'taxi')).toBe(true);
+    expect(rows.every((r: any[]) => r[2] === 'CA-QC' && r[3] === 'Pro Taxi' && r[4] === 'taxi')).toBe(true);
     const feeSum = rows.reduce((s: number, r: any[]) => s + Math.round(Number(r[7]) * 100), 0);
     expect(feeSum).toBe(mineIds.reduce((s, t) => s + t.platform_fee_cents, 0));
     // The refunded ride gives back the same share of its fee.

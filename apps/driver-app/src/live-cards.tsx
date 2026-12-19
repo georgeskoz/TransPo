@@ -1,43 +1,122 @@
 import { useEffect, useState } from 'react';
-import { Image, Linking, Platform, Text, View } from 'react-native';
+import { Image, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import * as ImagePicker from 'expo-image-picker';
-import { Banner, Button, CancelReasonPicker, Card, Field, RatingBadge, Row, colors } from '@transpo/ui';
-import { ApiError, driverCancelEndsTrip, driverReasonsFor, errorText, money, nextStep, type DriverCancelReason, type DropoffPayment, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
+import { Banner, Button, CancelReasonPicker, Field, RatingBadge, Row, colors } from '@transpo/ui';
+import { haversineM, type LatLng, type RoutePreview } from '@transpo/geo';
+import { ApiError, driverCancelEndsTrip, driverReasonsFor, errorText, km, money, nextStep, type DriverCancelReason, type DropoffPayment, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
 import { TaxiMeter } from './taxi-meter';
 import { useDestinationChanged, useNextStop } from './navigation';
 import type { LiveOffer } from './use-live-dispatch';
 
-export function OfferCard({ offer, s, locale, onRespond }: { offer: LiveOffer; s: Strings; locale: Locale; onRespond: (accept: boolean) => void }) {
-  const [left, setLeft] = useState(() => Math.max(0, Math.round((offer.expires_at - Date.now()) / 1000)));
+/**
+ * A ride offer, shown over the map (which frames the pickup and the drop-off). Earnings first,
+ * then the two legs (to the pickup, then the trip) with time and distance, the rider's note,
+ * how the ride is paid, and a big Accept button that empties as the offer runs out.
+ */
+export function OfferCard({ offer, s, locale, onRespond, routes, position }: {
+  offer: LiveOffer; s: Strings; locale: Locale; onRespond: (accept: boolean) => void;
+  routes?: { approach?: RoutePreview; trip?: RoutePreview }; position?: LatLng;
+}) {
+  const [left, setLeft] = useState(() => Math.max(0, (offer.expires_at - Date.now()) / 1000));
   useEffect(() => {
-    const t = setInterval(() => setLeft(Math.max(0, Math.round((offer.expires_at - Date.now()) / 1000))), 250);
+    const t = setInterval(() => setLeft(Math.max(0, (offer.expires_at - Date.now()) / 1000)), 250);
     return () => clearInterval(t);
   }, [offer.expires_at]);
-  const taxi = offer.trip.service_type === 'taxi';
+  const trip = offer.trip;
+  const taxi = trip.service_type === 'taxi';
+  const total = Math.max(1, offer.timeout_sec || 20);
+  const toPickupM = routes?.approach?.distance_m ?? (position ? haversineM(position, trip.pickup) : null);
+  const approach = `${Math.max(1, Math.round(offer.eta_sec / 60))} ${s.minutes}${toPickupM != null ? ` (${km(toPickupM, locale)})` : ''}`;
+  const ride = routes?.trip ? `${Math.max(1, Math.round(routes.trip.duration_s / 60))} ${s.minutes} (${km(routes.trip.distance_m, locale)})` : null;
+  const pay = trip.billed_to ? `${s.billedTo} ${trip.billed_to.name}` : taxi ? s.payCardOrCash : s.paidInApp;
   return (
-    <Card style={{ borderColor: taxi ? colors.taxi : colors.parcel, borderWidth: 2 }}>
-      <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
-        <Text style={{ fontSize: 20, fontWeight: '800' }}>{taxi ? `🚕 ${s.taxi}` : `📦 ${s.parcel}`}</Text>
-        <Text style={{ fontSize: 20, fontWeight: '800', color: left <= 5 ? colors.danger : colors.ink }}>{left}s</Text>
+    <View style={sheet.card}>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+        <View style={{ gap: 6 }}>
+          <View style={[sheet.badge, { backgroundColor: taxi ? colors.ink : colors.parcel }]}>
+            <Ionicons name={taxi ? 'person' : 'cube'} size={14} color={taxi ? colors.taxi : '#fff'} />
+            <Text style={{ color: '#fff', fontWeight: '800' }}>{taxi ? s.taxi : s.parcel}{trip.parcel?.is_express ? ' · Express' : ''}</Text>
+          </View>
+          {trip.payout_cents != null ? (
+            <View>
+              <Text style={{ fontSize: 38, fontWeight: '900', color: colors.ink }}>{money(trip.payout_cents, locale)}</Text>
+              {taxi ? <Text style={{ color: colors.muted }}>{s.earnings} · {s.estimate.toLowerCase()}</Text> : null}
+            </View>
+          ) : null}
+        </View>
+        <Pressable onPress={() => onRespond(false)} accessibilityRole="button" accessibilityLabel={s.declineOffer}
+          style={{ width: 48, height: 48, borderRadius: 12, backgroundColor: colors.line, alignItems: 'center', justifyContent: 'center' }}>
+          <Ionicons name="close" size={26} color={colors.ink} />
+        </Pressable>
+      </View>
+
+      <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
+        {trip.rider_rating ? <Chip icon="star" text={trip.rider_rating.average != null ? trip.rider_rating.average.toLocaleString(locale === 'fr' ? 'fr-CA' : 'en-CA', { minimumFractionDigits: 1 }) : s.ratingNew} /> : null}
+        {trip.passengers ? <Chip icon="people" text={s.passengerCount(trip.passengers)} /> : null}
+        {trip.group ? <Chip icon="car" text={s.groupTaxi(trip.group.seq, trip.group.size)} /> : null}
+        {trip.dispatch_charge_cents ? <Chip icon="add-circle" text={`${s.outOfCityCharge} + ${money(trip.dispatch_charge_cents, locale)}`} /> : null}
       </View>
       {offer.chained ? <Banner tone="info" text={s.chainedOffer} /> : null}
-      <Row label={s.from} value={offer.trip.pickup_address ?? fmt(offer.trip.pickup)} />
-      {offer.trip.stops?.map((x, i) => <Row key={i} label={s.stopN(i + 1)} value={x.address ?? fmt(x)} />)}
-      <Row label={s.to} value={offer.trip.dropoff_address ?? fmt(offer.trip.dropoff)} />
-      <Row label={s.etaMinutes} value={`${Math.max(1, Math.round(offer.eta_sec / 60))} ${s.minutes}`} />
-      {offer.trip.passengers ? <Row strong label={s.passengers} value={s.passengerCount(offer.trip.passengers)} /> : null}
-      {offer.trip.group ? <Row label={s.groupTaxi(offer.trip.group.seq, offer.trip.group.size)} value="" /> : null}
-      {offer.trip.billed_to ? <Row strong label={s.billedTo} value={offer.trip.billed_to.name} /> : null}
-      {offer.trip.rider_rating ? <RatingBadge label={s.riderRating} rating={offer.trip.rider_rating} s={s} locale={locale} /> : null}
-      {offer.trip.parcel ? <ParcelBadges p={offer.trip.parcel} s={s} /> : null}
-      {offer.trip.payout_cents != null ? <Row strong label={taxi ? `${s.earnings} (${s.estimate.toLowerCase()})` : s.earnings} value={money(offer.trip.payout_cents, locale)} /> : null}
-      <View style={{ flexDirection: 'row', gap: 8 }}>
-        <View style={{ flex: 2 }}><Button variant="secondary" title={s.decline} onPress={() => onRespond(false)} /></View>
-        <View style={{ flex: 3 }}><Button title={s.accept} onPress={() => onRespond(true)} /></View>
+
+      <View style={sheet.divider} />
+      {/* The two legs: the drive to the pickup, then the trip itself. */}
+      <Leg dot="circle" title={approach} text={trip.pickup_address ?? fmt(trip.pickup)} line />
+      {trip.stops?.map((x, i) => <Leg key={i} dot="stop" label={String(i + 1)} title={s.stopN(i + 1)} text={x.address ?? fmt(x)} line />)}
+      <Leg dot="square" title={ride ?? s.to} text={trip.dropoff_address ?? fmt(trip.dropoff)} />
+
+      {trip.rider_note ? <Notes label={s.riderNote} text={trip.rider_note} /> : null}
+      {trip.parcel ? <ParcelBadges p={trip.parcel} s={s} /> : null}
+      {trip.parcel?.pickup_instructions ? <Notes label={s.pickupNotes} text={trip.parcel.pickup_instructions} /> : null}
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <Ionicons name={trip.billed_to ? 'business' : 'card'} size={18} color={colors.muted} />
+        <Text style={{ color: colors.muted, flex: 1 }}>{s.paymentMethod}: {pay}</Text>
       </View>
-    </Card>
+
+      {/* Accept: the darker part shrinks as the time to answer runs out. */}
+      <Pressable onPress={() => onRespond(true)} accessibilityRole="button" accessibilityLabel={`${s.accept}, ${Math.ceil(left)} s`}
+        style={{ height: 60, borderRadius: 14, overflow: 'hidden', backgroundColor: '#3B82F6', justifyContent: 'center' }}>
+        <View style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${Math.min(100, (left / total) * 100)}%`, backgroundColor: '#1D4ED8' }} />
+        <Text style={{ color: '#fff', fontSize: 20, fontWeight: '800', textAlign: 'center' }}>{s.accept} · {Math.ceil(left)}s</Text>
+      </Pressable>
+    </View>
   );
 }
+
+function Chip({ icon, text }: { icon: React.ComponentProps<typeof Ionicons>['name']; text: string }) {
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#F1F5F9', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4 }}>
+      <Ionicons name={icon} size={14} color={colors.ink} />
+      <Text style={{ fontWeight: '700', color: colors.ink }}>{text}</Text>
+    </View>
+  );
+}
+
+/** One leg of the route: a dot (pickup), a numbered stop or a square (drop-off), joined by a line. */
+function Leg({ dot, label, title, text, line }: { dot: 'circle' | 'square' | 'stop'; label?: string; title: string; text: string; line?: boolean }) {
+  return (
+    <View style={{ flexDirection: 'row', gap: 12 }}>
+      <View style={{ width: 16, alignItems: 'center' }}>
+        <View style={{ marginTop: 5, width: dot === 'stop' ? 16 : 10, height: dot === 'stop' ? 16 : 10, borderRadius: dot === 'square' ? 1 : 8,
+          borderWidth: dot === 'stop' ? 0 : 2, borderColor: colors.ink, backgroundColor: dot === 'stop' ? '#475569' : '#fff', alignItems: 'center', justifyContent: 'center' }}>
+          {label ? <Text style={{ color: '#fff', fontSize: 10, fontWeight: '800' }}>{label}</Text> : null}
+        </View>
+        {line ? <View style={{ flex: 1, width: 2, backgroundColor: colors.ink, marginTop: 2 }} /> : null}
+      </View>
+      <View style={{ flex: 1, paddingBottom: line ? 10 : 0 }}>
+        <Text style={{ fontSize: 16, fontWeight: '800', color: colors.ink }}>{title}</Text>
+        <Text style={{ fontSize: 15, color: colors.ink }} numberOfLines={2}>{text}</Text>
+      </View>
+    </View>
+  );
+}
+
+const sheet = StyleSheet.create({
+  card: { backgroundColor: '#fff', borderRadius: 20, padding: 16, gap: 10, borderWidth: 2, borderColor: '#3B82F6',
+    shadowColor: '#000', shadowOpacity: 0.25, shadowRadius: 12, shadowOffset: { width: 0, height: 4 }, elevation: 10 },
+  badge: { flexDirection: 'row', alignItems: 'center', gap: 6, alignSelf: 'flex-start', borderRadius: 8, paddingHorizontal: 10, paddingVertical: 5 },
+  divider: { height: 1, backgroundColor: colors.line },
+});
 
 /** Seconds left until an ISO time, ticking every second (0 once it has passed; null without a time). */
 function useSecondsLeft(iso: string | undefined): number | null {
@@ -159,8 +238,12 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
   }
 
   return (
-    <Card style={{ borderColor: taxi ? colors.taxi : colors.parcel, borderWidth: 2 }}>
-      <Text style={{ fontSize: 18, fontWeight: '800' }}>{taxi ? '🚕' : '📦'} {s.tripStatus[trip.status]}</Text>
+    <View style={{ gap: 10 }}>
+      <Text style={{ fontSize: 22, fontWeight: '800', textAlign: 'center' }}>{trip.status === 'arrived' ? s.waitingRider : trip.status === 'matched' ? s.navToPickup : s.tripStatus[trip.status]}</Text>
+      {trip.status === 'arrived' && noShowLeft != null && noShowLeft > 0 && trip.arrived_at && trip.no_show_at ? (
+        // Waiting for the rider: the no-show clock, as a bar that fills up.
+        <WaitBar left={noShowLeft} total={Math.max(1, (new Date(trip.no_show_at).getTime() - new Date(trip.arrived_at).getTime()) / 1000)} label={s.noShowIn} />
+      ) : null}
       <Row label={s.pickupAt} value={trip.pickup_address ?? fmt(trip.pickup)} />
       {trip.stops?.map((x, i) => <Row key={i} label={s.stopN(i + 1)} value={x.address ?? fmt(x)} />)}
       <Row label={s.to} value={trip.dropoff_address ?? fmt(trip.dropoff)} />
@@ -173,12 +256,14 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
       {trip.parcel?.recipient_name ? <Row label={s.recipient} value={trip.parcel.recipient_name} /> : null}
       {trip.rider_rating && beforePickup ? <RatingBadge label={s.riderRating} rating={trip.rider_rating} s={s} locale={locale} /> : null}
       {/* Show the instructions for the stop the courier is heading to. */}
+      {trip.rider_note ? <Notes label={s.riderNote} text={trip.rider_note} /> : null}
       {beforePickup ? <Notes label={s.pickupNotes} text={trip.parcel?.pickup_instructions} /> : null}
       {!beforePickup ? <Notes label={s.dropoffNotes} text={trip.parcel?.dropoff_instructions ?? trip.parcel?.instructions} /> : null}
       {trip.payout_cents != null ? <Row label={taxi ? `${s.earnings} (${s.estimate.toLowerCase()})` : s.earnings} value={money(trip.payout_cents, locale)} /> : null}
       {taxi ? <TaxiMeter trip={trip} api={api} s={s} locale={locale}
         onCash={step === 'completed' && !trip.queued && !trip.billed_to ? (c) => { void paidCash(c); } : undefined} cashBusy={busy} /> : null}
-      <Text style={{ color: colors.muted }}>→ {stop ? `${s.stopN(nextStop.index! + 1)} · ${stop.address ?? fmt(stop)}` : fmt(headedTo)}</Text>
+      {stop ? <Text style={{ color: colors.muted }}>→ {s.stopN(nextStop.index! + 1)} · {stop.address ?? fmt(stop)}</Text>
+        : !(beforePickup ? trip.pickup_address : trip.dropoff_address) ? <Text style={{ color: colors.muted }}>→ {fmt(headedTo)}</Text> : null}
       {stop ? <Button variant="secondary" title={s.stopDone} onPress={nextStop.done} /> : null}
       {onNavigate && !trip.queued ? <Button variant="secondary" title={`🧭 ${s.startNavigation}`} onPress={onNavigate} /> : null}
       {pinAllowed ? <Field label={s.deliveryPin} hint={rule === 'pin_or_photo' ? s.proofEitherHint : undefined} value={pin} onChangeText={setPin} keyboardType="number-pad" maxLength={4} /> : null}
@@ -213,7 +298,6 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
           {step && !trip.queued ? <Button title={label} onPress={go} loading={busy} disabled={delivering && !hasProof} /> : null}
           {trip.status === 'arrived' && noShowLeft != null && noShowLeft > 0 ? (
             <View style={{ gap: 4 }}>
-              <Text style={{ fontWeight: '700' }}>{s.noShowIn} {mmss(noShowLeft)}</Text>
               <Text style={{ color: colors.muted }}>{s.noShowHint}</Text>
             </View>
           ) : null}
@@ -224,7 +308,23 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
           {beforePickup ? <Button variant="secondary" title={s.driverCancel} onPress={() => { setError(undefined); setCancelling(true); }} disabled={busy} /> : null}
         </>
       )}
-    </Card>
+    </View>
+  );
+}
+
+/** Waiting at the pickup: time left before No-show is allowed, as a dark bar that fills up. */
+function WaitBar({ left, total, label }: { left: number; total: number; label: string }) {
+  const done = Math.min(1, Math.max(0, 1 - left / total));
+  return (
+    <View style={{ backgroundColor: colors.ink, borderRadius: 14, padding: 14, gap: 10 }}>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ color: '#fff', fontSize: 16, fontWeight: '700' }}>{label}</Text>
+        <Text style={{ color: '#fff', fontSize: 16, fontWeight: '800', fontVariant: ['tabular-nums'] }}>{mmss(left)}</Text>
+      </View>
+      <View style={{ height: 5, borderRadius: 3, backgroundColor: '#475569', overflow: 'hidden' }}>
+        <View style={{ width: `${done * 100}%`, height: 5, backgroundColor: '#3B82F6' }} />
+      </View>
+    </View>
   );
 }
 

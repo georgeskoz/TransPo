@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { Linking, Modal, Pressable, Switch, Text, View } from 'react-native';
+import { Linking, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions } from 'react-native';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { Banner, Button, Card, Label, RatingPrompt, Screen, Segmented, colors } from '@transpo/ui';
 import { ApiError, errorText, nextStep, type DriverMode, type DriverReadiness, type InspectionForm } from '@transpo/client';
 import { inspectionStatusText } from '@/src/inspection-status';
@@ -8,13 +9,17 @@ import { useDriver } from '@/src/driver-context';
 import { useLiveDispatch } from '@/src/use-live-dispatch';
 import { ActiveTripCard, OfferCard, stepLabel } from '@/src/live-cards';
 import { NavigationView } from '@/src/navigation';
-import { HomeMap } from '@/src/home-map';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { DriverMap, focusOf, useFocusRoutes } from '@/src/driver-map';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function HomeScreen() {
   const { s, api, driver, setDriver, locale, pushState } = useDriver();
   const [notice, setNotice] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [menu, setMenu] = useState(false);
+  const [sheetH, setSheetH] = useState(0);
+  const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
   const lastWork = useRef<DriverMode | undefined>(undefined);
   useEffect(() => { if (driver && driver.active_mode !== 'offline') lastWork.current = driver.active_mode; }, [driver]);
   // Offers, active trips and GPS streaming (simulated in demo mode).
@@ -68,6 +73,12 @@ export default function HomeScreen() {
     finally { setNavBusy(false); }
   } : undefined;
 
+  // The map frames the offer, else the trip under way (the ride being driven, not a queued one).
+  const shownTrip = live.trips.find((t) => !t.queued) ?? live.trips[0];
+  const focus = live.offer ? focusOf(live.offer.trip, `offer:${live.offer.trip.id}`)
+    : shownTrip ? focusOf(shownTrip, `${shownTrip.id}:${shownTrip.status === 'matched' || shownTrip.status === 'arrived' ? 'a' : 'b'}`) : undefined;
+  const routes = useFocusRoutes(focus, live.position);
+
   if (!driver) return <Screen><Text>…</Text></Screen>;
 
   const taxiLocked = !driver.can_drive_taxi;
@@ -96,84 +107,159 @@ export default function HomeScreen() {
   }
 
   const statusTone = driver.status === 'approved' ? colors.parcel : driver.status === 'suspended' ? colors.danger : colors.taxi;
+  const modeText = driver.active_mode === 'taxi' ? s.taxi : driver.active_mode === 'parcel' ? s.parcel : s.both;
+  const insp = inspection ? inspectionStatusText(inspection, s, locale) : null;
+  const inspNeeded = !!inspection && inspection.status !== 'valid' && inspection.status !== 'no_vehicle' && !!insp;
+  const notReady = !!readiness && !readiness.ready && driver.status === 'approved';
+  const sheetUp = !!live.offer || live.trips.length > 0 || live.toRate.length > 0;
+  const headedTo = shownTrip && !live.offer ? (shownTrip.status === 'matched' || shownTrip.status === 'arrived'
+    ? shownTrip.pickup_address : shownTrip.dropoff_address) : null;
+
+  // Short warnings over the map; the full details are in Options.
+  const warnings: { text: string; tone: 'info' | 'warn' | 'danger'; onPress?: () => void }[] = [];
+  if (api.demo) warnings.push({ text: s.demoMode, tone: 'info' });
+  if (notice) warnings.push({ text: notice, tone: 'warn', onPress: () => setNotice(undefined) });
+  if (inspNeeded) warnings.push({ text: `${insp!.text} ${inspection!.status === 'missing' ? s.insp.cta : s.insp.redo} ›`, tone: insp!.tone === 'danger' ? 'danger' : 'warn', onPress: () => router.push('/inspection') });
+  if (notReady) warnings.push({ text: `${s.notReadyTitle} ${(Object.keys(readiness!.checks) as (keyof DriverReadiness['checks'])[]).filter((k) => !readiness!.checks[k]).map((k) => s.readiness[k]).join(', ')}`, tone: 'danger', onPress: () => setMenu(true) });
+  // The live feed only accepts approved drivers: a driver still in review is not "disconnected".
+  if (!api.demo && driver.status === 'approved' && !live.connected && online) warnings.push({ text: s.liveOffline, tone: 'warn' });
+  if (live.notice) warnings.push({ text: s[live.notice], tone: 'warn' });
+  if (live.gps === 'foreground_only' || live.gps === 'denied') warnings.push({ text: `${live.gps === 'denied' ? s.locationDenied : s.bgLocationNeeded} ${s.openSettings} ›`, tone: 'warn', onPress: () => { void Linking.openSettings(); } });
+  if (pushState === 'denied' && online) warnings.push({ text: `${s.notificationsOffDriver} ${s.openSettings} ›`, tone: 'warn', onPress: () => { void Linking.openSettings(); } });
+  if (driver.status !== 'approved') warnings.push({ text: `${s.status}: ${s[driver.status]}`, tone: driver.status === 'suspended' ? 'danger' : 'info', onPress: () => setMenu(true) });
 
   return (
-    <Screen>
-      {api.demo ? <Banner text={s.demoMode} /> : null}
-      <Card>
-        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-          <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: statusTone }} />
-          <Text style={{ fontSize: 16, fontWeight: '700' }}>{s.status}: {s[driver.status]}</Text>
-        </View>
-        {/* Online / Offline: one big switch. The kind of work is chosen below, only while online. */}
-        <Pressable onPress={() => { void choose(online ? 'offline' : workMode); }} disabled={busy} accessibilityRole="switch"
-          accessibilityState={{ checked: online, busy }} accessibilityLabel={online ? s.online : s.offline}
-          style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 14, borderRadius: 14,
-            backgroundColor: online ? colors.parcel : colors.line }}>
-          <Text style={{ fontSize: 22, fontWeight: '800', color: online ? '#fff' : colors.ink }}>{online ? s.online : s.offline}</Text>
-          <Switch value={online} onValueChange={(on) => { void choose(on ? workMode : 'offline'); }} disabled={busy}
-            trackColor={{ true: '#065F46', false: colors.muted }} />
+    <View style={{ flex: 1, backgroundColor: '#E8EEF3' }}>
+      {/* The whole screen is the map. */}
+      <DriverMap position={live.position} online={online} focus={focus} routes={routes}
+        topInset={insets.top + 64 + (headedTo ? 70 : 0)} bottomInset={sheetUp ? sheetH : 0} />
+
+      {/* Top: options, status, readiness. */}
+      <View style={[st.topRow, { top: insets.top + 8 }]} pointerEvents="box-none">
+        <RoundButton icon="options" label={s.driverOptions} onPress={() => setMenu(true)} />
+        <Pressable onPress={() => setMenu(true)} accessibilityRole="button" accessibilityLabel={`${online ? s.online : s.offline}. ${s.driverOptions}`}
+          style={[st.pill, { backgroundColor: online ? colors.ink : '#fff' }]}>
+          <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: online ? colors.parcel : colors.muted }} />
+          <Text style={{ fontSize: 17, fontWeight: '800', color: online ? '#fff' : colors.ink }}>{online ? `${s.online} · ${modeText}` : s.offline}</Text>
         </Pressable>
-        {online ? (
-          <View style={{ gap: 6 }}>
-            <Text style={{ color: colors.muted, fontWeight: '600' }}>{s.workType}</Text>
-            <Segmented<DriverMode>
-              value={driver.active_mode}
-              onChange={choose}
-              onLockedPress={() => setNotice(`${s.taxiLocked}. ${lockReason}`)}
-              options={[
-                { value: 'parcel', label: s.parcel, accent: colors.parcel, locked: !driver.can_deliver_parcel },
-                { value: 'taxi', label: s.taxi, accent: colors.taxi, locked: taxiLocked },
-                { value: 'both', label: s.both, locked: taxiLocked || !driver.can_deliver_parcel },
-              ]}
-            />
+        <RoundButton icon={notReady || inspNeeded ? 'alert' : 'checkmark'} tint={notReady || inspNeeded ? colors.danger : online ? colors.parcel : colors.muted}
+          label={notReady ? s.notReadyTitle : s.readyTitle} onPress={() => setMenu(true)} />
+      </View>
+
+      <View style={[st.warnings, { top: insets.top + 64 }]} pointerEvents="box-none">
+        {headedTo ? (
+          // Where the driver is heading (pickup, then destination), big and dark like a road sign.
+          <View style={st.address}>
+            <Ionicons name="location" size={26} color="#fff" />
+            <Text style={{ color: '#fff', fontSize: 18, fontWeight: '800', flex: 1 }} numberOfLines={2}>{headedTo}</Text>
           </View>
         ) : null}
-      </Card>
+        {warnings.map((w, i) => w.onPress ? (
+          <Pressable key={i} onPress={w.onPress} accessibilityRole="button"><Banner tone={w.tone} text={w.text} /></Pressable>
+        ) : <Banner key={i} tone={w.tone} text={w.text} />)}
+      </View>
 
-      {/* Where the car is: the area around the driver (follows the GPS while online). */}
-      <HomeMap position={live.position} online={online} />
+      {/* Bottom: the offer, the trip, or GO / the status bar. */}
+      <View style={st.bottom} pointerEvents="box-none" onLayout={(e) => setSheetH(Math.round(e.nativeEvent.layout.height))}>
+        {live.offer ? (
+          <View style={{ padding: 12 }}>
+            <OfferCard key={live.offer.trip.id} offer={live.offer} s={s} locale={locale} onRespond={live.respond} routes={routes} position={live.position} />
+          </View>
+        ) : sheetUp ? (
+          <ScrollView style={[st.sheet, { maxHeight: height * 0.62 }]} contentContainerStyle={{ padding: 12, gap: 12 }} keyboardShouldPersistTaps="handled">
+            <View style={st.grip} />
+            {live.trips.length > 1 ? <Label>{s.activeTrips}</Label> : null}
+            {live.trips.map((t) => <ActiveTripCard key={t.id} trip={t} api={api} s={s} locale={locale} onAdvance={live.advance} onCancel={live.cancel} onNavigate={() => setNavId(t.id)} />)}
+            {/* After drop-off: rate the customer (1-5 stars, optional comment for staff), or skip. */}
+            {live.toRate.map((t) => (
+              <Card key={`rate-${t.id}`}>
+                <RatingPrompt api={api} s={s} locale={locale} tripId={t.id}
+                  prompt={t.service_type === 'taxi' ? s.rateRiderPrompt : s.rateSenderPrompt} commentLabel={s.rateRiderComment}
+                  onDone={() => setTimeout(() => live.rated(t.id), 1500)} onSkip={() => live.rated(t.id)} />
+              </Card>
+            ))}
+          </ScrollView>
+        ) : (
+          <>
+            {!online ? (
+              <Pressable onPress={() => { void choose(workMode); }} disabled={busy} accessibilityRole="button" accessibilityLabel={s.online}
+                style={({ pressed }) => [st.go, { opacity: busy ? 0.6 : pressed ? 0.85 : 1 }]}>
+                <Text style={{ color: '#fff', fontSize: 30, fontWeight: '900' }}>{s.goButton}</Text>
+              </Pressable>
+            ) : null}
+            <View style={st.bar}>
+              <RoundButton icon="options" label={s.driverOptions} onPress={() => setMenu(true)} flat />
+              <View style={{ flex: 1, alignItems: 'center' }}>
+                <Text style={{ fontSize: 20, fontWeight: '800', color: colors.ink }}>{online ? s.homeOnline : s.homeOffline}</Text>
+                {online ? <Text style={{ color: colors.muted }}>{s.homeLooking} · {modeText}</Text> : null}
+              </View>
+              {online ? (
+                <Pressable onPress={() => { void choose('offline'); }} disabled={busy} accessibilityRole="button" style={st.offBtn}>
+                  <Text style={{ color: colors.danger, fontWeight: '800' }}>{s.goOfflineButton}</Text>
+                </Pressable>
+              ) : <View style={{ width: 44 }} />}
+            </View>
+          </>
+        )}
+      </View>
 
-      {notice ? <Banner tone="warn" text={notice} /> : null}
-
-      {inspection && inspectionStatusText(inspection, s, locale) ? (
-        <Card>
-          <Text style={{ fontSize: 16, fontWeight: '700' }}>{s.insp.homeTitle}</Text>
-          <Banner tone={inspectionStatusText(inspection, s, locale)!.tone} text={inspectionStatusText(inspection, s, locale)!.text} />
-          {inspection.status !== 'valid' && inspection.status !== 'no_vehicle' ? (
-            <Button title={inspection.status === 'missing' ? s.insp.cta : s.insp.redo} onPress={() => router.push('/inspection')} />
+      {/* Options: status, online switch, kind of work, inspection, "can I get rides?". */}
+      <Modal visible={menu} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setMenu(false)}>
+        <Screen>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Text style={{ fontSize: 22, fontWeight: '800' }}>{s.driverOptions}</Text>
+            <RoundButton icon="close" label={s.closeLabel} onPress={() => setMenu(false)} flat />
+          </View>
+          <Card>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+              <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: statusTone }} />
+              <Text style={{ fontSize: 16, fontWeight: '700' }}>{s.status}: {s[driver.status]}</Text>
+            </View>
+            <Pressable onPress={() => { void choose(online ? 'offline' : workMode); }} disabled={busy} accessibilityRole="switch"
+              accessibilityState={{ checked: online, busy }} accessibilityLabel={online ? s.online : s.offline}
+              style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', padding: 14, borderRadius: 14,
+                backgroundColor: online ? colors.parcel : colors.line }}>
+              <Text style={{ fontSize: 22, fontWeight: '800', color: online ? '#fff' : colors.ink }}>{online ? s.online : s.offline}</Text>
+              <Switch value={online} onValueChange={(on) => { void choose(on ? workMode : 'offline'); }} disabled={busy}
+                trackColor={{ true: '#065F46', false: colors.muted }} />
+            </Pressable>
+            {online ? (
+              <View style={{ gap: 6 }}>
+                <Text style={{ color: colors.muted, fontWeight: '600' }}>{s.workType}</Text>
+                <Segmented<DriverMode>
+                  value={driver.active_mode}
+                  onChange={choose}
+                  onLockedPress={() => setNotice(`${s.taxiLocked}. ${lockReason}`)}
+                  options={[
+                    { value: 'parcel', label: s.parcel, accent: colors.parcel, locked: !driver.can_deliver_parcel },
+                    { value: 'taxi', label: s.taxi, accent: colors.taxi, locked: taxiLocked },
+                    { value: 'both', label: s.both, locked: taxiLocked || !driver.can_deliver_parcel },
+                  ]}
+                />
+              </View>
+            ) : null}
+          </Card>
+          {notice ? <Banner tone="warn" text={notice} /> : null}
+          {inspection && insp ? (
+            <Card>
+              <Text style={{ fontSize: 16, fontWeight: '700' }}>{s.insp.homeTitle}</Text>
+              <Banner tone={insp.tone} text={insp.text} />
+              {inspNeeded ? <Button title={inspection.status === 'missing' ? s.insp.cta : s.insp.redo} onPress={() => { setMenu(false); router.push('/inspection'); }} /> : null}
+            </Card>
           ) : null}
-        </Card>
-      ) : null}
-
-      {readiness && driver.status === 'approved' ? (
-        <Card>
-          <Text style={{ fontSize: 16, fontWeight: '700', color: readiness.ready ? colors.parcel : colors.danger }}>
-            {readiness.ready ? `✓ ${s.readyTitle}` : s.notReadyTitle}
-          </Text>
-          {!readiness.ready ? (Object.keys(readiness.checks) as (keyof DriverReadiness['checks'])[]).filter((k) => !readiness.checks[k]).map((k) => (
-            <Text key={k} style={{ fontSize: 15 }}>✗ {s.readiness[k]}</Text>
-          )) : null}
-        </Card>
-      ) : null}
-
-      {/* The live feed only accepts approved drivers: a driver still in review is not "disconnected". */}
-      {!api.demo && driver.status === 'approved' && !live.connected ? <Banner tone="warn" text={s.liveOffline} /> : null}
-      {live.notice ? <Banner tone="warn" text={s[live.notice]} /> : null}
-      {live.gps === 'foreground_only' || live.gps === 'denied' ? (
-        <Pressable onPress={() => { void Linking.openSettings(); }} accessibilityRole="button">
-          <Banner tone="warn" text={`${live.gps === 'denied' ? s.locationDenied : s.bgLocationNeeded} ${s.openSettings} ›`} />
-        </Pressable>
-      ) : null}
-      {pushState === 'denied' && driver.active_mode !== 'offline' ? (
-        <Pressable onPress={() => { void Linking.openSettings(); }} accessibilityRole="button">
-          <Banner tone="warn" text={`${s.notificationsOffDriver} ${s.openSettings} ›`} />
-        </Pressable>
-      ) : null}
-      {live.offer ? <OfferCard key={live.offer.trip.id} offer={live.offer} s={s} locale={locale} onRespond={live.respond} /> : null}
-
-      {live.trips.length ? <Label>{s.activeTrips}</Label> : null}
-      {live.trips.map((t) => <ActiveTripCard key={t.id} trip={t} api={api} s={s} locale={locale} onAdvance={live.advance} onCancel={live.cancel} onNavigate={() => setNavId(t.id)} />)}
+          {readiness && driver.status === 'approved' ? (
+            <Card>
+              <Text style={{ fontSize: 16, fontWeight: '700', color: readiness.ready ? colors.parcel : colors.danger }}>
+                {readiness.ready ? `✓ ${s.readyTitle}` : s.notReadyTitle}
+              </Text>
+              {!readiness.ready ? (Object.keys(readiness.checks) as (keyof DriverReadiness['checks'])[]).filter((k) => !readiness.checks[k]).map((k) => (
+                <Text key={k} style={{ fontSize: 15 }}>✗ {s.readiness[k]}</Text>
+              )) : null}
+            </Card>
+          ) : null}
+          <Button variant="secondary" title={s.closeLabel} onPress={() => setMenu(false)} />
+        </Screen>
+      </Modal>
 
       <Modal visible={!!navTrip} animationType="slide" presentationStyle="fullScreen" onRequestClose={() => setNavId(undefined)}>
         {navTrip ? (
@@ -185,15 +271,36 @@ export default function HomeScreen() {
           </SafeAreaView>
         ) : null}
       </Modal>
-
-      {/* After drop-off: rate the customer (1-5 stars, optional comment for staff), or skip. */}
-      {live.toRate.map((t) => (
-        <Card key={`rate-${t.id}`}>
-          <RatingPrompt api={api} s={s} locale={locale} tripId={t.id}
-            prompt={t.service_type === 'taxi' ? s.rateRiderPrompt : s.rateSenderPrompt} commentLabel={s.rateRiderComment}
-            onDone={() => setTimeout(() => live.rated(t.id), 1500)} onSkip={() => live.rated(t.id)} />
-        </Card>
-      ))}
-    </Screen>
+    </View>
   );
 }
+
+type IconName = React.ComponentProps<typeof Ionicons>['name'];
+
+/** Round white button floating over the map. */
+function RoundButton({ icon, label, onPress, tint = colors.ink, flat = false }: { icon: IconName; label: string; onPress: () => void; tint?: string; flat?: boolean }) {
+  return (
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label} hitSlop={6}
+      style={[{ width: 48, height: 48, borderRadius: 24, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' }, flat ? null : st.shadow]}>
+      <Ionicons name={icon} size={24} color={tint} />
+    </Pressable>
+  );
+}
+
+const st = StyleSheet.create({
+  shadow: { shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 5 },
+  topRow: { position: 'absolute', left: 12, right: 12, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  pill: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 18, height: 48, borderRadius: 24,
+    shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 5 },
+  warnings: { position: 'absolute', left: 12, right: 12, gap: 6 },
+  address: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: colors.ink, borderRadius: 14, paddingHorizontal: 16, paddingVertical: 12 },
+  bottom: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+  sheet: { backgroundColor: '#fff', borderTopLeftRadius: 20, borderTopRightRadius: 20,
+    shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 10, shadowOffset: { width: 0, height: -2 }, elevation: 12 },
+  grip: { alignSelf: 'center', width: 40, height: 5, borderRadius: 3, backgroundColor: colors.line },
+  go: { alignSelf: 'center', marginBottom: 16, width: 104, height: 104, borderRadius: 52, backgroundColor: '#1D4ED8', alignItems: 'center', justifyContent: 'center',
+    borderWidth: 4, borderColor: '#fff', shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 8 },
+  bar: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#fff', paddingHorizontal: 12, paddingVertical: 14,
+    borderTopLeftRadius: 20, borderTopRightRadius: 20, shadowColor: '#000', shadowOpacity: 0.15, shadowRadius: 8, shadowOffset: { width: 0, height: -2 }, elevation: 10 },
+  offBtn: { paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12, backgroundColor: colors.dangerSoft },
+});

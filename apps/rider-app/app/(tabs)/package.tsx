@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { Linking, Share, Switch, Text, View } from 'react-native';
 import { Banner, Button, Card, Chip, Field, Label, Screen, colors } from '@transpo/ui';
-import { errorText, money, type ParcelSize, type Place, type ProofRequired, type QuoteResponse, type Trip } from '@transpo/client';
+import { errorText, money, type ParcelSize, type Place, type PromoInfo, type ProofRequired, type QuoteResponse, type Trip } from '@transpo/client';
 import { useApp } from '@/src/app-context';
 import { bookTrip } from '@/src/book';
 import { TripTracker } from '@/src/trip-tracker';
 import { TripPlanner } from '@/src/trip-planner';
 import { QuoteSummary } from '@/src/components';
+import { PromoField } from '@/src/promo-field';
 
 const PHONE = /^\+?1?[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{4}$/;
 const MAX_KG = 50;
@@ -28,6 +29,8 @@ export default function PackageScreen() {
   const [booked, setBooked] = useState<Trip>();
   const [trackingUrl, setTrackingUrl] = useState<string>();
   const [error, setError] = useState<string>();
+  // Promo code (delivery or taxi+delivery codes): the discount is taken when the delivery is paid in the app.
+  const [promo, setPromo] = useState<PromoInfo>();
 
   const weightKg = Number(weight.replace(',', '.'));
   // Price depends on route, size, weight and express; a change needs a new quote.
@@ -53,6 +56,7 @@ export default function PackageScreen() {
     try {
       const trip = await bookTrip(api, s, {
         service_type: 'parcel', pickup: from, dropoff: to, pickup_address: from.label, dropoff_address: to.label,
+        ...(promo ? { promo_code: promo.code } : {}),
         parcel: {
           size, weight_kg: weightKg, recipient_name: name.trim(), recipient_phone: phone.trim(), is_express: express, proof_required: proof,
           pickup_instructions: pickupNotes.trim() || undefined, dropoff_instructions: dropoffNotes.trim() || undefined,
@@ -128,6 +132,7 @@ export default function PackageScreen() {
       {tier?.upgraded ? <Banner tone="warn" text={`${s.tierBy} ${tierLabel(tier.tier)}${tier.heavy ? ` · ${s.heavy}` : ''}`} /> : null}
       {surge > 1 ? <Banner tone="warn" text={`${s.busyPricing}${surge.toFixed(1)}`} /> : null}
       {quote ? <QuoteSummary q={quote} /> : null}
+      {from && to && !booked ? <PromoField service="parcel" quote={quote} promo={promo} onChange={setPromo} /> : null}
 
       {booked ? (
         <Card>

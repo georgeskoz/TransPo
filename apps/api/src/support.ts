@@ -174,19 +174,37 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
     };
   });
 
+  /**
+   * Riders and delivery clients. With q: look one up by phone (as typed), email, name or id (drivers and
+   * staff included). Without q: the list of customers, newest activity first. service=taxi keeps people
+   * who took a taxi ride, service=parcel people who sent a parcel (someone who did both is in both).
+   */
   app.get('/v1/admin/riders', async (req) => {
-    const { q } = z.object({ q: z.string().trim().min(2).max(100) }).parse(req.query);
-    const phone = phoneQuery(q);
+    const { q, service } = z.object({
+      q: z.string().trim().min(2).max(100).optional().or(z.literal('').transform(() => undefined)),
+      service: z.enum(['taxi', 'parcel']).optional(),
+    }).parse(req.query);
     const args: unknown[] = [];
-    let cond: string;
-    if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q)) { args.push(q); cond = 'u.id = $1'; }
-    else if (phone) { args.push(phone); cond = 'u.phone_e164 = $1'; }
-    else if (q.includes('@')) { args.push(q.toLowerCase()); cond = 'lower(u.email) = $1'; }
-    else { args.push(`%${q.replace(/[%_\\]/g, (c) => `\\${c}`)}%`); cond = 'u.full_name ILIKE $1'; }
+    let cond = 'TRUE';
+    if (q) {
+      const phone = phoneQuery(q);
+      if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q)) { args.push(q); cond = 'u.id = $1'; }
+      else if (phone) { args.push(phone); cond = 'u.phone_e164 = $1'; }
+      else if (q.includes('@')) { args.push(q.toLowerCase()); cond = 'lower(u.email) = $1'; }
+      else { args.push(`%${q.replace(/[%_\\]/g, (c) => `\\${c}`)}%`); cond = 'u.full_name ILIKE $1'; }
+    }
+    // The plain list shows customers: anyone with a trip, plus accounts that are neither a driver nor staff.
+    const having = [
+      q ? null : '(count(t.*) > 0 OR (d.id IS NULL AND s.staff_role IS NULL))',
+      service === 'taxi' ? `count(t.*) FILTER (WHERE t.service_type = 'taxi') > 0` : null,
+      service === 'parcel' ? `count(t.*) FILTER (WHERE t.service_type = 'parcel') > 0` : null,
+    ].filter(Boolean);
     const { rows } = await db.query(
       `SELECT u.id, u.full_name, u.phone_e164 AS phone, u.email, u.locale, u.created_at, u.disabled_at, u.deleted_at,
               d.id AS driver_id, s.staff_role,
               count(t.*)::int AS trips, max(t.requested_at) AS last_trip_at,
+              count(t.*) FILTER (WHERE t.service_type = 'taxi')::int AS taxi_trips,
+              count(t.*) FILTER (WHERE t.service_type = 'parcel')::int AS parcel_trips,
               COALESCE(sum(t.charged_cents), 0)::int AS charged_cents,
               count(t.*) FILTER (WHERE t.status = 'cancelled')::int AS cancelled,
               ${riderRatingSql('u.id')} AS rating
@@ -194,8 +212,10 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
          LEFT JOIN drivers d ON d.user_id = u.id
          LEFT JOIN staff_members s ON s.user_id = u.id
          LEFT JOIN trips t ON t.customer_id = u.id
-        WHERE ${cond}
-        GROUP BY u.id, d.id, s.staff_role ORDER BY max(t.requested_at) DESC NULLS LAST, u.created_at DESC LIMIT 50`, args);
+        WHERE ${cond}${q ? '' : ' AND u.deleted_at IS NULL'}
+        GROUP BY u.id, d.id, s.staff_role
+        ${having.length ? `HAVING ${having.join(' AND ')}` : ''}
+        ORDER BY max(t.requested_at) DESC NULLS LAST, u.created_at DESC LIMIT ${q ? 50 : 500}`, args);
     // Their rating as a customer (given by drivers), with the low-rating flag.
     return rows.map((r) => ({ ...r, rating: summary(r.rating) }));
   });

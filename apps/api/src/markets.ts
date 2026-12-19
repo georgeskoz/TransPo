@@ -69,6 +69,8 @@ const MarketPatch = z.object({
     reminder_min: z.number().int().min(SCHEDULING_LIMITS.reminder_min[0]).max(SCHEDULING_LIMITS.reminder_min[1]),
     arrive_buffer_min: z.number().int().min(SCHEDULING_LIMITS.arrive_buffer_min[0]).max(SCHEDULING_LIMITS.arrive_buffer_min[1]),
   }).refine((r) => r.min_ahead_min >= r.lead_min, { message: 'min_ahead_min must be at least lead_min' }).optional(),
+  /** Who runs taxis and deliveries in the market (operator codes; null = TransPo itself). */
+  operators: z.object({ taxi: z.string().max(40).nullable().optional(), parcel: z.string().max(40).nullable().optional() }).optional(),
   reason: Reason,
 });
 const blank = (v: string | null | undefined) => (v == null || v.trim() === '' ? null : v.trim());
@@ -80,8 +82,21 @@ const OperatorBody = z.object({
   qst_number: z.string().regex(/^\d{10}\s?TQ\s?\d{4}$/i).nullable().or(z.literal('')).transform(blank),
   neq: z.string().regex(/^\d{10}$/).nullable().or(z.literal('')).transform(blank),
   ctq_number: z.string().max(40).nullable().or(z.literal('')).transform(blank),
+  address: z.string().max(300).nullable().optional().or(z.literal('')).transform(blank),
+  logo_url: z.string().regex(/^https:\/\/\S+$/, 'https URL').max(500).nullable().optional().or(z.literal('')).transform(blank),
+  /** What it runs: taxis, deliveries or both. */
+  services: z.array(z.enum(['taxi', 'parcel'])).min(1).max(2).optional(),
+  /** Markets (jurisdiction codes) where it runs those services. It replaces the operator there for each of them. */
+  markets: z.array(z.string().max(40)).max(50).optional(),
   reason: Reason,
 });
+const OPERATOR_COLS = ['legal_name', 'display_name', 'gst_hst_number', 'qst_number', 'neq', 'ctq_number', 'address', 'logo_url', 'services'] as const;
+const normTaxNo = (v: string | null) => (v ? v.replace(/\s+/g, '').toUpperCase() : null);
+/** A code for a new operator from its name: 'Taxi Hull Inc.' -> 'TAXI_HULL_INC'. */
+export function operatorCode(name: string) {
+  const c = name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().replace(/[^A-Z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 30);
+  return c || 'OPERATOR';
+}
 const TariffBody = z.object({
   base_fare_cents: z.number(), per_km_cents: z.number(), per_min_wait_cents: z.number(),
   min_fare_cents: z.number(), multiplier: z.number(), max_surge_multiplier: z.number(),
@@ -107,7 +122,9 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
  *  POST /v1/admin/markets                       start a market for a jurisdiction (TransPo brand, default fee)
  *  PUT  /v1/admin/markets/:code                 fees, brand, receipt and GST/QST mode (a new version; old trips keep theirs)
  *  PUT  /v1/admin/markets/:code/fees            fees only (kept for older portals)
- *  PUT  /v1/admin/operators/:code               operator's legal name, tax numbers, NEQ, CTQ number
+ *  GET  /v1/admin/operators                     every operator (taxi and delivery companies) and the markets it runs
+ *  POST /v1/admin/operators                     add an operator: legal name, address, GST/QST, logo, services, markets
+ *  PUT  /v1/admin/operators/:code               change an operator's details, services and markets
  *  PUT  /v1/admin/tariffs/:id                   new version of a tariff (taxi meter / parcel price)
  *  PUT  /v1/admin/drivers/:id/tax-remitter      one driver's GST/QST exception
  *  GET  /v1/admin/settings/changes              the log of every change above
@@ -148,11 +165,11 @@ export function registerMarkets(app: FastifyInstance, deps: {
     if (!requireRole(req, reply, 'admin')) return reply;
     const { rows } = await db.query(
       `SELECT DISTINCT ON (m.jurisdiction_id) m.id, j.code AS market, j.name AS jurisdiction_name, m.version, m.effective_from, m.created_at,
-              m.brand, m.platform_fee, m.receipt, m.tax, m.parcel, m.inspection, m.rider_alerts, m.dispatch, m.pickup_rules, m.scheduling, row_to_json(o) AS operator,
+              m.brand, m.platform_fee, m.receipt, m.tax, m.parcel, m.inspection, m.rider_alerts, m.dispatch, m.pickup_rules, m.scheduling, row_to_json(o) AS operator, row_to_json(po) AS parcel_operator,
               (SELECT count(*)::int FROM drivers d WHERE d.tax_remitter IS NOT NULL AND d.deleted_at IS NULL
                   AND d.home_jurisdiction_id IN (SELECT id FROM jurisdictions c WHERE c.id = j.id OR c.parent_id = j.id)) AS driver_tax_exceptions
          FROM market_settings m JOIN jurisdictions j ON j.id = m.jurisdiction_id
-         LEFT JOIN operators o ON o.code = m.operator_code
+         LEFT JOIN operators o ON o.code = m.operator_code LEFT JOIN operators po ON po.code = m.parcel_operator_code
         WHERE m.effective_from <= now()
         ORDER BY m.jurisdiction_id, m.version DESC`);
     const free = (await db.query(
@@ -193,14 +210,25 @@ export function registerMarkets(app: FastifyInstance, deps: {
   });
 
   /** Applies a patch as a new market version and logs each changed part. */
-  async function updateMarket(code: string, patch: z.infer<typeof MarketPatch>, by: string) {
-    const client = await db.connect();
+  async function updateMarket(code: string, patch: z.infer<typeof MarketPatch>, by: string, tx?: pg.PoolClient) {
+    const client = tx ?? await db.connect();
     try {
-      await client.query('BEGIN');
+      if (!tx) await client.query('BEGIN');
       const cur = (await client.query(
         `SELECT m.* FROM market_settings m JOIN jurisdictions j ON j.id = m.jurisdiction_id
           WHERE j.code = $1 ORDER BY m.version DESC LIMIT 1 FOR UPDATE OF m`, [code])).rows[0];
-      if (!cur) { await client.query('ROLLBACK'); return null; }
+      if (!cur) { if (!tx) await client.query('ROLLBACK'); return null; }
+      const ops = {
+        taxi: patch.operators?.taxi === undefined ? cur.operator_code : patch.operators.taxi,
+        parcel: patch.operators?.parcel === undefined ? cur.parcel_operator_code : patch.operators.parcel,
+      };
+      for (const c of [ops.taxi, ops.parcel]) {
+        if (c && !(await client.query(`SELECT 1 FROM operators WHERE code = $1`, [c])).rowCount) {
+          if (!tx) await client.query('ROLLBACK');
+          return { error: 'operator_not_found' as const };
+        }
+      }
+      const opsChanged = ops.taxi !== cur.operator_code || ops.parcel !== cur.parcel_operator_code;
       const next = {
         platform_fee: patch.platform_fee ? { taxi: patch.platform_fee.taxi, parcel: patch.platform_fee.parcel, placeholder: false } : cur.platform_fee,
         brand: patch.brand ? { ...cur.brand, ...patch.brand } : cur.brand,
@@ -214,21 +242,22 @@ export function registerMarkets(app: FastifyInstance, deps: {
         scheduling: patch.scheduling ? { ...cur.scheduling, ...patch.scheduling } : cur.scheduling,
       };
       const changed = (['platform_fee', 'brand', 'receipt', 'tax', 'parcel', 'inspection', 'rider_alerts', 'dispatch', 'pickup_rules', 'scheduling'] as const).filter((k) => !same(cur[k] ?? {}, next[k] ?? {}));
-      if (!changed.length) { await client.query('ROLLBACK'); return { id: cur.id, version: cur.version, platform_fee: cur.platform_fee, unchanged: true }; }
+      if (!changed.length && !opsChanged) { if (!tx) await client.query('ROLLBACK'); return { id: cur.id, version: cur.version, platform_fee: cur.platform_fee, unchanged: true }; }
       // A new version: trips already booked keep the rules they were priced with.
       const row = (await client.query(
-        `INSERT INTO market_settings (jurisdiction_id, version, operator_code, brand, platform_fee, receipt, tax, parcel, inspection, rider_alerts, dispatch, pickup_rules, scheduling, created_by, effective_from)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now())
-         RETURNING id, version, platform_fee, brand, receipt, tax, parcel, inspection, rider_alerts, dispatch, pickup_rules, scheduling`,
-        [cur.jurisdiction_id, cur.version + 1, cur.operator_code, next.brand, next.platform_fee, next.receipt, next.tax, next.parcel, next.inspection, next.rider_alerts, next.dispatch, next.pickup_rules, next.scheduling, by])).rows[0];
+        `INSERT INTO market_settings (jurisdiction_id, version, operator_code, parcel_operator_code, brand, platform_fee, receipt, tax, parcel, inspection, rider_alerts, dispatch, pickup_rules, scheduling, created_by, effective_from)
+         VALUES ($1, $2, $3, $15, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, now())
+         RETURNING id, version, operator_code, parcel_operator_code, platform_fee, brand, receipt, tax, parcel, inspection, rider_alerts, dispatch, pickup_rules, scheduling`,
+        [cur.jurisdiction_id, cur.version + 1, ops.taxi, next.brand, next.platform_fee, next.receipt, next.tax, next.parcel, next.inspection, next.rider_alerts, next.dispatch, next.pickup_rules, next.scheduling, by, ops.parcel])).rows[0];
       for (const k of changed) await logChange(client, by, k, code, cur[k], next[k], patch.reason);
-      await client.query('COMMIT');
-      return { ...row, changed };
+      if (opsChanged) await logChange(client, by, 'operator', code, { taxi: cur.operator_code, parcel: cur.parcel_operator_code }, ops, patch.reason);
+      if (!tx) await client.query('COMMIT');
+      return { ...row, changed: opsChanged ? [...changed, 'operators'] : changed };
     } catch (e) {
-      await client.query('ROLLBACK');
+      if (!tx) await client.query('ROLLBACK');
       throw e;
     } finally {
-      client.release();
+      if (!tx) client.release();
     }
   }
 
@@ -239,6 +268,7 @@ export function registerMarkets(app: FastifyInstance, deps: {
     const body = MarketPatch.parse(req.body);
     const r = await updateMarket(code, body, me.userId);
     if (!r) return reply.status(404).send({ error: 'market_not_found' });
+    if ('error' in r) return reply.status(400).send(r);
     req.log.info({ market: code, changed: (r as { changed?: string[] }).changed, by: me.userId }, 'market settings changed');
     return r;
   });
@@ -254,25 +284,115 @@ export function registerMarkets(app: FastifyInstance, deps: {
     return r;
   });
 
+  /** The markets each operator runs, from the settings in force. */
+  async function operatorMarkets(client: Db) {
+    const { rows } = await client.query(
+      `SELECT DISTINCT ON (m.jurisdiction_id) j.code AS market, j.name, m.operator_code, m.parcel_operator_code
+         FROM market_settings m JOIN jurisdictions j ON j.id = m.jurisdiction_id
+        WHERE m.effective_from <= now() ORDER BY m.jurisdiction_id, m.version DESC`);
+    return rows as { market: string; name: string; operator_code: string | null; parcel_operator_code: string | null }[];
+  }
+
+  app.get('/v1/admin/operators', async (req, reply) => {
+    if (!requireRole(req, reply, 'admin')) return reply;
+    const [ops, markets] = await Promise.all([db.query(`SELECT * FROM operators ORDER BY created_at, code`), operatorMarkets(db)]);
+    return {
+      operators: ops.rows.map((o) => ({
+        ...o,
+        services: o.services ?? ['taxi', 'parcel'],
+        markets: markets.filter((m) => m.operator_code === o.code || m.parcel_operator_code === o.code)
+          .map((m) => ({ market: m.market, name: m.name, taxi: m.operator_code === o.code, parcel: m.parcel_operator_code === o.code })),
+      })),
+      /** Markets an operator can be put in (each has one taxi and one delivery operator at most). */
+      markets: markets.map((m) => ({ market: m.market, name: m.name, taxi: m.operator_code, parcel: m.parcel_operator_code })).sort((a, b) => a.market.localeCompare(b.market)),
+    };
+  });
+
+  /**
+   * Puts the operator in the markets listed, for the services it runs (replacing the operator there),
+   * and takes it out of the other markets it ran. Each market touched gets a new version.
+   */
+  async function placeOperator(client: pg.PoolClient, code: string, services: string[], markets: string[], by: string, reason?: string) {
+    for (const m of await operatorMarkets(client)) {
+      const want = markets.includes(m.market);
+      const ops: { taxi?: string | null; parcel?: string | null } = {};
+      for (const [svc, cur] of [['taxi', m.operator_code], ['parcel', m.parcel_operator_code]] as const) {
+        const runs = want && services.includes(svc);
+        if (runs && cur !== code) ops[svc] = code;
+        else if (!runs && cur === code) ops[svc] = null;
+      }
+      if (Object.keys(ops).length) await updateMarket(m.market, { operators: ops, reason }, by, client);
+    }
+  }
+
+  app.post('/v1/admin/operators', async (req, reply) => {
+    const me = settingsAdmin(req, reply);
+    if (!me) return reply;
+    const { reason, markets, ...body } = OperatorBody.parse(req.body);
+    const services = body.services ?? ['taxi', 'parcel'];
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      const known = new Set((await operatorMarkets(client)).map((m) => m.market));
+      const unknown = (markets ?? []).filter((m) => !known.has(m));
+      if (unknown.length) { await client.query('ROLLBACK'); return reply.status(400).send({ error: 'market_not_found', markets: unknown }); }
+      // Same legal name twice is almost always a double click.
+      if ((await client.query(`SELECT 1 FROM operators WHERE lower(legal_name) = lower($1)`, [body.legal_name])).rowCount) {
+        await client.query('ROLLBACK'); return reply.status(409).send({ error: 'operator_exists' });
+      }
+      const base = operatorCode(body.display_name || body.legal_name);
+      let code = base;
+      for (let i = 2; (await client.query(`SELECT 1 FROM operators WHERE code = $1`, [code])).rowCount; i++) code = `${base.slice(0, 27)}_${i}`;
+      const row = (await client.query(
+        `INSERT INTO operators (code, legal_name, display_name, gst_hst_number, qst_number, neq, ctq_number, address, logo_url, services)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+        [code, body.legal_name, body.display_name, normTaxNo(body.gst_hst_number), normTaxNo(body.qst_number), body.neq, body.ctq_number,
+          body.address ?? null, body.logo_url ?? null, services])).rows[0];
+      await logChange(client, me.userId, 'operator', code, null, Object.fromEntries(OPERATOR_COLS.map((c) => [c, row[c]])), reason);
+      if (markets?.length) await placeOperator(client, code, services, markets, me.userId, reason);
+      await client.query('COMMIT');
+      return reply.status(201).send(row);
+    } catch (e) {
+      await client.query('ROLLBACK');
+      throw e;
+    } finally {
+      client.release();
+    }
+  });
+
   app.put('/v1/admin/operators/:code', async (req, reply) => {
     const me = settingsAdmin(req, reply);
     if (!me) return reply;
     const { code } = z.object({ code: z.string().max(40) }).parse(req.params);
-    const { reason, ...body } = OperatorBody.parse(req.body);
-    const cols = ['legal_name', 'display_name', 'gst_hst_number', 'qst_number', 'neq', 'ctq_number'] as const;
+    const { reason, markets, ...body } = OperatorBody.parse(req.body);
     const client = await db.connect();
     try {
       await client.query('BEGIN');
       const cur = (await client.query(`SELECT * FROM operators WHERE code = $1 FOR UPDATE`, [code])).rows[0];
       if (!cur) { await client.query('ROLLBACK'); return reply.status(404).send({ error: 'operator_not_found' }); }
-      const norm = (v: string | null) => (v ? v.replace(/\s+/g, '').toUpperCase() : null);
-      const next = { ...body, gst_hst_number: norm(body.gst_hst_number), qst_number: norm(body.qst_number) };
-      const before = Object.fromEntries(cols.map((c) => [c, cur[c]]));
+      // Fields left out (older portals) keep their value.
+      const next = {
+        legal_name: body.legal_name, display_name: body.display_name,
+        gst_hst_number: normTaxNo(body.gst_hst_number), qst_number: normTaxNo(body.qst_number), neq: body.neq, ctq_number: body.ctq_number,
+        address: body.address === undefined ? cur.address : body.address,
+        logo_url: body.logo_url === undefined ? cur.logo_url : body.logo_url,
+        services: body.services ?? cur.services,
+      };
+      const before = Object.fromEntries(OPERATOR_COLS.map((c) => [c, cur[c]]));
       const row = (await client.query(
-        `UPDATE operators SET legal_name = $2, display_name = $3, gst_hst_number = $4, qst_number = $5, neq = $6, ctq_number = $7
+        `UPDATE operators SET legal_name = $2, display_name = $3, gst_hst_number = $4, qst_number = $5, neq = $6, ctq_number = $7,
+                address = $8, logo_url = $9, services = $10, updated_at = now()
           WHERE code = $1 RETURNING *`,
-        [code, next.legal_name, next.display_name, next.gst_hst_number, next.qst_number, next.neq, next.ctq_number])).rows[0];
+        [code, next.legal_name, next.display_name, next.gst_hst_number, next.qst_number, next.neq, next.ctq_number, next.address, next.logo_url, next.services])).rows[0];
       if (!same(before, next)) await logChange(client, me.userId, 'operator', code, before, next, reason);
+      if (markets || body.services) {
+        const all = await operatorMarkets(client);
+        const known = new Set(all.map((m) => m.market));
+        const unknown = (markets ?? []).filter((m) => !known.has(m));
+        if (unknown.length) { await client.query('ROLLBACK'); return reply.status(400).send({ error: 'market_not_found', markets: unknown }); }
+        const where = markets ?? all.filter((m) => m.operator_code === code || m.parcel_operator_code === code).map((m) => m.market);
+        await placeOperator(client, code, next.services, where, me.userId, reason);
+      }
       await client.query('COMMIT');
       return row;
     } catch (e) {
@@ -365,7 +485,7 @@ export function registerMarkets(app: FastifyInstance, deps: {
 }
 
 export interface FeeSummaryRow {
-  market: string; operator_code: string | null; service_type: 'taxi' | 'parcel';
+  market: string; operator_code: string | null; operator_name: string | null; service_type: 'taxi' | 'parcel';
   trips: number; charged_cents: number; refunded_cents: number; fee_cents: number; fee_net_cents: number; paid_out_cents: number;
 }
 
@@ -377,10 +497,11 @@ export interface FeeSummaryRow {
 export async function platformFeeReport(db: pg.Pool, from: string, to: string, label: string) {
   const { rows } = await db.query(
     `SELECT t.id, to_char(t.completed_at AT TIME ZONE '${TZ}', 'YYYY-MM-DD"T"HH24:MI') AS completed_at, t.service_type,
-            COALESCE(j.code, 'default') AS market, t.operator_code, t.platform_fee_cents AS fee,
+            COALESCE(j.code, 'default') AS market, t.operator_code, op.legal_name AS operator_name, t.platform_fee_cents AS fee,
             pay.charged, pay.refunded, COALESCE(tr.paid, 0)::int AS paid_out
        FROM trips t
        LEFT JOIN market_settings m ON m.id = t.market_setting_id LEFT JOIN jurisdictions j ON j.id = m.jurisdiction_id
+       LEFT JOIN operators op ON op.code = t.operator_code
        JOIN LATERAL (SELECT COALESCE(SUM(p.captured_cents), 0)::int AS charged, COALESCE(SUM(p.refunded_cents), 0)::int AS refunded
                        FROM payments p WHERE p.trip_id = t.id AND p.kind IN ('fare', 'fare_extra') AND p.status = 'captured') pay ON pay.charged > 0
        LEFT JOIN LATERAL (SELECT SUM(x.amount_cents - x.reversed_cents) AS paid FROM driver_transfers x JOIN payments p ON p.id = x.payment_id
@@ -393,7 +514,7 @@ export async function platformFeeReport(db: pg.Pool, from: string, to: string, l
   const groups = new Map<string, FeeSummaryRow>();
   for (const x of rows) {
     const key = `${x.market}|${x.operator_code ?? ''}|${x.service_type}`;
-    const g = groups.get(key) ?? { market: x.market, operator_code: x.operator_code, service_type: x.service_type, trips: 0, charged_cents: 0, refunded_cents: 0, fee_cents: 0, fee_net_cents: 0, paid_out_cents: 0 };
+    const g = groups.get(key) ?? { market: x.market, operator_code: x.operator_code, operator_name: x.operator_name ?? null, service_type: x.service_type, trips: 0, charged_cents: 0, refunded_cents: 0, fee_cents: 0, fee_net_cents: 0, paid_out_cents: 0 };
     g.trips += 1; g.charged_cents += x.charged; g.refunded_cents += x.refunded; g.fee_cents += x.fee; g.fee_net_cents += netFee(x); g.paid_out_cents += x.paid_out;
     groups.set(key, g);
   }
@@ -404,7 +525,7 @@ export async function platformFeeReport(db: pg.Pool, from: string, to: string, l
     title: `Frais de plateforme TransPo / TransPo platform fees ${label}`,
     period: label,
     columns: ['trip_id', 'completed_at', 'market', 'operator', 'service', 'charged', 'refunded', 'platform_fee', 'platform_fee_after_refunds', 'paid_to_driver'],
-    rows: rows.map((x) => [x.id, x.completed_at, x.market, x.operator_code ?? '', x.service_type, money(x.charged), money(x.refunded), money(x.fee), money(netFee(x)), money(x.paid_out)]),
+    rows: rows.map((x) => [x.id, x.completed_at, x.market, x.operator_name ?? x.operator_code ?? '', x.service_type, money(x.charged), money(x.refunded), money(x.fee), money(netFee(x)), money(x.paid_out)]),
     warnings: [],
   };
   return { period: label, summary, total, detail };
