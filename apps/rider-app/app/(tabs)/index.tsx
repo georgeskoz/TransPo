@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Switch, Text, TextInput, View } from 'react-native';
 import { ApiError, isActive } from '@transpo/client';
 import { Banner, Button, Card, Field, Label, Screen, Segmented, colors } from '@transpo/ui';
-import { errorText, money, type Place, type QuoteResponse, type RiderBusinessAccount } from '@transpo/client';
+import { errorText, money, type Place, type PromoInfo, type QuoteResponse, type RiderBusinessAccount } from '@transpo/client';
 import { useApp } from '@/src/app-context';
 import { bookTrip } from '@/src/book';
 import { WhenPicker, firstSlot, whenText } from '@/src/when-picker';
@@ -50,6 +50,11 @@ export default function RideScreen() {
   const [reference, setReference] = useState('');
   // A note for the driver ("door 3", "big suitcase"), shown on the offer and the trip.
   const [note, setNote] = useState('');
+  // Promo code: checked when applied; the discount is taken at the end of a ride paid in the app.
+  const [promoText, setPromoText] = useState('');
+  const [promo, setPromo] = useState<PromoInfo>();
+  const [promoError, setPromoError] = useState<string>();
+  const [promoBusy, setPromoBusy] = useState(false);
   useEffect(() => { api.businessAccounts().then((r) => setCompanies(r.accounts)).catch(() => undefined); }, [api]);
   const company = companies.find((c) => c.id === payer);
 
@@ -73,9 +78,25 @@ export default function RideScreen() {
     ...(contactList.some(Boolean) ? { passenger_contacts: contactList } : {}),
     ...(when === 'now' ? {} : mode === 'pickup' ? { scheduled_for: at.toISOString() } : { arrive_by: at.toISOString() }),
     ...(note.trim() ? { rider_note: note.trim() } : {}),
+    ...(promo && !company ? { promo_code: promo.code } : {}),
     ...(company ? { bill_to: { business_id: company.id, ...(reference.trim() ? { reference: reference.trim() } : {}) } } : {}),
   } : undefined;
   const sched = quote?.schedule;
+
+  async function applyPromo() {
+    if (!promoText.trim()) return;
+    setPromoBusy(true); setPromoError(undefined);
+    try {
+      setPromo(await api.checkPromo({ code: promoText, service_type: 'taxi',
+        ...(quote ? { total_cents: quote.estimate.total_cents, fee_cents: quote.estimate.driver_payout.platform_fee_cents } : {}) }));
+    } catch (e) { setPromo(undefined); setPromoError(errorText(e, locale)); } finally { setPromoBusy(false); }
+  }
+  // With a new estimate, ask again how much the code takes off.
+  useEffect(() => {
+    if (!promo || !quote) return;
+    api.checkPromo({ code: promo.code, service_type: 'taxi', total_cents: quote.estimate.total_cents, fee_cents: quote.estimate.driver_payout.platform_fee_cents })
+      .then(setPromo).catch(() => undefined);
+  }, [quote]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function getQuote() {
     if (!req) return;
@@ -226,6 +247,30 @@ export default function RideScreen() {
       {from && to ? (
         <Card>
           <Field label={s.noteForDriver} placeholder={s.noteForDriverHint} value={note} onChangeText={setNote} maxLength={200} multiline />
+        </Card>
+      ) : null}
+
+      {from && to && !company ? (
+        <Card>
+          <Label>{s.promoCode}</Label>
+          {promo ? (
+            <View style={{ gap: 6 }}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <Text style={{ fontSize: 16, fontWeight: '700', color: colors.parcel }}>✓ {s.promoApplied(promo.code)}</Text>
+                <Button variant="secondary" title={s.promoRemove} onPress={() => { setPromo(undefined); setPromoText(''); }} />
+              </View>
+              {promo.description ? <Text>{promo.description}</Text> : null}
+              <Text style={{ color: colors.muted }}>{promo.estimated_discount_cents != null ? s.promoAbout(money(promo.estimated_discount_cents, locale)) : s.promoCardOnly}</Text>
+            </View>
+          ) : (
+            <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
+              <TextInput value={promoText} onChangeText={(v) => { setPromoText(v); setPromoError(undefined); }} placeholder={s.promoCode} accessibilityLabel={s.promoCode}
+                autoCapitalize="characters" autoCorrect={false} maxLength={20}
+                style={{ flex: 1, borderWidth: 1, borderColor: colors.line, borderRadius: 10, padding: 10, fontSize: 15 }} />
+              <Button title={s.promoApply} onPress={applyPromo} loading={promoBusy} disabled={!promoText.trim()} />
+            </View>
+          )}
+          {promoError ? <Text style={{ color: colors.danger, marginTop: 6 }}>{promoError}</Text> : null}
         </Card>
       ) : null}
 

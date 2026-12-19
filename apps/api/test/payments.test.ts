@@ -89,9 +89,9 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
   }
 
   /** Books a ride, has the driver accept it and drive it to the given status. */
-  async function ride(until: 'matched' | 'in_progress' = 'in_progress') {
+  async function ride(until: 'matched' | 'in_progress' = 'in_progress', extra: object = {}) {
     const driver = await driverOnline();
-    const res = await post('/v1/trips', { service_type: 'taxi', operator_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE, tip_rate: 0.1 }, h.rider);
+    const res = await post('/v1/trips', { service_type: 'taxi', operator_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE, tip_rate: 0.1, ...extra }, h.rider);
     expect(res.statusCode).toBe(201);
     const trip = res.json();
     const offer = await driver.next((m) => m.type === 'offer');
@@ -113,6 +113,7 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     await db.query(`DELETE FROM payments WHERE trip_id IN (${trips})`);
     await db.query(`DELETE FROM receipts WHERE trip_id IN (${trips})`);
     await db.query(`DELETE FROM trips WHERE customer_id = $1`, [RIDER]);
+    await db.query(`DELETE FROM promo_codes WHERE code LIKE 'PAYTEST%'`);
     await db.query(`DELETE FROM driver_payout_accounts WHERE driver_id = $1`, [DRIVER]);
     await db.query(`DELETE FROM payment_customers WHERE user_id = $1`, [RIDER]);
     await db.query(`DELETE FROM drivers WHERE id = $1`, [DRIVER]);
@@ -257,6 +258,56 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     expect((await db.query(`SELECT count(*)::int AS n FROM driver_transfers WHERE trip_id = $1`, [trip.id])).rows[0].n).toBe(0);
     const staff = (await get(`/v1/admin/trips/${trip.id}`, h.staff)).json();
     expect(staff.cash).toEqual({ collected_cents: 2500, fee_owed_cents: row.platform_fee_cents });
+  });
+
+  it('takes a promo code off the charge, never more than TransPo fee, and leaves the driver pay unchanged', async () => {
+    const made = await post('/v1/admin/promos', { code: 'paytest50', kind: 'percent', value: 50, description: 'Moitié prix' }, h.staff);
+    expect(made.statusCode).toBe(201);
+    expect(made.json()).toMatchObject({ code: 'PAYTEST50', per_rider_limit: 1, active: true });
+    expect((await post('/v1/admin/promos', { code: 'PAYTEST50', kind: 'amount', value: 500 }, h.staff)).statusCode).toBe(409);
+    const check = await post('/v1/promos/check', { code: ' paytest50 ', service_type: 'taxi', total_cents: 2000, fee_cents: 400 }, h.rider);
+    expect(check.json()).toMatchObject({ code: 'PAYTEST50', estimated_discount_cents: 400 });
+    expect((await post('/v1/promos/check', { code: 'NOPE123' }, h.rider)).json().error).toBe('promo_not_found');
+
+    const trip = await ride('in_progress', { promo_code: 'paytest50' });
+    await meterRanFor(trip.id, 10);
+    const done = await post(`/v1/trips/${trip.id}/status`, { status: 'completed', meter: { distance_m: 3_000, wait_seconds: 0 } }, h.driver);
+    expect(done.json().payment.status).toBe('captured');
+    const row = (await db.query(`SELECT final_quote, charged_cents, promo_discount_cents FROM trips WHERE id = $1`, [trip.id])).rows[0];
+    const fee = row.final_quote.driver_payout.platform_fee_cents;
+    // 50 % of the total is more than TransPo's 20 % fee: the discount stops at the fee.
+    expect(row.promo_discount_cents).toBe(fee);
+    expect(row.charged_cents).toBe(row.final_quote.total_cents - fee);
+    expect((await paymentRow(trip.id)).captured_cents).toBe(row.charged_cents);
+    const t = await transferRow(trip.id);
+    const f = row.final_quote;
+    expect(t.amount_cents).toBe(f.fare_cents - fee - Math.round(fee * 0.13) + f.tax_total_cents + f.tip_cents);
+    const receipt = (await get(`/v1/trips/${trip.id}/receipt`, h.rider)).json();
+    expect(receipt.promo).toEqual({ code: 'PAYTEST50', discount_cents: fee });
+    expect(receipt.lines.at(-1)).toMatchObject({ code: 'PROMO', amount_cents: -fee, label_fr: 'Promotion' });
+    expect(receipt.lines.reduce((s: number, l: any) => s + l.amount_cents, 0)).toBe(row.charged_cents);
+    // Once per rider by default.
+    expect((await post('/v1/promos/check', { code: 'PAYTEST50' }, h.rider)).json().error).toBe('promo_already_used');
+    const list = (await get('/v1/admin/promos', h.staff)).json().promos.find((p: any) => p.code === 'PAYTEST50');
+    expect(list).toMatchObject({ uses: 1, given_cents: fee });
+    // TransPo's net revenue in the accounting summary is its fee less the promo.
+    const day = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Toronto' });
+    const next = new Date(Date.now() + 86_400_000).toLocaleDateString('en-CA', { timeZone: 'America/Toronto' });
+    const sum = (await get(`/v1/admin/accounting/summary?from=${day}&to=${next}`, h.staff)).json();
+    expect(sum.total.promo_cents).toBeGreaterThanOrEqual(fee);
+  });
+
+  it('keeps a promo code for later when the ride is paid in cash, and refuses it on a turned-off code', async () => {
+    const made = (await post('/v1/admin/promos', { code: 'PAYTEST5', kind: 'amount', value: 500 }, h.staff)).json();
+    const trip = await ride('in_progress', { promo_code: 'PAYTEST5' });
+    await meterRanFor(trip.id, 10);
+    await post(`/v1/trips/${trip.id}/status`, { status: 'completed', meter: { distance_m: 3_000, wait_seconds: 0 }, payment: { method: 'cash' } }, h.driver);
+    expect((await db.query(`SELECT promo_discount_cents FROM trips WHERE id = $1`, [trip.id])).rows[0].promo_discount_cents).toBeNull();
+    expect((await post('/v1/promos/check', { code: 'PAYTEST5' }, h.rider)).statusCode).toBe(200);
+    expect((await app.inject({ method: 'PATCH', url: `/v1/admin/promos/${made.id}`, payload: { active: false }, headers: h.staff })).json().active).toBe(false);
+    expect((await post('/v1/promos/check', { code: 'PAYTEST5' }, h.rider)).json().error).toBe('promo_inactive');
+    const res = await post('/v1/trips', { service_type: 'taxi', operator_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE, promo_code: 'PAYTEST5' }, h.rider);
+    expect(res.json().error).toBe('promo_inactive');
   });
 
   it('charges a meter above the hold: the hold in full, the rest as a second charge, and pays the driver from both', async () => {

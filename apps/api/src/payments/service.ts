@@ -2,6 +2,7 @@ import type pg from 'pg';
 import { driverShare, fareTaxes, feeTaxOn, finalCharge, isQuebec, isTaxRemitter, meterHoldCents, resolveTaxRemitter, reversalFor, type MarketSettings, type Quote, type TaxRemitter, type TaxRules } from '@transpo/pricing';
 import { GatewayError, type GatewayEvent, type IntentResult, type PaymentGateway, type PayoutAccountStatus, type StripeAccountKey } from './gateway';
 import { buildReceipt } from './receipts';
+import { promoDiscount } from '../promos';
 
 export interface TripRow {
   id: string;
@@ -12,6 +13,8 @@ export interface TripRow {
   quote: Quote;
   final_quote: Quote | null;
   charged_cents: number | null;
+  promo_code_id?: string | null;
+  promo_discount_cents?: number | null;
 }
 
 /** Final pricing inputs for a trip, recomputed from its stored tariff and tax rules. */
@@ -276,11 +279,14 @@ export class PaymentsService {
       const p = await this.pricing(trip, meter);
       rules = p.rules;
       const f = finalCharge(trip.service_type, trip.quote, p.metered);
+      // Promo code: the discount comes off what the rider pays, never more than TransPo's fee on the ride.
+      const discount = await this.promoDiscountFor(tripId, f.amount_cents, f.quote.driver_payout.platform_fee_cents);
+      const owed = f.amount_cents - discount;
       // charged_cents = what the rider owes; the hold covers it, or the rest is a second charge.
       // platform_fee_cents = TransPo's fee on the price actually charged (the meter for taxis).
-      await this.db.query(`UPDATE trips SET final_quote = $2, charged_cents = $3, platform_fee_cents = $4 WHERE id = $1`,
-        [tripId, { ...f.quote, fare_basis: f.basis }, f.amount_cents, f.quote.driver_payout.platform_fee_cents]);
-      const amount = Math.min(f.amount_cents, pay.authorized_cents);
+      await this.db.query(`UPDATE trips SET final_quote = $2, charged_cents = $3, platform_fee_cents = $4, promo_discount_cents = $5 WHERE id = $1`,
+        [tripId, { ...f.quote, fare_basis: f.basis }, owed, f.quote.driver_payout.platform_fee_cents, trip.promo_code_id ? discount : null]);
+      const amount = Math.min(owed, pay.authorized_cents);
       try {
         const intent = await this.gatewayFor(pay.stripe_account).capture(pay.stripe_payment_intent_id, amount, `capture:${pay.id}`);
         await this.applyIntent(pay.id, intent);
@@ -307,6 +313,7 @@ export class PaymentsService {
       const msId = (await this.db.query(`SELECT market_setting_id FROM trips WHERE id = $1`, [tripId])).rows[0]?.market_setting_id;
       const market = msId && this.cfg.marketFor ? await this.cfg.marketFor(msId) : null;
       // GST/QST on TransPo's fee, taken from the driver's share (on unless the market turns it off).
+      // A promo discount is paid by TransPo out of its fee: the driver's share doesn't change.
       const share = driverShare(final, rules, remitter, { feeTax: feeTaxOn(market) });
       // GST/QST on the fare, kept with the transfer for the drivers' tax statements (Quebec agent model).
       const ft = fareTaxes(final, rules);
@@ -359,6 +366,13 @@ export class PaymentsService {
       [tripId, { ...final, fare_basis: f.basis }, f.amount_cents, final.driver_payout.platform_fee_cents, share]);
     await this.issueReceipt(tripId);
     return { status: 'invoice' as const, charged_cents: f.amount_cents };
+  }
+
+  /** The trip's promo discount on this final amount (0 without a code). See promos.ts. */
+  private async promoDiscountFor(tripId: string, totalCents: number, feeCents: number): Promise<number> {
+    const p = (await this.db.query(
+      `SELECT p.kind, p.value, p.max_discount_cents FROM trips t JOIN promo_codes p ON p.id = t.promo_code_id WHERE t.id = $1`, [tripId])).rows[0];
+    return p ? promoDiscount(p, totalCents, feeCents) : 0;
   }
 
   /** The part of a metered fare above the card hold, charged once to the rider's default card. */
@@ -612,6 +626,7 @@ export class PaymentsService {
     const t = (await this.db.query(
       `SELECT t.id, t.service_type, t.operator_type, t.pickup_address, t.dropoff_address, t.requested_at, t.completed_at, t.distance_m,
               t.quote, t.final_quote, t.charged_cents, t.meter, t.market_setting_id, t.payment_method, j.code AS jurisdiction_code,
+              t.promo_discount_cents, (SELECT code FROM promo_codes WHERE id = t.promo_code_id) AS promo_code,
               du.full_name AS driver_name, d.gst_hst_number AS driver_gst_hst_number, d.qst_number AS driver_qst_number
          FROM trips t JOIN jurisdictions j ON j.id = t.jurisdiction_id
          LEFT JOIN drivers d ON d.id = t.driver_id LEFT JOIN users du ON du.id = d.user_id
@@ -748,7 +763,7 @@ export class PaymentsService {
 
   private async trip(id: string): Promise<TripRow> {
     const t = (await this.db.query(
-      `SELECT id, service_type, status, customer_id, driver_id, quote, final_quote, charged_cents FROM trips WHERE id = $1`, [id])).rows[0];
+      `SELECT id, service_type, status, customer_id, driver_id, quote, final_quote, charged_cents, promo_code_id, promo_discount_cents FROM trips WHERE id = $1`, [id])).rows[0];
     if (!t) throw new PaymentError('trip_not_found', 404);
     return t;
   }

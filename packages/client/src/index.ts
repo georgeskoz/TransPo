@@ -224,6 +224,25 @@ export interface BusinessInvoice {
   totals: { rides: number; fare_cents: number; fees_cents: number; gst_cents: number; qst_cents: number; hst_cents: number; total_cents: number; driver_share_cents: number };
 }
 
+/** A promo code as the admin portal makes it. value: percent (1-100) or cents. */
+export interface PromoInput {
+  code: string; description?: string | null; kind: 'percent' | 'amount'; value: number; max_discount_cents?: number | null;
+  service_type?: 'taxi' | 'parcel' | null; starts_at?: string | null; ends_at?: string | null; max_uses?: number | null;
+  per_rider_limit?: number; active?: boolean;
+}
+/** A promo code in the admin list: uses so far and the total given (completed rides). */
+export interface AdminPromo extends Required<Omit<PromoInput, 'description'>> {
+  id: string; description: string | null; created_at: string; uses: number; given_cents: number;
+}
+
+/** A promo code as the rider sees it (POST /v1/promos/check). */
+export interface PromoInfo {
+  code: string; description: string | null; kind: 'percent' | 'amount'; value: number; max_discount_cents: number | null;
+  service_type: 'taxi' | 'parcel' | null; ends_at: string | null;
+  /** About how much off this estimate (never more than TransPo's fee); null without an estimate. */
+  estimated_discount_cents: number | null;
+}
+
 export interface TripRequest extends QuoteRequest {
   /** Book for later: the pickup time, or arrive_by (the pickup is worked out from the trip time). */
   scheduled_for?: string;
@@ -242,6 +261,8 @@ export interface TripRequest extends QuoteRequest {
   bill_to?: { business_id: string; reference?: string };
   /** Taxi: a note for the driver ("door 3", "I have a big suitcase"), shown on the offer and the trip. */
   rider_note?: string;
+  /** Promo code (checkPromo first): the discount comes off the charge at the end of a ride paid in the app. */
+  promo_code?: string;
   /** Shown to the driver on the offer. */
   pickup_address?: string;
   dropoff_address?: string;
@@ -1255,6 +1276,16 @@ export function createClient(opts: ClientOptions = {}) {
       return call(`/v1/trips/${id}/meter`);
     },
     /** Rider: company accounts this rider may bill rides to (TripRequest.bill_to). */
+    /** Is the promo code good for this kind of ride; with the estimate's total and TransPo's fee, about how much off. */
+    checkPromo(req: { code: string; service_type: 'taxi' | 'parcel'; total_cents?: number; fee_cents?: number }): Promise<PromoInfo> {
+      if (demo) {
+        const code = req.code.trim().toUpperCase();
+        if (code !== 'DEMO10') return Promise.reject(new ApiError(404, 'promo_not_found'));
+        const est = req.total_cents != null && req.fee_cents != null ? Math.min(Math.round(req.total_cents * 0.1), req.fee_cents) : null;
+        return Promise.resolve({ code, description: '10 %', kind: 'percent', value: 10, max_discount_cents: null, service_type: null, ends_at: null, estimated_discount_cents: est });
+      }
+      return call('/v1/promos/check', { method: 'POST', body: JSON.stringify(req) });
+    },
     businessAccounts(): Promise<{ accounts: RiderBusinessAccount[] }> {
       return demo ? Promise.resolve({ accounts: [] }) : call('/v1/business/me');
     },
@@ -1668,6 +1699,12 @@ export function createClient(opts: ClientOptions = {}) {
         },
       },
       /** Business accounts: companies that order taxis for employees or customers, billed monthly. */
+      /** Promo codes: admins create and turn off; the discount never goes over TransPo's fee on a ride. */
+      promos: {
+        list: () => call<{ promos: AdminPromo[] }>('/v1/admin/promos'),
+        create: (b: PromoInput) => call<AdminPromo>('/v1/admin/promos', { method: 'POST', body: JSON.stringify(b) }),
+        update: (id: string, b: Partial<Omit<PromoInput, 'code' | 'kind'>>) => call<AdminPromo>(`/v1/admin/promos/${id}`, { method: 'PATCH', body: JSON.stringify(b) }),
+      },
       business: {
         list: () => call<{ accounts: AdminBusinessAccount[] }>('/v1/admin/business-accounts'),
         get: (id: string) => call<AdminBusinessAccount & { members_list: BusinessMember[] }>(`/v1/admin/business-accounts/${id}`),

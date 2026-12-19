@@ -24,6 +24,8 @@ export function buildReceipt(
     charged_cents: number | null; jurisdiction_code: string; driver_name: string | null;
     /** 'cash' = paid to the driver at drop-off; otherwise paid in the app. */
     payment_method?: string | null;
+    /** Promo code used and the discount taken off the total (rides paid in the app). */
+    promo_code?: string | null; promo_discount_cents?: number | null;
     driver_gst_hst_number: string | null; driver_qst_number: string | null;
   },
   opts: {
@@ -40,6 +42,7 @@ export function buildReceipt(
     ...q.taxes.filter((x) => x.amount_cents !== 0).map((x) => line(x.code, x.label, x.amount_cents)),
   ];
   if (q.tip_cents) lines.push(line('TIP', 'Tip', q.tip_cents));
+  if (t.promo_discount_cents) lines.push(line('PROMO', 'Promotion', -t.promo_discount_cents));
   // Who the tax numbers belong to: the supplier of the ride. That is the driver, unless the
   // platform itself is the supplier; as the driver's agent (Quebec) it only remits for them.
   const supplier = opts.remitter !== 'platform'
@@ -85,6 +88,8 @@ export function buildReceipt(
     meter: t.meter ? { distance_m: t.meter.distance_m, wait_seconds: t.meter.wait_seconds } : null,
     /** 'cash' (paid to the driver), 'invoice' (billed to a company account) or 'card' (paid in the app). */
     payment_method: t.payment_method === 'invoice' ? 'invoice' : cash ? 'cash' : 'card',
+    /** Promo code and the discount taken off what the rider paid (TransPo's or the driver's share pays it, not the taxes). */
+    promo: t.promo_discount_cents ? { code: t.promo_code ?? null, discount_cents: t.promo_discount_cents } : null,
     supplier,
     tax_remitter: opts.remitter,
     /** The platform that takes the payment in the app; regulatory fees are collected and remitted by it. */
