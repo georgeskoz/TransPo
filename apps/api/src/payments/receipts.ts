@@ -43,17 +43,17 @@ export function buildReceipt(
   ];
   if (q.tip_cents) lines.push(line('TIP', 'Tip', q.tip_cents));
   if (t.promo_discount_cents) lines.push(line('PROMO', 'Promotion', -t.promo_discount_cents));
+  // Delivery receipts are TransPo's (Mr. Kozah 2026-12-19): TransPo's brand, legal name and tax
+  // numbers, never an operator. Operators (Pro Taxi...) appear on taxi receipts only.
+  const parcel = t.service_type === 'parcel';
   // Who the tax numbers belong to: the supplier of the ride. That is the driver, unless the
   // platform itself is the supplier; as the driver's agent (Quebec) it only remits for them.
-  const supplier = opts.remitter !== 'platform'
+  const supplier = opts.remitter !== 'platform' && !parcel
     ? { name: t.driver_name, gst_hst_number: t.driver_gst_hst_number, qst_number: t.driver_qst_number }
     : { name: opts.platform.name, gst_hst_number: opts.platform.gst_hst_number, qst_number: opts.platform.qst_number };
-  const runBy = operatorFor(opts.market, t.service_type);
+  const runBy = parcel ? null : operatorFor(opts.market, 'taxi');
   const marketBrand = opts.market?.brand ?? TRANSPO_BRAND;
-  // A delivery run by another company than the market's taxi operator carries that company's name and logo.
-  const brand = runBy && runBy.code !== opts.market?.operator?.code
-    ? { ...marketBrand, name: runBy.display_name, logo_url: runBy.logo_url ?? null, powered_by: true }
-    : { ...marketBrand, logo_url: marketBrand.logo_url ?? runBy?.logo_url ?? null };
+  const brand = parcel ? TRANSPO_BRAND : { ...marketBrand, logo_url: marketBrand.logo_url ?? runBy?.logo_url ?? null };
   const op = opts.market?.receipt.show_operator ? runBy : null;
   const quebec = isQuebec(t.jurisdiction_code);
   const passenger = t.service_type === 'taxi';
