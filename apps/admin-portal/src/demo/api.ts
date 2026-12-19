@@ -582,7 +582,13 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
     staffList.splice(i, 1);
     return ok({ ok: true });
   }
-  if (p === "/v1/admin/drivers") return ok(drivers.filter((d) => !q.get("status") || d.status === q.get("status")).map((d) => { const { vehicle: _v, market: _m, online: _o, ...rest } = d; return { ...rest, rating: driverRating(d) }; }));
+  if (p === "/v1/admin/drivers") {
+    const done = (id: string, s: string) => trips.filter((t) => t.driver_id === id && t.status === "completed" && t.service_type === s).length;
+    return ok(drivers.filter((d) => !q.get("status") || d.status === q.get("status")).map((d) => {
+      const { vehicle: _v, market: _m, online: _o, ...rest } = d;
+      return { ...rest, rating: driverRating(d), taxi_trips: done(d.id, "taxi"), parcel_trips: done(d.id, "parcel") };
+    }));
+  }
   if (p === "/v1/admin/ratings") {
     const lowDrivers = drivers.map((d) => ({ d, r: driverRating(d) })).filter((x) => x.r.low)
       .map(({ d, r }) => ({ id: d.id, full_name: d.full_name, phone: d.phone, status: d.status, average: r.average!, count: r.count, window_count: Math.min(50, r.count), low_count: driverRated(d).filter((x) => x.stars <= 2).length }));
@@ -660,11 +666,17 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
   }
   if (p === "/v1/admin/riders") {
     const s = (q.get("q") ?? "").toLowerCase().replace(/[\s()-]/g, "");
+    const service = q.get("service");
+    const count = (id: string, sv: string) => trips.filter((t) => t.rider_id === id && t.service_type === sv).length;
     const people = [
-      ...riders.map((r, i) => ({ ...r, rating: riderRating(i) })),
-      ...drivers.map((d, i) => ({ id: `u-${d.id}`, full_name: d.full_name, phone: d.phone, email: null, locale: "fr-CA", created_at: d.created_at, disabled_at: disabledUsers.get(`u-${d.id}`) ?? null, deleted_at: null, driver_id: d.id, staff_role: null, trips: i % 4, last_trip_at: null, charged_cents: 0, cancelled: 0 })),
+      ...riders.map((r, i) => ({ ...r, rating: riderRating(i), taxi_trips: count(r.id, "taxi"), parcel_trips: count(r.id, "parcel") })),
+      // Drivers show up only when searched for by name, phone...
+      ...(s ? drivers.map((d, i) => ({ id: `u-${d.id}`, full_name: d.full_name, phone: d.phone, email: null, locale: "fr-CA", created_at: d.created_at, disabled_at: disabledUsers.get(`u-${d.id}`) ?? null, deleted_at: null, driver_id: d.id, staff_role: null, trips: i % 4, last_trip_at: null, charged_cents: 0, cancelled: 0, taxi_trips: i % 4, parcel_trips: 0 })) : []),
     ];
-    return ok(people.filter((r) => [r.id, r.full_name, r.phone, r.email].join(" ").toLowerCase().replace(/[\s()-]/g, "").includes(s)));
+    return ok(people
+      .filter((r) => !service || (service === "taxi" ? r.taxi_trips : r.parcel_trips) > 0)
+      .filter((r) => s || !r.deleted_at)
+      .filter((r) => [r.id, r.full_name, r.phone, r.email].join(" ").toLowerCase().replace(/[\s()-]/g, "").includes(s)));
   }
   if ((m = /^\/v1\/admin\/users\/([^/]+)\/delete$/.exec(p))) {
     if (trips.some((t) => (t.rider_id === m![1] || `u-${t.driver_id}` === m![1]) && ["requested", "matched", "arrived", "in_progress", "picked_up"].includes(t.status))) {

@@ -776,8 +776,25 @@ export interface AdminPerson {
   driver_id: string | null; staff_role: StaffRole | null;
   /** As a rider. */
   trips: number; last_trip_at: string | null; charged_cents: number; cancelled: number;
+  /** Of those trips: taxi rides and parcels sent (null from older servers). */
+  taxi_trips?: number; parcel_trips?: number;
   /** Given by drivers to this person as a customer. */
   rating?: RatingSummary;
+}
+
+/** Driver earnings for one period of one service. Card = paid to the driver through Stripe (tips included). */
+export interface EarningsPeriod { trips: number; card_cents: number; cash_cents: number }
+/** Driver: taxi rides and deliveries apart, as they can be paid from two separate Stripe accounts. */
+export interface DriverEarnings {
+  separate_accounts: boolean;
+  services: {
+    service: 'taxi' | 'parcel';
+    stripe_account: StripeAccountKey | null;
+    account_label: string | null;
+    today: EarningsPeriod; week: EarningsPeriod; month: EarningsPeriod;
+    /** All time: sent to the bank, and waiting for payout setup. */
+    sent_cents: number; held_cents: number;
+  }[];
 }
 
 export interface PayoutStatus {
@@ -815,6 +832,8 @@ export type DriverAccountStatus = 'pending_review' | 'approved' | 'suspended';
 
 export interface AdminDriver {
   id: string;
+  /** Completed taxi rides and deliveries (null from older servers). */
+  taxi_trips?: number; parcel_trips?: number;
   /** Driver ID: fleet / roof-light number (show with driverNumber()). */
   fleet_number?: number | null;
   full_name: string | null;
@@ -1564,6 +1583,17 @@ export function createClient(opts: ClientOptions = {}) {
       receipt(tripId: string): Promise<Receipt> {
         return call(`/v1/trips/${tripId}/receipt`);
       },
+      /** Driver: earnings of today, this week and this month, taxi rides and deliveries apart. */
+      earnings(): Promise<DriverEarnings> {
+        if (demo) {
+          const p = (trips: number, card_cents: number, cash_cents: number): EarningsPeriod => ({ trips, card_cents, cash_cents });
+          return Promise.resolve({ separate_accounts: true, services: [
+            { service: 'taxi', stripe_account: 'taxi', account_label: null, today: p(4, 6120, 1850), week: p(23, 35480, 9200), month: p(61, 92750, 24100), sent_cents: 81300, held_cents: 0 },
+            { service: 'parcel', stripe_account: 'parcel', account_label: null, today: p(2, 1840, 0), week: p(9, 8260, 0), month: p(17, 15420, 0), sent_cents: 12600, held_cents: 0 },
+          ] });
+        }
+        return call('/v1/drivers/me/earnings');
+      },
       /** Driver: payout account and earnings status. */
       payouts(account?: StripeAccountKey): Promise<PayoutStatus> {
         if (demo) return Promise.resolve({ account: null, ready: false, held_cents: 0, sent_cents: 0 });
@@ -1678,6 +1708,14 @@ export function createClient(opts: ClientOptions = {}) {
         call<{ trip_id: string; status: TripStatusName; driver_id: string | null }>(`/v1/admin/trips/${tripId}/cancel`, { method: 'POST', body: JSON.stringify({ reason }) }),
       /** Support: people by phone (as typed), email, name or id. */
       people: (q: string) => call<AdminPerson[]>(`/v1/admin/riders?q=${encodeURIComponent(q)}`),
+      /** Customers list: everyone, taxi riders or delivery clients, optionally narrowed by a search. */
+      customers: (p: { service?: 'taxi' | 'parcel'; q?: string } = {}) => {
+        const qs = new URLSearchParams();
+        if (p.service) qs.set('service', p.service);
+        if (p.q && p.q.trim().length >= 2) qs.set('q', p.q.trim());
+        const s = qs.toString();
+        return call<AdminPerson[]>(`/v1/admin/riders${s ? `?${s}` : ''}`);
+      },
       /** Trips with an open card dispute (chargeback). */
       disputes: () => call<AdminTripRow[]>('/v1/admin/disputes'),
       /** Payments, driver transfers and refunds of one trip. */

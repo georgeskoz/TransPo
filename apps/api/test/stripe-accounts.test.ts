@@ -250,6 +250,23 @@ describe.skipIf(!url)('separate Stripe accounts for taxi rides and parcel delive
     expect(driverPage.payout_accounts?.map((a: any) => a.stripe_account)).toEqual(['parcel']);
   });
 
+  it('shows the driver taxi and delivery earnings apart, each with the account that pays it', async () => {
+    const e = (await get('/v1/drivers/me/earnings', h.driver)).json();
+    expect(e.separate_accounts).toBe(true);
+    const by = (k: string) => e.services.find((x: any) => x.service === k);
+    expect(by('taxi')).toMatchObject({ stripe_account: 'taxi', account_label: 'Taxi Co', sent_cents: 0 });
+    expect(by('parcel')).toMatchObject({ stripe_account: 'parcel', account_label: 'Parcel Co', held_cents: 0 });
+    expect(by('taxi').held_cents).toBeGreaterThan(0);
+    expect(by('parcel').sent_cents).toBeGreaterThan(0);
+    for (const k of ['taxi', 'parcel']) {
+      expect(by(k).today.trips).toBeGreaterThan(0);
+      expect(by(k).month.trips).toBeGreaterThanOrEqual(by(k).today.trips);
+      // Card earnings of the month = what was transferred for this service.
+      expect(by(k).month.card_cents).toBe(by(k).sent_cents + by(k).held_cents);
+    }
+    expect((await get('/v1/drivers/me/earnings', h.rider)).statusCode).toBe(403);
+  });
+
   it('reconciles each Stripe account on its own in the accounting pages', async () => {
     const parcel = (await get(`/v1/admin/accounting/stripe?from=${DAY}&to=${TOMORROW}&account=parcel`, h.staff)).json();
     const taxi = (await get(`/v1/admin/accounting/stripe?from=${DAY}&to=${TOMORROW}&account=taxi`, h.staff)).json();
