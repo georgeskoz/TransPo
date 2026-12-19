@@ -641,7 +641,10 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
               count(p.*) FILTER (WHERE p.verified_status = 'verified')::int AS documents_verified,
               count(p.*) FILTER (WHERE p.verified_status = 'pending')::int  AS documents_pending,
               count(p.*) FILTER (WHERE p.verified_status = 'rejected')::int AS documents_rejected,
-              ${driverRatingSql('d.id')} AS rating
+              ${driverRatingSql('d.id')} AS rating,
+              -- Completed work by service, so staff can tell taxi drivers from couriers.
+              (SELECT count(*) FROM trips t WHERE t.driver_id = d.id AND t.status = 'completed' AND t.service_type = 'taxi')::int AS taxi_trips,
+              (SELECT count(*) FROM trips t WHERE t.driver_id = d.id AND t.status = 'completed' AND t.service_type = 'parcel')::int AS parcel_trips
          FROM drivers d JOIN users u ON u.id = d.user_id
          LEFT JOIN driver_permits p ON p.driver_id = d.id
         WHERE ($1::text IS NULL OR d.status = $1)

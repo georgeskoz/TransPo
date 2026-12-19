@@ -11,12 +11,14 @@ const U = {
   rider: '10000000-0000-0000-0000-0000000003a1',
   driver: '10000000-0000-0000-0000-0000000003a2',
   staff: '10000000-0000-0000-0000-0000000003a3',
+  sender: '10000000-0000-0000-0000-0000000003a4',
 };
 const DRIVER = '20000000-0000-0000-0000-0000000003a2';
 const TRIP = {
   done: '30000000-0000-4000-8000-0000000003a1',
   disputed: '30000000-0000-4000-8000-0000000003a2',
   live: '30000000-0000-4000-8000-0000000003a3',
+  parcel: '30000000-0000-4000-8000-0000000003a4',
 };
 const PHONE = { rider: '+18195550761', driver: '+18195550762' };
 const STAFF_EMAIL = 'support-staff@transpo.test';
@@ -61,17 +63,19 @@ describe.skipIf(!url)('support tools (PostGIS)', () => {
     const tax = (await db.query(`SELECT id FROM tax_profiles LIMIT 1`)).rows[0].id;
     await db.query(`INSERT INTO users (id, phone_e164, email, full_name) VALUES ($1, $4, NULL, 'Rita Supportrider'), ($2, $5, NULL, 'Dan Supportdriver'), ($3, NULL, $6, 'Sam Staff')`,
       [U.rider, U.driver, U.staff, PHONE.rider, PHONE.driver, STAFF_EMAIL]);
+    await db.query(`INSERT INTO users (id, full_name) VALUES ($1, 'Paula Supportsender')`, [U.sender]);
     await db.query(`INSERT INTO staff_members (user_id) VALUES ($1)`, [U.staff]);
     await db.query(`INSERT INTO drivers (id, user_id, driver_class, status) VALUES ($1, $2, 'taxi_and_delivery', 'approved')`, [DRIVER, U.driver]);
-    const trip = (id: string, status: string, ago: string, extra: { driver?: boolean; charged?: number } = {}) => db.query(
+    const trip = (id: string, status: string, ago: string, extra: { driver?: boolean; charged?: number; parcel?: boolean } = {}) => db.query(
       `INSERT INTO trips (id, service_type, customer_id, driver_id, jurisdiction_id, tariff_id, tax_profile_id, pickup_point, dropoff_point,
                           pickup_address, dropoff_address, status, total_cents, charged_cents, requested_at, completed_at)
-       VALUES ($1, 'taxi', $2, $3, $4, $5, $6, 'SRID=4326;POINT(-75.70 45.42)', 'SRID=4326;POINT(-75.69 45.43)',
+       VALUES ($1, $10, $2, $3, $4, $5, $6, 'SRID=4326;POINT(-75.70 45.42)', 'SRID=4326;POINT(-75.69 45.43)',
                '111 Wellington St', '1015 Bank St', $7, 1800, $8, now() - $9::interval, CASE WHEN $7 = 'completed' THEN now() - $9::interval + interval '15 minutes' END)`,
-      [id, U.rider, extra.driver ? DRIVER : null, j, tariff, tax, status, extra.charged ?? null, ago]);
+      [id, extra.parcel ? U.sender : U.rider, extra.driver ? DRIVER : null, j, tariff, tax, status, extra.charged ?? null, ago, extra.parcel ? 'parcel' : 'taxi']);
     await trip(TRIP.done, 'completed', '3 days', { driver: true, charged: 1720 });
     await trip(TRIP.disputed, 'completed', '2 days', { driver: true, charged: 2100 });
     await trip(TRIP.live, 'matched', '5 minutes', { driver: true });
+    await trip(TRIP.parcel, 'requested', '1 day', { parcel: true });
     await db.query(`INSERT INTO payments (trip_id, kind, status, authorized_cents, captured_cents, refunded_cents) VALUES ($1, 'fare', 'captured', 2500, 1720, 500)`, [TRIP.done]);
     await db.query(`INSERT INTO payments (trip_id, kind, status, authorized_cents, captured_cents, disputed) VALUES ($1, 'fare', 'captured', 2500, 2100, true)`, [TRIP.disputed]);
     h.staff = await signIn({ email: STAFF_EMAIL }, 'admin');
@@ -131,5 +135,27 @@ describe.skipIf(!url)('support tools (PostGIS)', () => {
     const [d] = (await get('/v1/admin/riders?q=Dan%20Support')).json();
     expect(d).toMatchObject({ id: U.driver, driver_id: DRIVER, trips: 0 });
     expect((await get(`/v1/admin/riders?q=${STAFF_EMAIL}`)).json()[0]).toMatchObject({ staff_role: 'admin' });
+  });
+
+  it('lists customers, taxi riders apart from delivery clients', async () => {
+    const ids = async (qs: string) => (await get(`/v1/admin/riders${qs}`)).json().map((x: any) => x.id) as string[];
+    const all = await ids('');
+    expect(all).toEqual(expect.arrayContaining([U.rider, U.sender]));
+    expect(all).not.toContain(U.driver); // drivers and staff with no trips are not customers
+    expect(all).not.toContain(U.staff);
+    const taxi = await ids('?service=taxi');
+    expect(taxi).toContain(U.rider);
+    expect(taxi).not.toContain(U.sender);
+    const parcel = await ids('?service=parcel');
+    expect(parcel).toContain(U.sender);
+    expect(parcel).not.toContain(U.rider);
+    expect(await ids('?service=parcel&q=supportrider')).toEqual([]);
+    const [rita] = (await get('/v1/admin/riders?q=supportrider')).json();
+    expect(rita).toMatchObject({ taxi_trips: 3, parcel_trips: 0 });
+  });
+
+  it('counts each driver\'s taxi rides and deliveries in the drivers list', async () => {
+    const d = (await get('/v1/admin/drivers')).json().find((x: any) => x.id === DRIVER);
+    expect(d).toMatchObject({ taxi_trips: 2, parcel_trips: 0 });
   });
 });

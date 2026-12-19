@@ -8,6 +8,11 @@ import { tag, useLang } from "../i18n";
 import { RatingCell } from "../ratings/rating-cell";
 
 const FILTERS: (DriverAccountStatus | "all")[] = ["pending_review", "approved", "suspended", "all"];
+type Work = "all" | "taxi" | "parcel";
+const WORK: Work[] = ["all", "taxi", "parcel"];
+/** Taxi drivers: accounts that may drive a taxi. Couriers: delivery accounts, and taxi drivers who delivered parcels. */
+const doesWork = (d: AdminDriver, w: Work) =>
+  w === "all" || (w === "taxi" ? d.driver_class === "taxi_and_delivery" : d.driver_class === "delivery_only" || (d.parcel_trips ?? 0) > 0);
 
 export default function DriversPage() {
   const { lang, t } = useLang();
@@ -19,6 +24,7 @@ export default function DriversPage() {
   const [notice, setNotice] = useState<string>();
   const [busy, setBusy] = useState<string>();
   const [q, setQ] = useState("");
+  const [work, setWork] = useState<Work>("all");
   // Search by driver ID ("07" or "#07"), name or phone.
   const matches = (d: AdminDriver) => {
     const s = q.trim().toLowerCase().replace(/^#/, "");
@@ -74,6 +80,11 @@ export default function DriversPage() {
       <p className="sub">{d_.intro}</p>
       {error ? <div className="banner danger">{t.common.api} : {error}</div> : null}
       {notice ? <div className="banner">{notice}</div> : null}
+      <div style={{ display: "flex", gap: 8, marginBottom: 8 }} title={d_.workHint}>
+        {WORK.map((w) => (
+          <button key={w} className={w === work ? undefined : "secondary"} onClick={() => setWork(w)}>{d_.work[w]}</button>
+        ))}
+      </div>
       <div style={{ display: "flex", gap: 8, marginBottom: 16 }}>
         {FILTERS.map((f) => (
           <button key={f} className={f === filter ? undefined : "secondary"} onClick={() => setFilter(f)}>
@@ -84,15 +95,16 @@ export default function DriversPage() {
       </div>
       <div className="card">
         <table>
-          <thead><tr><th>{d_.cols.number}</th><th>{d_.cols.driver}</th><th>{d_.cols.type}</th><th>{d_.cols.documents}</th><th>{d_.cols.taxi}</th><th>{t.ratings.rating}</th><th>{d_.cols.status}</th><th title={d_.taxTitle}>{d_.cols.tax}</th><th>{d_.cols.joined}</th><th></th></tr></thead>
+          <thead><tr><th>{d_.cols.number}</th><th>{d_.cols.driver}</th><th>{d_.cols.type}</th><th>{d_.cols.documents}</th><th>{d_.cols.taxi}</th><th>{d_.cols2.done}</th><th>{t.ratings.rating}</th><th>{d_.cols.status}</th><th title={d_.taxTitle}>{d_.cols.tax}</th><th>{d_.cols.joined}</th><th></th></tr></thead>
           <tbody>
-            {(rows ?? []).filter(matches).map((d) => (
+            {(rows ?? []).filter((d) => doesWork(d, work) && matches(d)).map((d) => (
               <tr key={d.id}>
                 <td><strong>{d.fleet_number != null ? `#${driverNumber(d.fleet_number)}` : "—"}</strong></td>
                 <td><Link href={`/driver?id=${d.id}`}><strong>{d.full_name ?? "—"}</strong></Link><br /><span className="sub">{d.phone ?? d.id.slice(0, 8)}</span></td>
                 <td>{CLASS_LABEL[d.driver_class]} · {d.vehicle_type}</td>
                 <td>{d_.docs(d.documents_verified, d.documents_pending, d.documents_rejected)}</td>
                 <td>{d.driver_class === "delivery_only" ? "—" : d.taxi_approved ? d_.unlocked : d_.no}</td>
+                <td style={{ whiteSpace: "nowrap" }}>{d.taxi_trips != null ? d_.done(d.taxi_trips, d.parcel_trips ?? 0) : "—"}</td>
                 <td style={{ whiteSpace: "nowrap" }}><RatingCell r={d.rating} /></td>
                 <td><span className="pill">{STATUS_LABEL[d.status]}</span></td>
                 <td>
@@ -108,8 +120,8 @@ export default function DriversPage() {
                 </td>
               </tr>
             ))}
-            {rows && rows.length === 0 ? <tr><td colSpan={10}>{d_.empty}</td></tr> : null}
-            {!rows && !error ? <tr><td colSpan={10}>{t.common.loading}</td></tr> : null}
+            {rows && rows.length === 0 ? <tr><td colSpan={11}>{d_.empty}</td></tr> : null}
+            {!rows && !error ? <tr><td colSpan={11}>{t.common.loading}</td></tr> : null}
           </tbody>
         </table>
       </div>
