@@ -243,19 +243,25 @@ export function TripPlanner({ from, to, onFrom, onTo, onReset, stops, onStops, m
       {error ? <Banner tone="warn" text={error} /> : null}
       <MapPreview pickup={from} dropoff={to} stops={via} path={route?.path} onTap={picking ? tap : undefined}
         hint={picking ? (active === 'from' ? s.tapMapPickup : active === 'to' ? s.tapMapDropoff : s.tapMapStop) : undefined} />
+      {/* The trip's total (every stop included), on its own line so it reads as the trip's distance. */}
+      {routeBusy ? <ActivityIndicator style={{ alignSelf: 'flex-start' }} /> : route ? (
+        <View accessibilityRole="summary" style={{ flexDirection: 'row', alignItems: 'baseline', flexWrap: 'wrap', gap: 6 }}>
+          <Text style={{ color: colors.ink, fontSize: 16, fontWeight: '800' }}>
+            {s.tripTotal}{locale === 'fr' ? ' :' : ':'} {route.approx ? '≈ ' : ''}{km(route.distance_m, locale)} · {minutes(route.duration_s)}
+          </Text>
+          {route.approx ? <Text style={{ color: colors.muted, fontSize: 12 }}>({s.approxDistance})</Text> : null}
+        </View>
+      ) : null}
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-        <Pressable onPress={() => setPicking((x) => !x)} accessibilityRole="button" style={{ paddingVertical: 6 }}>
+        <Pressable onPress={() => setPicking((x) => !x)} accessibilityRole="button" style={{ paddingVertical: 4 }}>
           <Text style={{ color: colors.brand, fontWeight: '600' }}>{picking ? '✕ ' : '📍 '}{s.pickOnMap} ({active === 'from' ? 'A' : active === 'to' ? 'B' : active + 1})</Text>
         </Pressable>
-        {routeBusy ? <ActivityIndicator /> : route ? (
-          <Text style={{ color: colors.muted }}>{km(route.distance_m, locale)} · {minutes(route.duration_s)}</Text>
+        {onReset && (from || to) ? (
+          <Pressable onPress={reset} accessibilityRole="button" style={{ paddingVertical: 4 }}>
+            <Text style={{ color: colors.danger, fontWeight: '600' }}>✕ {s.resetTrip}</Text>
+          </Pressable>
         ) : null}
       </View>
-      {onReset && (from || to) ? (
-        <Pressable onPress={reset} accessibilityRole="button" style={{ paddingVertical: 6, alignSelf: 'flex-start' }}>
-          <Text style={{ color: colors.danger, fontWeight: '600' }}>✕ {s.resetTrip}</Text>
-        </Pressable>
-      ) : null}
     </View>
   );
 }

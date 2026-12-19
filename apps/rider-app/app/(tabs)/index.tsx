@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Switch, Text, TextInput, View } from 'react-native';
 import { ApiError, isActive } from '@transpo/client';
-import { Banner, Button, Card, Field, Label, Screen, Segmented, colors } from '@transpo/ui';
+import { Banner, Button, Card, Field, Screen, Segmented, colors } from '@transpo/ui';
 import { errorText, money, type Place, type QuoteResponse, type RiderBusinessAccount } from '@transpo/client';
 import { useApp } from '@/src/app-context';
 import { bookTrip } from '@/src/book';
@@ -176,77 +176,76 @@ export default function RideScreen() {
         </Card>
       ) : null}
 
+      {/* Ride options in one compact card: passengers, taxis, who rides, who pays, when. */}
       {from && to ? (
-        <Card>
-          <Label>{s.passengers}</Label>
-          <Segmented value={party} onChange={(v) => { setParty(v); setDone(undefined); }}
-            options={[{ value: 'std', label: s.partyStandard }, { value: '5', label: '5' }, { value: '6', label: '6' }, { value: '7', label: '7' }]} />
-          {party !== 'std' ? <Text style={{ color: colors.muted, marginTop: 6 }}>{s.largeVehicleHint}</Text> : null}
-        </Card>
-      ) : null}
+        <Card style={{ gap: 12 }}>
+          <View style={{ gap: 4 }}>
+            <OptionLabel>{s.passengers}</OptionLabel>
+            <Segmented compact value={party} onChange={(v) => { setParty(v); setDone(undefined); }}
+              options={[{ value: 'std', label: s.partyStandard }, { value: '5', label: '5' }, { value: '6', label: '6' }, { value: '7', label: '7' }]} />
+            {party !== 'std' ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.largeVehicleHint}</Text> : null}
+          </View>
 
-      {from && to && maxTaxis > 1 ? (
-        <Card>
-          <Label>{s.taxisTitle}</Label>
-          <Segmented value={String(taxis)} onChange={(v) => { setTaxis(Number(v)); setDone(undefined); setDuplicate(false); }}
-            options={Array.from({ length: maxTaxis }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }))} />
-          {taxis > 1 ? <Text style={{ color: colors.muted, marginTop: 6 }}>{s.taxisHint(taxis)}</Text> : null}
-        </Card>
-      ) : null}
+          {maxTaxis > 1 ? (
+            <View style={{ gap: 4 }}>
+              <OptionLabel>{s.taxisTitle}</OptionLabel>
+              <Segmented compact value={String(taxis)} onChange={(v) => { setTaxis(Number(v)); setDone(undefined); setDuplicate(false); }}
+                options={Array.from({ length: maxTaxis }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }))} />
+              {taxis > 1 ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.taxisHint(taxis)}</Text> : null}
+            </View>
+          ) : null}
 
-      {from && to ? (
-        <Card>
-          <Label>{s.whoRides}</Label>
-          <Segmented value={forOthers ? 'other' : 'me'} onChange={(v) => setForOthers(v === 'other')}
-            options={[{ value: 'me', label: s.rideMe }, { value: 'other', label: s.rideSomeoneElse }]} />
-          {forOthers ? (
-            <View style={{ marginTop: 10, gap: 8 }}>
-              <Text style={{ color: colors.muted }}>{s.passengerHint}{taxis > 1 ? ` ${s.passengerOptional}` : ''}</Text>
-              {Array.from({ length: taxis }, (_, i) => (
-                <View key={i} style={{ gap: 6 }}>
-                  {taxis > 1 ? <Text style={{ fontWeight: '700' }}>{s.passengerTaxi(i + 1)}</Text> : null}
-                  {(['name', 'phone'] as const).map((k) => (
-                    <TextInput key={k} value={contacts[i]?.[k] ?? ''} placeholder={k === 'name' ? s.passengerName : s.passengerPhone}
-                      accessibilityLabel={`${k === 'name' ? s.passengerName : s.passengerPhone}${taxis > 1 ? ` ${i + 1}` : ''}`}
-                      keyboardType={k === 'phone' ? 'phone-pad' : 'default'} autoComplete={k === 'phone' ? 'tel' : 'name'}
-                      onChangeText={(v) => setContacts((prev) => { const next = [...prev]; next[i] = { ...{ name: '', phone: '' }, ...next[i], [k]: v }; return next; })}
-                      style={{ borderWidth: 1, borderColor: colors.line, borderRadius: 10, padding: 10, fontSize: 15 }} />
-                  ))}
+          <View style={{ gap: 4 }}>
+            <OptionLabel>{s.whoRides}</OptionLabel>
+            <Segmented compact value={forOthers ? 'other' : 'me'} onChange={(v) => setForOthers(v === 'other')}
+              options={[{ value: 'me', label: s.rideMe }, { value: 'other', label: s.rideSomeoneElse }]} />
+            {forOthers ? (
+              <View style={{ marginTop: 6, gap: 8 }}>
+                <Text style={{ color: colors.muted, fontSize: 13 }}>{s.passengerHint}{taxis > 1 ? ` ${s.passengerOptional}` : ''}</Text>
+                {Array.from({ length: taxis }, (_, i) => (
+                  <View key={i} style={{ gap: 6 }}>
+                    {taxis > 1 ? <Text style={{ fontWeight: '700' }}>{s.passengerTaxi(i + 1)}</Text> : null}
+                    {(['name', 'phone'] as const).map((k) => (
+                      <TextInput key={k} value={contacts[i]?.[k] ?? ''} placeholder={k === 'name' ? s.passengerName : s.passengerPhone}
+                        accessibilityLabel={`${k === 'name' ? s.passengerName : s.passengerPhone}${taxis > 1 ? ` ${i + 1}` : ''}`}
+                        keyboardType={k === 'phone' ? 'phone-pad' : 'default'} autoComplete={k === 'phone' ? 'tel' : 'name'}
+                        onChangeText={(v) => setContacts((prev) => { const next = [...prev]; next[i] = { ...{ name: '', phone: '' }, ...next[i], [k]: v }; return next; })}
+                        style={{ borderWidth: 1, borderColor: colors.line, borderRadius: 10, padding: 10, fontSize: 15 }} />
+                    ))}
+                  </View>
+                ))}
+                {missingPassenger ? <Text style={{ color: colors.danger }}>{s.needPassenger}</Text> : null}
+              </View>
+            ) : null}
+          </View>
+
+          {companies.length ? (
+            <View style={{ gap: 4 }}>
+              <OptionLabel>{s.payWho}</OptionLabel>
+              <Segmented compact value={payer} onChange={(v) => { setPayer(v); setDone(undefined); }}
+                options={[{ value: 'me', label: s.payMe }, ...companies.map((c) => ({ value: c.id, label: c.name }))]} />
+              {company ? (
+                <View style={{ marginTop: 6, gap: 6 }}>
+                  <Text style={{ color: colors.muted, fontSize: 13 }}>{s.businessNote}</Text>
+                  <Field label={company.require_reference ? s.businessRefRequired : s.businessRef} value={reference} onChangeText={setReference} maxLength={100} />
                 </View>
-              ))}
-              {missingPassenger ? <Text style={{ color: colors.danger }}>{s.needPassenger}</Text> : null}
+              ) : null}
             </View>
           ) : null}
-        </Card>
-      ) : null}
 
-      {from && to && companies.length ? (
-        <Card>
-          <Label>{s.payWho}</Label>
-          <Segmented value={payer} onChange={(v) => { setPayer(v); setDone(undefined); }}
-            options={[{ value: 'me', label: s.payMe }, ...companies.map((c) => ({ value: c.id, label: c.name }))]} />
-          {company ? (
-            <View style={{ marginTop: 10, gap: 6 }}>
-              <Text style={{ color: colors.muted }}>{s.businessNote}</Text>
-              <Field label={company.require_reference ? s.businessRefRequired : s.businessRef} value={reference} onChangeText={setReference} maxLength={100} />
-            </View>
-          ) : null}
-        </Card>
-      ) : null}
-
-      {from && to ? (
-        <Card>
-          <Label>{s.whenTitle}</Label>
-          <Segmented value={when} onChange={setWhen}
-            options={[{ value: 'now', label: s.whenNow }, { value: 'later', label: s.whenLater }]} />
-          {when === 'later' ? (
-            <View style={{ marginTop: 10, gap: 6 }}>
-              <Segmented value={mode} onChange={setMode}
-                options={[{ value: 'pickup', label: s.whenPickup }, { value: 'arrive', label: s.whenArrive }]} />
-              <Text style={{ color: colors.muted }}>{mode === 'arrive' ? s.whenArriveHint : s.whenPickupHint}</Text>
-              <WhenPicker value={at} onChange={setAt} s={s} locale={locale} />
-            </View>
-          ) : null}
+          <View style={{ gap: 4 }}>
+            <OptionLabel>{s.whenTitle}</OptionLabel>
+            <Segmented compact value={when} onChange={setWhen}
+              options={[{ value: 'now', label: s.whenNow }, { value: 'later', label: s.whenLater }]} />
+            {when === 'later' ? (
+              <View style={{ marginTop: 6, gap: 6 }}>
+                <Segmented compact value={mode} onChange={setMode}
+                  options={[{ value: 'pickup', label: s.whenPickup }, { value: 'arrive', label: s.whenArrive }]} />
+                <Text style={{ color: colors.muted, fontSize: 13 }}>{mode === 'arrive' ? s.whenArriveHint : s.whenPickupHint}</Text>
+                <WhenPicker value={at} onChange={setAt} s={s} locale={locale} />
+              </View>
+            ) : null}
+          </View>
         </Card>
       ) : null}
 
@@ -266,4 +265,9 @@ export default function RideScreen() {
       ) : null}
     </Screen>
   );
+}
+
+/** Small heading above each ride option (lighter than the card titles, to keep the card short). */
+function OptionLabel({ children }: { children: React.ReactNode }) {
+  return <Text style={{ fontSize: 12, fontWeight: '700', color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.5 }}>{children}</Text>;
 }

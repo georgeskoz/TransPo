@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Linking, Pressable, Text, View } from 'react-native';
 import { Banner, Button, CancelReasonPicker, Card, RatingBadge, colors } from '@transpo/ui';
 import { driverNumber, errorText, km, money, riderReasonsFor, toPlace, type RiderCancelReason } from '@transpo/client';
+import { routeThrough, type LatLng } from '@transpo/geo';
 import { useApp } from './app-context';
 import { MapPreview } from './map';
 import { TipPrompt } from './tip';
@@ -25,7 +26,7 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
   /** Back to the addresses, to change pickup or destination. */
   onChangeTrip?: () => void;
 }) {
-  const { s, api, live, liveConnected, trips, cancelTrip, newDriver, reschedule, changeDestination, loadTrail, pushState, locale, brand, dismissTrip } = useApp();
+  const { s, api, geo, live, liveConnected, trips, cancelTrip, newDriver, reschedule, changeDestination, loadTrail, pushState, locale, brand, dismissTrip } = useApp();
   const [moving, setMoving] = useState<Date>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -36,6 +37,16 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
   const trip = live[id];
   const status = trip?.status ?? trips.find((x) => x.id === id)?.status ?? 'requested';
   const onTheRoad = ON_THE_ROAD.includes(status);
+  // The trip's road route (pickup, stops, drop-off), drawn on the live map like on the booking screen.
+  const [path, setPath] = useState<LatLng[]>();
+  const routeKey = trip && onTheRoad ? [trip.pickup, ...(trip.stops ?? []), trip.dropoff].map((p) => `${p.lat},${p.lng}`).join('|') : '';
+  useEffect(() => {
+    if (!routeKey || !trip) return;
+    const ctl = new AbortController();
+    routeThrough(geo, [trip.pickup, ...(trip.stops ?? []), trip.dropoff], { signal: ctl.signal })
+      .then((r) => setPath(r.path)).catch(() => undefined);
+    return () => ctl.abort();
+  }, [routeKey, geo]); // eslint-disable-line react-hooks/exhaustive-deps
   // Opened mid-trip (or after a reconnect): draw where the driver has already been.
   useEffect(() => { if (onTheRoad && !api.demo) loadTrail(id).catch(() => undefined); }, [id, onTheRoad, api.demo, loadTrail]);
   const tone = status === 'unfulfilled' || status === 'cancelled' ? colors.danger : status === 'completed' ? colors.parcel : colors.brand;
@@ -92,7 +103,7 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
     <Card style={{ borderColor: tone, borderWidth: 2 }}>
       {trip && onTheRoad ? (
         // The car moving on the map in real time, framed on where it is heading (pickup, then destination).
-        <MapPreview pickup={trip.pickup} dropoff={trip.dropoff} stops={trip.stops} driver={trip.driver_location} heading={trip.driver_heading} trail={trip.driver_trail}
+        <MapPreview pickup={trip.pickup} dropoff={trip.dropoff} stops={trip.stops} path={path} driver={trip.driver_location} heading={trip.driver_heading} trail={trip.driver_trail}
           height={300} follow={trip.driver_location ? (status === 'in_progress' || status === 'picked_up' ? trip.dropoff : trip.pickup) : undefined} />
       ) : null}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>

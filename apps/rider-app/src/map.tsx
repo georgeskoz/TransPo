@@ -77,11 +77,13 @@ export function MapPreview({ pickup, dropoff, stops, path, onTap, hint, driver, 
   const held = useRef<{ key: string; v: Viewport } | undefined>(undefined);
   const [width, setWidth] = useState(0);
   const [zoomDelta, setZoomDelta] = useState(0);
+  /** The base image loaded / failed (no map key on the server answers 404): keep the drawn map then. */
+  const [img, setImg] = useState<{ url: string; ok: boolean }>();
   const HEIGHT_ = height;
   const pts = (follow ? [follow] : [pickup, ...(stops ?? []), dropoff]).filter((p): p is LatLng => !!p);
   useEffect(() => setZoomDelta(0), [pickup?.lat, pickup?.lng, dropoff?.lat, dropoff?.lng]);
   if (driver) pts.push(driver);
-  const fit = fitViewport(path && path.length > 1 ? [...pts, ...path] : pts, width || 1, HEIGHT_, SERVICE_CENTER);
+  const fit = fitViewport(path && path.length > 1 && !follow ? [...pts, ...path] : pts, width || 1, HEIGHT_, SERVICE_CENTER);
   let v: Viewport = { ...fit, zoom: Math.max(8, Math.min(17, fit.zoom + zoomDelta)) };
   if (driver) {
     // Keep the map still while the car moves inside it: a new base image only when the driver
@@ -91,6 +93,9 @@ export function MapPreview({ pickup, dropoff, stops, path, onTap, hint, driver, 
     v = held.current.v;
   }
   const url = width > 0 ? geo.mapImageUrl(v) : undefined;
+  // Once one image fails, don't ask again for each new framing (each request is paid when it works).
+  const failed = !!url && img?.ok === false;
+  const showImage = !!url && img?.url === url && img.ok;
 
   function press(e: GestureResponderEvent) {
     if (!onTap) return;
@@ -104,14 +109,19 @@ export function MapPreview({ pickup, dropoff, stops, path, onTap, hint, driver, 
       {width > 0 ? (
         // Responder events (not Pressable) so locationX/Y are view-relative on native and web alike.
         <View style={{ flex: 1 }} onStartShouldSetResponder={() => !!onTap} onResponderRelease={press} accessibilityHint={hint}>
-          {url ? <Image source={{ uri: url }} style={{ position: 'absolute', width, height: HEIGHT_ }} /> : <Polyline v={v} path={RIVER} color="#9CC3E6" width={10} />}
+          {/* The drawn map (river + area names) sits under the image and shows whenever there is no image. */}
+          {showImage ? null : <Polyline v={v} path={RIVER} color="#9CC3E6" width={10} />}
+          {url && !failed ? (
+            <Image source={{ uri: url }} style={{ position: 'absolute', width, height: HEIGHT_ }}
+              onLoad={() => setImg({ url, ok: true })} onError={() => setImg({ url, ok: false })} />
+          ) : null}
           {path && path.length > 1 ? <Polyline v={v} path={path} color={colors.brand} width={4} /> : null}
           {trail && trail.length > 1 ? <Polyline v={v} path={trail} color={colors.ink} width={3} /> : null}
           {pickup ? <Pin v={v} at={pickup} label="A" color={colors.brand} /> : null}
           {stops?.map((x, i) => <Pin key={i} v={v} at={x} label={String(i + 1)} color={colors.ink} />)}
           {dropoff ? <Pin v={v} at={dropoff} label="B" color={colors.parcel} /> : null}
           {driver ? <DriverMarker v={v} at={driver} heading={heading} label={s.yourDriver} /> : null}
-          {url ? null : AREA_LABELS.map((a) => {
+          {showImage ? null : AREA_LABELS.map((a) => {
             const p = toScreen(v, a.at);
             return <Text key={a.text} pointerEvents="none" style={{ position: 'absolute', left: p.x - 60, top: p.y - 8, width: 120, textAlign: 'center', color: colors.muted, fontWeight: '600', fontSize: 12 }}>{a.text}</Text>;
           })}
@@ -130,7 +140,7 @@ export function MapPreview({ pickup, dropoff, stops, path, onTap, hint, driver, 
           </Pressable>
         ))}
       </View>
-      {geo.attribution ? <Text style={{ position: 'absolute', right: 6, bottom: 4, fontSize: 10, color: colors.muted }}>{geo.attribution}</Text> : null}
+      {geo.attribution && showImage ? <Text style={{ position: 'absolute', right: 6, bottom: 4, fontSize: 10, color: colors.muted }}>{geo.attribution}</Text> : null}
     </View>
   );
 }
