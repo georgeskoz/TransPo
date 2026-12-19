@@ -73,10 +73,12 @@ export interface SegmentOption<T extends string> { value: T; label: string; lock
 
 /** Large segmented control. Locked options show a padlock and call onLockedPress instead. */
 export function Segmented<T extends string>({
-  options, value, onChange, onLockedPress,
-}: { options: SegmentOption<T>[]; value: T; onChange: (v: T) => void; onLockedPress?: (v: T) => void }) {
+  options, value, onChange, onLockedPress, compact,
+}: { options: SegmentOption<T>[]; value: T; onChange: (v: T) => void; onLockedPress?: (v: T) => void;
+  /** Smaller control (36 pt tall) for screens with several choices in a row. */
+  compact?: boolean }) {
   return (
-    <View style={s.segment}>
+    <View style={[s.segment, compact && { padding: 3, gap: 3 }]}>
       {options.map((o) => {
         const active = o.value === value;
         return (
@@ -85,9 +87,9 @@ export function Segmented<T extends string>({
             accessibilityRole="button"
             accessibilityState={{ selected: active, disabled: o.locked }}
             onPress={() => (o.locked ? onLockedPress?.(o.value) : onChange(o.value))}
-            style={[s.segmentItem, active && { backgroundColor: o.accent ?? colors.brand }]}
+            style={[s.segmentItem, compact && { minHeight: 36 }, active && { backgroundColor: o.accent ?? colors.brand }]}
           >
-            <Text style={[s.segmentText, active && { color: o.accent === colors.taxi ? colors.ink : '#fff' }, o.locked && { color: colors.muted }]}>
+            <Text style={[s.segmentText, compact && { fontSize: 14 }, active && { color: o.accent === colors.taxi ? colors.ink : '#fff' }, o.locked && { color: colors.muted }]}>
               {o.locked ? '🔒 ' : ''}{o.label}
             </Text>
           </Pressable>

@@ -21,6 +21,11 @@ export interface RoutePreview {
   duration_s: number;
   /** Driving path, simplified for drawing. */
   path: LatLng[];
+  /**
+   * True when no road route was available (demo maps, no vendor key): the distance is the
+   * straight line × 1.3 and the path a straight line, so apps label it as an estimate.
+   */
+  approx?: boolean;
   /** Turn-by-turn steps, when asked for (`steps: true`): driver navigation inside the app. */
   steps?: RouteStep[];
 }

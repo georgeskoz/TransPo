@@ -38,7 +38,7 @@ function straightRoute(a: LatLng, b: LatLng): RoutePreview {
   // Same 1.3 road factor and 30 km/h as the demo quote, so the preview and the price agree.
   const distance_m = Math.round(haversineM(a, b) * 1.3);
   const path = Array.from({ length: 11 }, (_, i) => ({ lat: a.lat + ((b.lat - a.lat) * i) / 10, lng: a.lng + ((b.lng - a.lng) * i) / 10 }));
-  return { distance_m, duration_s: Math.round((distance_m / 1000 / 30) * 3600), path };
+  return { distance_m, duration_s: Math.round((distance_m / 1000 / 30) * 3600), path, approx: true };
 }
 
 /** Demo navigation: one step straight to the destination. */
@@ -368,6 +368,7 @@ export async function routeThrough(geo: GeoProvider, points: LatLng[], opts: Rou
     distance_m: legs.reduce((n, l) => n + l.distance_m, 0),
     duration_s: legs.reduce((n, l) => n + l.duration_s, 0),
     path: legs.flatMap((l, i) => (i ? l.path.slice(1) : l.path)),
+    ...(legs.some((l) => l.approx) ? { approx: true } : {}),
     ...(opts.steps ? { steps: legs.flatMap((l) => l.steps ?? []) } : {}),
   };
 }
