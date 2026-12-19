@@ -2,7 +2,7 @@ import { useCallback, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Banner, Button, Card, Label, Row, Segmented, colors } from '@transpo/ui';
-import { errorText, km, money, type DriverEarnings, type DriverTripItem, type DriverTrips } from '@transpo/client';
+import { errorText, km, money, type DriverEarnings, type DriverTripItem, type DriverTrips, type EarningsTotals } from '@transpo/client';
 import { useDriver } from './driver-context';
 
 export type Period = 'today' | 'week' | 'month';
@@ -40,6 +40,7 @@ export function EarningsTab() {
 
   const sum = (k: 'card_cents' | 'cash_cents' | 'trips') => (data?.services ?? []).reduce((a, x) => a + x[period][k], 0);
   const total = sum('card_cents') + sum('cash_cents');
+  const totals = data?.totals?.[period];
 
   return (
     <>
@@ -53,6 +54,12 @@ export function EarningsTab() {
           <Text style={{ color: colors.muted, fontWeight: '600' }}>{s.earningsTotal}</Text>
           <Text style={{ fontSize: 40, fontWeight: '900', color: colors.ink }} accessibilityRole="header">{data ? money(total, locale) : '…'}</Text>
           {data ? <Text style={{ color: colors.muted }}>{`${sum('trips')} · ${s.earningsCash} ${money(sum('cash_cents'), locale)}`}</Text> : null}
+          {totals ? (
+            <View style={{ flexDirection: 'row', gap: 16, marginTop: 6 }}>
+              <Text style={{ fontWeight: '700', color: colors.ink }}>⏱ {s.hoursOnline(Math.floor(totals.online_seconds / 3600), Math.floor((totals.online_seconds % 3600) / 60))}</Text>
+              <Text style={{ fontWeight: '700', color: colors.ink }}>{s.tripsCount(sum('trips'))}</Text>
+            </View>
+          ) : null}
         </View>
         {error ? <Banner text={error} tone="danger" /> : null}
       </Card>
@@ -81,6 +88,8 @@ export function EarningsTab() {
           {!data.separate_accounts && data.services.length > 1 ? <Text style={{ color: colors.muted }}>{s.earningsOneAccount}</Text> : null}
         </Card>
       ) : null}
+
+      {totals && totals.fare_breakdown.customer_cents > 0 ? <FareBreakdown f={totals.fare_breakdown} /> : null}
 
       <Card>
         <Label>{s.recentTrips}</Label>
@@ -137,5 +146,35 @@ function TripLine({ t }: { t: DriverTripItem }) {
       </View>
       <Text style={{ fontSize: 17, fontWeight: '800', color: cancelled && !paid ? colors.muted : colors.ink }}>{money(paid, locale)}</Text>
     </View>
+  );
+}
+
+/** What customers paid for the period, split: the driver, TransPo's fee, GST/QST, other fees (one stacked bar). */
+function FareBreakdown({ f }: { f: EarningsTotals['fare_breakdown'] }) {
+  const { s, locale } = useDriver();
+  const parts = [
+    { label: s.fareYou, cents: f.driver_cents, color: colors.brand },
+    { label: s.fareFee, cents: f.fee_cents, color: '#93A5CF' },
+    { label: s.fareTax, cents: f.tax_cents, color: colors.parcel },
+    { label: s.fareOther, cents: f.other_cents, color: colors.taxi },
+  ].filter((p) => p.cents > 0);
+  const whole = Math.max(1, parts.reduce((a, p) => a + p.cents, 0));
+  const pct = (c: number) => Math.round((c / whole) * 100);
+  return (
+    <Card>
+      <Label>{s.fareBreakdown}</Label>
+      <Row label={s.farePaid} value={money(f.customer_cents, locale)} strong />
+      <View style={{ flexDirection: 'row', height: 18, borderRadius: 9, overflow: 'hidden' }} accessibilityElementsHidden>
+        {parts.map((p) => <View key={p.label} style={{ flex: p.cents, backgroundColor: p.color }} />)}
+      </View>
+      {parts.map((p) => (
+        <View key={p.label} style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+          <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: p.color }} />
+          <Text style={{ flex: 1, color: colors.ink }}>{`${pct(p.cents)}${locale === 'fr' ? ' %' : '%'} ${p.label}`}</Text>
+          <Text style={{ fontWeight: '700', color: colors.ink }}>{money(p.cents, locale)}</Text>
+        </View>
+      ))}
+      <Text style={{ color: colors.muted }}>{s.fareBreakdownHint}</Text>
+    </Card>
   );
 }

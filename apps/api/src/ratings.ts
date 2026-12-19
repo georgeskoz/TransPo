@@ -26,6 +26,9 @@ export const RATING_RULES = {
   lowMinCount: 5,
 } as const;
 
+/** Minimum customer average a driver may ask for (Preferences); null = everyone. */
+export const MIN_RIDER_RATING_CHOICES = [4.0, 4.3, 4.5, 4.7] as const;
+
 export interface RatingSummary { average: number | null; count: number; low: boolean }
 
 /** SQL expression (jsonb {average, count}) for a driver's rating; `driverId` is a SQL expression. */

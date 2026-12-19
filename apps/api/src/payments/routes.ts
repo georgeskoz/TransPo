@@ -92,7 +92,36 @@ export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; paym
           sent_cents: r.sent_cents, held_cents: r.held_cents,
         };
       });
-    return { separate_accounts: info.length > 1, services };
+    // Hours online (any working mode) and what customers paid split into driver / TransPo fee / taxes / other.
+    const extra = (await db.query(
+      `WITH z AS (SELECT (now() AT TIME ZONE 'America/Toronto') AS local),
+            b AS (SELECT date_trunc('day', local) AT TIME ZONE 'America/Toronto' AS day,
+                         date_trunc('week', local) AT TIME ZONE 'America/Toronto' AS week,
+                         date_trunc('month', local) AT TIME ZONE 'America/Toronto' AS month FROM z),
+            p AS (SELECT 'today' AS k, day AS since FROM b UNION ALL SELECT 'week', week FROM b UNION ALL SELECT 'month', month FROM b)
+       SELECT p.k,
+              (SELECT COALESCE(sum(GREATEST(0, EXTRACT(EPOCH FROM (COALESCE(s.ended_at, now()) - GREATEST(s.started_at, p.since))))), 0)::int
+                 FROM driver_online_sessions s WHERE s.driver_id = $1 AND COALESCE(s.ended_at, now()) > p.since) AS online_seconds,
+              COALESCE(sum((q.f->>'total_cents')::int), 0)::int AS customer_cents,
+              COALESCE(sum((q.f->'driver_payout'->>'net_to_driver_cents')::int), 0)::int AS driver_cents,
+              COALESCE(sum(q.fee), 0)::int AS fee_cents,
+              COALESCE(sum((q.f->>'tax_total_cents')::int), 0)::int AS tax_cents
+         FROM p
+         LEFT JOIN LATERAL (SELECT COALESCE(t.final_quote, t.quote) AS f, t.platform_fee_cents AS fee FROM trips t
+                             WHERE t.driver_id = $1 AND t.status = 'completed' AND t.completed_at >= p.since
+                               AND COALESCE(t.final_quote, t.quote) IS NOT NULL) q ON true
+        GROUP BY p.k, p.since`, [me.driverId])).rows;
+    const pick = (k: string) => {
+      const r = extra.find((x) => x.k === k) ?? { online_seconds: 0, customer_cents: 0, driver_cents: 0, fee_cents: 0, tax_cents: 0 };
+      return {
+        online_seconds: r.online_seconds,
+        fare_breakdown: {
+          customer_cents: r.customer_cents, driver_cents: r.driver_cents, fee_cents: r.fee_cents, tax_cents: r.tax_cents,
+          other_cents: Math.max(0, r.customer_cents - r.driver_cents - r.fee_cents - r.tax_cents),
+        },
+      };
+    };
+    return { separate_accounts: info.length > 1, services, totals: { today: pick('today'), week: pick('week'), month: pick('month') } };
   });
 
   /**

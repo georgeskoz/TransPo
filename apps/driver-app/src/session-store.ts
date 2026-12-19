@@ -39,3 +39,16 @@ export function localeStore(key: string): LocaleStore {
     },
   };
 }
+
+/** A small setting kept on this device (not secret), e.g. the kind of work picked in Preferences. */
+export function valueStore(key: string) {
+  const web = Platform.OS === 'web';
+  return {
+    async load(): Promise<string | null> {
+      return web ? globalThis.localStorage?.getItem(key) ?? null : SecureStore.getItemAsync(key);
+    },
+    async save(v: string) {
+      if (web) globalThis.localStorage?.setItem(key, v); else await SecureStore.setItemAsync(key, v);
+    },
+  };
+}

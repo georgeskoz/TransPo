@@ -649,7 +649,7 @@ const fr = {
     issues: {
       offered_no_answer: 'Offre refusée ou sans réponse', not_approved: 'Compte non approuvé', taxi_not_approved: 'Taxi non approuvé',
       inspection_missing: 'Inspection du jour manquante', parcel_not_allowed: 'Livraison non permise', wrong_mode: 'Mauvais mode (taxi / colis)',
-      no_permit: 'Pas de permis pour ce lieu de prise en charge', too_few_seats: 'Pas assez de places', no_gps: 'Aucune position GPS reçue',
+      no_permit: 'Pas de permis pour ce lieu de prise en charge', too_few_seats: 'Pas assez de places', rider_rating: 'Note minimale du client choisie par le chauffeur', no_gps: 'Aucune position GPS reçue',
       gps_stale: 'GPS trop ancien (application fermée ?)', busy: 'Déjà en course', too_far: 'Trop loin', eligible: 'Admissible (verrouillé ou trop loin dans le classement)',
     } as Record<string, string>,
     detail: (km: string | null, sec: number | null) => [km ? `${km} km` : null, sec != null ? `GPS il y a ${sec} s` : null].filter(Boolean).join(' · '),
@@ -1315,7 +1315,7 @@ const en: PortalStrings = {
     issues: {
       offered_no_answer: 'Offer declined or not answered', not_approved: 'Account not approved', taxi_not_approved: 'Taxi not approved',
       inspection_missing: "Today's inspection missing", parcel_not_allowed: 'Deliveries not allowed', wrong_mode: 'Wrong mode (taxi / parcel)',
-      no_permit: 'No permit for this pickup', too_few_seats: 'Too few seats', no_gps: 'No GPS position received',
+      no_permit: 'No permit for this pickup', too_few_seats: 'Too few seats', rider_rating: 'Driver set a higher minimum customer rating', no_gps: 'No GPS position received',
       gps_stale: 'GPS too old (app closed?)', busy: 'Already on a ride', too_far: 'Too far', eligible: 'Eligible (locked or ranked too far down)',
     } as Record<string, string>,
     detail: (km: string | null, sec: number | null) => [km ? `${km} km` : null, sec != null ? `GPS ${sec} s ago` : null].filter(Boolean).join(' · '),

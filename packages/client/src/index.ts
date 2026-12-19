@@ -795,6 +795,14 @@ export interface DriverEarnings {
     /** All time: sent to the bank, and waiting for payout setup. */
     sent_cents: number; held_cents: number;
   }[];
+  /** All services together per period: time online and how customers' payments were split. */
+  totals?: Record<'today' | 'week' | 'month', EarningsTotals>;
+}
+
+/** Time online (seconds, any working mode) and what customers paid, split (taxes = GST/QST; other = e.g. CTQ fee). */
+export interface EarningsTotals {
+  online_seconds: number;
+  fare_breakdown: { customer_cents: number; driver_cents: number; fee_cents: number; tax_cents: number; other_cents: number };
 }
 
 /** Driver Earnings tab: one finished trip and what it paid the driver (card = Stripe transfers, tips included). */
@@ -835,7 +843,15 @@ export interface DriverProfile {
   vehicle_type: string;
   /** Passenger seats declared for a van / 6+ seat vehicle; null = standard car (4). */
   passenger_seats?: number | null;
+  /** Preferences: takes cash at drop-off (false = the app doesn't offer "Paid in cash"). */
+  accept_cash?: boolean;
+  /** Preferences: lowest customer average this driver takes trips from (null = everyone). */
+  min_rider_rating?: number | null;
 }
+
+/** Minimum customer ratings a driver may pick in Preferences (null = everyone). */
+export const MIN_RIDER_RATING_CHOICES = [4.0, 4.3, 4.5, 4.7] as const;
+export interface DriverPreferences { accept_cash: boolean; min_rider_rating: number | null }
 
 export type DriverAccountStatus = 'pending_review' | 'approved' | 'suspended';
 
@@ -1490,6 +1506,11 @@ export function createClient(opts: ClientOptions = {}) {
       if (demo) { demoDriver.passenger_seats = passenger_seats; return Promise.resolve({ passenger_seats }); }
       return call('/v1/drivers/me/seats', { method: 'POST', body: JSON.stringify({ passenger_seats }) });
     },
+    /** Driver: Preferences (accept cash, minimum customer rating). Only the fields given change. */
+    setPreferences(p: Partial<DriverPreferences>): Promise<DriverPreferences> {
+      if (demo) { Object.assign(demoDriver, p); return Promise.resolve({ accept_cash: demoDriver.accept_cash ?? true, min_rider_rating: demoDriver.min_rider_rating ?? null }); }
+      return call('/v1/drivers/me/preferences', { method: 'PUT', body: JSON.stringify(p) });
+    },
     getDriver(): Promise<DriverProfile> {
       return demo ? Promise.resolve({ ...demoDriver }) : call('/v1/drivers/me');
     },
@@ -1599,7 +1620,11 @@ export function createClient(opts: ClientOptions = {}) {
           return Promise.resolve({ separate_accounts: true, services: [
             { service: 'taxi', stripe_account: 'taxi', account_label: null, today: p(4, 6120, 1850), week: p(23, 35480, 9200), month: p(61, 92750, 24100), sent_cents: 81300, held_cents: 0 },
             { service: 'parcel', stripe_account: 'parcel', account_label: null, today: p(2, 1840, 0), week: p(9, 8260, 0), month: p(17, 15420, 0), sent_cents: 12600, held_cents: 0 },
-          ] });
+          ], totals: {
+            today: { online_seconds: 4 * 3600 + 20 * 60, fare_breakdown: { customer_cents: 12900, driver_cents: 9810, fee_cents: 2450, tax_cents: 640, other_cents: 0 } },
+            week: { online_seconds: 31 * 3600 + 5 * 60, fare_breakdown: { customer_cents: 70100, driver_cents: 52940, fee_cents: 13100, tax_cents: 3520, other_cents: 540 } },
+            month: { online_seconds: 118 * 3600, fare_breakdown: { customer_cents: 175200, driver_cents: 132270, fee_cents: 32800, tax_cents: 8790, other_cents: 1340 } },
+          } });
         }
         return call('/v1/drivers/me/earnings');
       },

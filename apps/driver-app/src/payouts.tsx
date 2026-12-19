@@ -7,8 +7,11 @@ import { useDriver } from './driver-context';
 
 const RETURN_URL = 'transpodriver://payouts';
 
-/** Stripe payout setup (bank account + identity), earnings status, and tax numbers for receipts. */
-export function Payouts() {
+/**
+ * Stripe payout setup (bank account + identity) and earnings status. `tax` adds the GST/QST mode and
+ * the driver's tax numbers for receipts (Menu > Tax info); `payout = false` shows only that part.
+ */
+export function Payouts({ payout = true, tax = true }: { payout?: boolean; tax?: boolean } = {}) {
   const { s, api, locale } = useDriver();
   const [st, setSt] = useState<PayoutStatus | null>(null);
   const [enabled, setEnabled] = useState(true);
@@ -44,7 +47,7 @@ export function Payouts() {
     } catch (e) { setError(e instanceof ApiError && e.status === 400 ? s.errors.pattern : errorText(e, locale)); } finally { setBusy(false); }
   }
 
-  if (!enabled || api.demo) return null;
+  if (api.demo || (!enabled && payout)) return null;
   // Rides and deliveries may be paid from two separate Stripe accounts: one payout setup each.
   const split = (st?.accounts?.length ?? 0) > 1;
   const one = (a: Pick<PayoutAccountStatus, 'ready' | 'account' | 'sent_cents' | 'held_cents'>, account?: StripeAccountKey, title?: string) => (
@@ -62,11 +65,12 @@ export function Payouts() {
   );
   return (
     <Card>
-      <Label>{s.payouts}</Label>
-      {split ? <Text style={{ color: colors.muted }}>{s.payoutsTwoAccountsNote}</Text> : null}
-      {split
+      <Label>{payout ? s.payouts : s.menuTaxInfo}</Label>
+      {payout && split ? <Text style={{ color: colors.muted }}>{s.payoutsTwoAccountsNote}</Text> : null}
+      {!payout ? null : split
         ? st!.accounts!.map((a) => one(a, a.stripe_account, a.stripe_account === 'parcel' ? s.payoutsForDeliveries : s.payoutsForRides))
         : st ? one(st) : <Text style={{ color: colors.muted }}>{s.payoutsHint}</Text>}
+      {tax ? <>
       {st?.tax_remitter ? (
         <Text style={{ color: colors.muted }}>
           {s.taxMode}{locale === 'fr' ? ' : ' : ': '}{st.tax_remitter === 'agent' ? s.taxModeAgent : st.tax_remitter === 'platform' ? s.taxModePlatform : s.taxModeDriver}
@@ -76,6 +80,7 @@ export function Payouts() {
       <Field label={s.qstNumber} value={qst} onChangeText={(v) => { setQst(v); setSaved(false); }} autoCapitalize="characters" />
       <Button title={s.save} variant="secondary" onPress={saveTax} disabled={busy || (!gst.trim() && !qst.trim())} />
       {saved ? <Banner text={s.saved} /> : null}
+      </> : null}
       {error ? <Banner text={error} tone="danger" /> : null}
     </Card>
   );

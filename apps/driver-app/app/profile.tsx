@@ -2,11 +2,9 @@ import { useState } from 'react';
 import { router } from 'expo-router';
 import { LegalLinks } from '@transpo/ui/src/legal';
 import { driverNumber, legalPath } from '@transpo/client';
-import { Banner, Button, Card, ContactSettings, DeleteAccount, MyRating, Field, Label, Row, Screen, Segmented, Title } from '@transpo/ui';
+import { Banner, Button, Card, ContactSettings, DeleteAccount, MyRating, Field, Label, Row, Screen, Segmented } from '@transpo/ui';
 import { stopTracking } from '@/src/background-location';
 import { useDriver } from '@/src/driver-context';
-import { VehicleCard } from '@/src/vehicle';
-import { SeatsCard } from '@/src/seats';
 
 export default function AccountScreen() {
   const { s, locale, setLocale, api, account, setAccount, driver, signOut } = useDriver();
@@ -25,7 +23,6 @@ export default function AccountScreen() {
 
   return (
     <Screen>
-      <Title>{s.account}</Title>
       <Card>
         {driver?.fleet_number != null ? <Row label={s.driverId} value={`#${driverNumber(driver.fleet_number)}`} /> : null}
         {driver ? <Row label={s.status} value={s[driver.status]} /> : null}
@@ -35,8 +32,6 @@ export default function AccountScreen() {
       </Card>
       <MyRating api={api} s={s} locale={locale} />
       {account ? <ContactSettings api={api} s={s} locale={locale === 'en' ? 'en-CA' : 'fr-CA'} account={account} onChanged={setAccount} /> : null}
-      {driver?.driver_class === 'taxi_and_delivery' && !api.demo ? <VehicleCard /> : null}
-      {driver?.driver_class === 'taxi_and_delivery' ? <SeatsCard /> : null}
       <Card>
         <Label>Langue / Language</Label>
         <Segmented
