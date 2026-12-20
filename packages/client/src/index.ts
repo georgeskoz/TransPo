@@ -821,6 +821,8 @@ export interface PayoutStatus {
   /** Earnings waiting for payout setup to finish. */
   held_cents: number;
   sent_cents: number;
+  /** Where the money goes (bank account or debit card, bank/brand + last 4); null = none added yet. */
+  destination?: PayoutDestination | null;
   /** Who remits the GST/QST on this driver's fares ('driver': it is paid out to them and they remit it). */
   tax_remitter?: TaxRemitterMode;
   source?: 'driver' | 'market' | 'default';
@@ -829,6 +831,7 @@ export interface PayoutStatus {
   /** Every Stripe account the driver earns through: one payout setup each (rides, deliveries). */
   accounts?: PayoutAccountStatus[];
 }
+export interface PayoutDestination { kind: 'bank_account' | 'card'; name: string | null; last4: string }
 export type PayoutAccountStatus = Omit<PayoutStatus, 'accounts' | 'tax_remitter' | 'source'> & { stripe_account: StripeAccountKey };
 
 export interface DriverProfile {

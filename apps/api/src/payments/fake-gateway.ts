@@ -141,7 +141,7 @@ export class FakeGateway implements PaymentGateway {
 
   async createPayoutAccount(input: { driver_id: string }) {
     return this.once(`payout-account:${input.driver_id}`, () => {
-      const a: PayoutAccountStatus = { id: `acct_fake_${randomUUID().slice(0, 10)}`, details_submitted: false, payouts_enabled: false, transfers_active: false, requirements_due: ['external_account', 'individual.dob.day'] };
+      const a: PayoutAccountStatus = { id: `acct_fake_${randomUUID().slice(0, 10)}`, details_submitted: false, payouts_enabled: false, transfers_active: false, requirements_due: ['external_account', 'individual.dob.day'], destination: null };
       this.accounts.set(a.id, a);
       return { ...a };
     });
@@ -150,7 +150,7 @@ export class FakeGateway implements PaymentGateway {
   /** What Stripe-hosted onboarding does when the driver finishes it. */
   completeOnboarding(accountId: string): PayoutAccountStatus {
     const a = this.accounts.get(accountId)!;
-    Object.assign(a, { details_submitted: true, payouts_enabled: true, transfers_active: true, requirements_due: [] });
+    Object.assign(a, { details_submitted: true, payouts_enabled: true, transfers_active: true, requirements_due: [], destination: { kind: 'bank_account', name: 'TD Canada Trust', last4: '6789' } });
     return { ...a };
   }
 
