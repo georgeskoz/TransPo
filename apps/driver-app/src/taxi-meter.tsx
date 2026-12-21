@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { Banner, Button, Field, colors } from '@transpo/ui';
 import { km, money, type LiveTrip, type Locale, type Strings, type TransPoClient, type TripMeterRates } from '@transpo/client';
 import { blendTariff, quote, tariffAt, type MeterReading, type Quote } from '@transpo/pricing';
+import { parseCents } from './money-input';
+import { StreetHailRouteEditor } from './street-hail';
 import { relayTripMeter, setTripMeterPaused, setTripMeterPeriods, startTripMeter, watchTripMeter } from './trip-meter';
 
 export interface TaxiMeterState {
@@ -84,17 +87,6 @@ export function MeterDisplay({ m, s, locale, big }: { m: TaxiMeterState; s: Stri
   );
 }
 
-/** Pause / resume button under the meter. */
-export function PauseButton({ m, s }: { m: TaxiMeterState; s: Strings }) {
-  if (!m.running) return null;
-  return (
-    <View style={{ gap: 4 }}>
-      <Button variant={m.paused ? 'primary' : 'secondary'} title={m.paused ? `▶ ${s.resumeMeter}` : `⏸ ${s.pauseMeter}`} onPress={() => m.setPaused(!m.paused)} />
-      {m.paused ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.pauseHint}</Text> : null}
-    </View>
-  );
-}
-
 /** Compact fare chip (navigation screen): only the amount. Tapping it opens the full meter. */
 export function MeterChip({ m, s, locale, onPress }: { m: TaxiMeterState; s: Strings; locale: Locale; onPress: () => void }) {
   return (
@@ -106,12 +98,7 @@ export function MeterChip({ m, s, locale, onPress }: { m: TaxiMeterState; s: Str
   );
 }
 
-/** "12,50" or "12.50" → 1250 cents; null when it isn't an amount. */
-export function parseCents(text: string): number | null {
-  const t = text.replace(/[\s$]/g, '').replace(',', '.');
-  if (!/^\d{1,6}(\.\d{0,2})?$/.test(t)) return null;
-  return Math.round(Number(t) * 100);
-}
+export { parseCents } from './money-input';
 
 /**
  * "Paid in cash": the driver confirms (or corrects) the amount taken and ends the trip in one tap.
@@ -141,11 +128,8 @@ export function CashPayment({ m, s, locale, busy, error, onConfirm }: {
   );
 }
 
-/** The meter on the trip card. Before "Start trip" it shows the estimate. With onCash: the "Paid in cash" option. */
-export function TaxiMeter({ trip, api, s, locale, onCash, cashBusy, cashError }: {
-  trip: LiveTrip; api: TransPoClient; s: Strings; locale: Locale;
-  onCash?: (collectedCents: number) => void; cashBusy?: boolean; cashError?: string;
-}) {
+/** The meter on a taxi trip card: before "Start trip" the estimate; once running, the full panel. */
+export function TaxiMeter({ trip, api, s, locale, ...panel }: Omit<MeterPanelProps, 'm'>) {
   const m = useTaxiMeter(trip, api);
   if (!m.running) {
     return (
@@ -155,11 +139,110 @@ export function TaxiMeter({ trip, api, s, locale, onCash, cashBusy, cashError }:
       </View>
     );
   }
+  return <MeterPanel trip={trip} m={m} api={api} s={s} locale={locale} {...panel} />;
+}
+
+type Pt = { lat: number; lng: number };
+
+/** An estimate of the meter for a trip (route + tariff + taxes from the API), as a range; null when there is none. */
+export interface TripEstimate { low_cents: number; high_cents: number; distance_m: number; duration_s: number }
+
+/**
+ * Estimate of the fare from `from` (through the stops) to `to`. The meter still sets the fare
+ * (taxi rule): this is only to tell the passenger about how much it will cost.
+ * undefined while loading, null when it can't be priced.
+ */
+export function useTripEstimate(api: TransPoClient, from: Pt | null | undefined, to: Pt | null | undefined, stops: Pt[] = []): TripEstimate | null | undefined {
+  const key = from && to ? [from, ...stops, to].map((p) => `${p.lat.toFixed(5)},${p.lng.toFixed(5)}`).join('|') : '';
+  const [v, setV] = useState<{ key: string; e: TripEstimate | null }>();
+  useEffect(() => {
+    if (!key || !from || !to) return;
+    let gone = false;
+    api.quote({ service_type: 'taxi', pickup: from, dropoff: to, stops: stops.map((x) => ({ lat: x.lat, lng: x.lng })) })
+      .then((r) => {
+        if (gone) return;
+        const range = r.pricing.basis === 'meter' ? r.pricing.range : { low_cents: r.estimate.total_cents, high_cents: r.estimate.total_cents };
+        setV({ key, e: { ...range, distance_m: r.route.distance_m, duration_s: r.route.duration_s } });
+      })
+      .catch(() => { if (!gone) setV({ key, e: null }); });
+    return () => { gone = true; };
+  }, [api, key]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!key) return null;
+  return v?.key === key ? v.e : undefined;
+}
+
+type IconName = React.ComponentProps<typeof Ionicons>['name'];
+
+export interface MeterPanelProps {
+  trip: LiveTrip; m: TaxiMeterState; api: TransPoClient; s: Strings; locale: Locale;
+  /** Dark background (full-screen meter in navigation). */
+  dark?: boolean;
+  onNavigate?: () => void; navigateLabel?: string; navigateIcon?: IconName;
+  /** The next stop: its label and "Stop done". */
+  stop?: { label: string; onDone: () => void };
+  actionLabel?: string; onAction?: () => void; actionBusy?: boolean;
+  onCash?: (collectedCents: number) => void; cashError?: string;
+  tipHint?: string; error?: string;
+}
+
+/** One of the big square buttons under the meter (Pause, Navigate, Destination). */
+function Tile({ icon, label, onPress, active, dark }: { icon: IconName; label: string; onPress: () => void; active?: boolean; dark?: boolean }) {
+  const bg = active ? colors.taxi : dark ? '#1E293B' : '#F1F5F9';
+  const fg = active ? colors.ink : dark ? '#fff' : colors.ink;
   return (
-    <View style={{ gap: 8 }}>
-      <MeterDisplay m={m} s={s} locale={locale} />
-      <PauseButton m={m} s={s} />
-      {onCash ? <CashPayment m={m} s={s} locale={locale} busy={cashBusy} error={cashError} onConfirm={onCash} /> : null}
+    <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ selected: !!active }}
+      style={({ pressed }) => ({ flex: 1, minHeight: 76, borderRadius: 14, backgroundColor: bg, alignItems: 'center', justifyContent: 'center', gap: 4, paddingHorizontal: 4, opacity: pressed ? 0.8 : 1,
+        borderWidth: dark && !active ? 1 : 0, borderColor: '#334155' })}>
+      <Ionicons name={icon} size={28} color={fg} />
+      <Text style={{ color: fg, fontSize: 15, fontWeight: '800', textAlign: 'center' }} numberOfLines={1} adjustsFontSizeToFit>{label}</Text>
+    </Pressable>
+  );
+}
+
+/**
+ * The running taxi meter with every control in a fixed order, the same on the trip card and in
+ * navigation:
+ *   1. the meter (big),
+ *   2. one row of big buttons: Pause/Resume, Navigate, Destination (street hail),
+ *   3. the next stop, if any,
+ *   4. "End of ride": the trip's main button, then "Paid in cash".
+ */
+export function MeterPanel({ trip, m, api, s, locale, dark, onNavigate, navigateLabel, navigateIcon, stop, actionLabel, onAction, actionBusy, onCash, cashError, tipHint, error }: MeterPanelProps) {
+  const [editing, setEditing] = useState(false);
+  const hail = !!trip.street_hail;
+  // Street hail with a destination: the estimate for the whole ride, to tell the passenger.
+  const est = useTripEstimate(api, hail && trip.dropoff_address ? trip.pickup : null, hail && trip.dropoff_address ? trip.dropoff : null, trip.stops ?? []);
+  const sub = dark ? '#CBD5E1' : colors.muted;
+  return (
+    <View style={{ gap: 12 }}>
+      <MeterDisplay m={m} s={s} locale={locale} big={dark} />
+      {est ? (
+        <Text style={{ color: sub, fontSize: 15, textAlign: 'center' }}>
+          {s.estimateToDestination}{locale === 'fr' ? ' : ' : ': '}<Text style={{ fontWeight: '800', color: dark ? '#fff' : colors.ink }}>{s.estimateRange(money(est.low_cents, locale), money(est.high_cents, locale))}</Text>
+        </Text>
+      ) : null}
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        {m.running ? <Tile dark={dark} active={m.paused} icon={m.paused ? 'play' : 'pause'} label={m.paused ? s.resumeMeter : s.pauseMeter} onPress={() => m.setPaused(!m.paused)} /> : null}
+        {onNavigate ? <Tile dark={dark} icon={navigateIcon ?? 'navigate'} label={navigateLabel ?? s.navigateTile} onPress={onNavigate} /> : null}
+        {hail ? <Tile dark={dark} active={editing} icon="location" label={s.routeTile} onPress={() => setEditing((x) => !x)} /> : null}
+      </View>
+      {m.paused ? <Text style={{ color: sub, fontSize: 13 }}>{s.pauseHint}</Text> : null}
+      {editing ? <StreetHailRouteEditor key={`${trip.dropoff_address}:${trip.stops?.length ?? 0}`} trip={trip} api={api} s={s} locale={locale} onClose={() => setEditing(false)} /> : null}
+      {stop ? (
+        <View style={{ gap: 6 }}>
+          <Text style={{ color: sub }}>→ {stop.label}</Text>
+          <Button variant="secondary" title={s.stopDone} onPress={stop.onDone} />
+        </View>
+      ) : null}
+      {onAction || onCash ? (
+        <View style={{ gap: 8, borderTopWidth: 1, borderColor: dark ? '#334155' : colors.line, paddingTop: 12 }}>
+          <Text style={{ color: sub, fontSize: 13, fontWeight: '800', textTransform: 'uppercase', letterSpacing: 0.5 }}>{s.endRideTitle}</Text>
+          {error ? <Banner tone="danger" text={error} /> : null}
+          {actionLabel && onAction ? <Button title={actionLabel} onPress={onAction} loading={actionBusy} /> : null}
+          {onCash ? <CashPayment m={m} s={s} locale={locale} busy={actionBusy} error={cashError} onConfirm={onCash} /> : null}
+          {tipHint ? <Text style={{ color: sub, fontSize: 13 }}>{tipHint}</Text> : null}
+        </View>
+      ) : error ? <Banner tone="danger" text={error} /> : null}
     </View>
   );
 }

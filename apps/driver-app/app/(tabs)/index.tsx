@@ -77,10 +77,12 @@ export default function HomeScreen() {
   const seen = useRef<Record<string, string>>({});
   useEffect(() => {
     for (const t of live.trips) {
+      // A street hail opens navigation once it has a destination (typed before or during the ride).
+      const now = `${t.status}:${t.street_hail && t.dropoff_address ? 'dest' : ''}`;
       const before = seen.current[t.id];
-      seen.current[t.id] = t.status;
+      seen.current[t.id] = now;
       // A street hail with no destination yet has nowhere to navigate to.
-      if (before !== t.status && !t.queued && !(t.street_hail && !t.dropoff_address) && (t.status === 'matched' || t.status === 'in_progress' || t.status === 'picked_up')) setNavId(t.id);
+      if (before !== now && !t.queued && !(t.street_hail && !t.dropoff_address) && (t.status === 'matched' || t.status === 'in_progress' || t.status === 'picked_up')) setNavId(t.id);
     }
     if (navId && !live.trips.some((t) => t.id === navId)) setNavId(undefined);
   }, [live.trips, navId]);

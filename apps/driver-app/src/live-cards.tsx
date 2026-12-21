@@ -7,7 +7,6 @@ import { haversineM, type LatLng, type RoutePreview } from '@transpo/geo';
 import { ApiError, driverCancelEndsTrip, driverReasonsFor, errorText, km, money, nextStep, type DriverCancelReason, type DropoffPayment, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
 import { TaxiMeter } from './taxi-meter';
 import { useDestinationChanged, useNextStop } from './navigation';
-import { StreetHailRoute } from './street-hail';
 import type { LiveOffer } from './use-live-dispatch';
 
 /**
@@ -184,6 +183,8 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
   const photoAllowed = delivering && rule !== 'pin';
   const hasProof = (pinAllowed && pin.length === 4) || (photoAllowed && !!photo);
   const hail = !!trip.street_hail;
+  // Taxi under way: the meter panel (meter, Pause / Navigate / Destination, end of ride) comes first.
+  const taxiLive = taxi && trip.status === 'in_progress';
   // Street hail: ending the ride shows the QR code to pay by card, Apple Pay or Google Pay ("Paid in cash" stays below).
   const label = step === 'completed' ? (hail ? `💳 ${s.payByCard}` : taxi ? s.stepCompleteTaxi : s.stepDeliver) : step ? s[STEP_LABEL[step]] : '';
   const beforePickup = trip.status === 'matched' || trip.status === 'arrived';
@@ -250,10 +251,17 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
         <WaitBar left={noShowLeft} total={Math.max(1, (new Date(trip.no_show_at).getTime() - new Date(trip.arrived_at).getTime()) / 1000)} label={s.noShowIn} />
       ) : null}
       {hail ? <Banner tone="info" text={`🙋 ${s.streetHail}`} /> : null}
+      {taxiLive ? (
+        <TaxiMeter trip={trip} api={api} s={s} locale={locale}
+          onNavigate={onNavigate && !trip.queued && !(hail && !trip.dropoff_address) ? onNavigate : undefined}
+          stop={stop ? { label: `${s.stopN(nextStop.index! + 1)} · ${stop.address ?? fmt(stop)}`, onDone: nextStop.done } : undefined}
+          actionLabel={step && !trip.queued ? label : undefined} onAction={step && !trip.queued ? () => { void go(); } : undefined} actionBusy={busy}
+          onCash={acceptCash && step === 'completed' && !trip.queued && !trip.billed_to ? (c) => { void paidCash(c); } : undefined}
+          tipHint={!hail && !trip.billed_to ? s.tipInAppHint : undefined} error={error} />
+      ) : null}
       <Row label={s.pickupAt} value={trip.pickup_address ?? fmt(trip.pickup)} />
       {trip.stops?.map((x, i) => <Row key={i} label={s.stopN(i + 1)} value={x.address ?? fmt(x)} />)}
       <Row label={s.to} value={trip.dropoff_address ?? (hail ? s.noDestination : fmt(trip.dropoff))} />
-      {hail && trip.status === 'in_progress' ? <StreetHailRoute key={`${trip.dropoff_address}:${trip.stops?.length ?? 0}`} trip={trip} api={api} s={s} locale={locale} /> : null}
       {destChanged ? <Banner tone="warn" text={s.destinationChanged} /> : null}
       {trip.parcel ? <ParcelBadges p={trip.parcel} s={s} /> : null}
       {trip.passengers ? <Row strong label={s.passengers} value={s.passengerCount(trip.passengers)} /> : null}
@@ -267,14 +275,11 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
       {beforePickup ? <Notes label={s.pickupNotes} text={trip.parcel?.pickup_instructions} /> : null}
       {!beforePickup ? <Notes label={s.dropoffNotes} text={trip.parcel?.dropoff_instructions ?? trip.parcel?.instructions} /> : null}
       {trip.payout_cents != null ? <Row label={taxi ? `${s.earnings} (${s.estimate.toLowerCase()})` : s.earnings} value={money(trip.payout_cents, locale)} /> : null}
-      {taxi ? <TaxiMeter trip={trip} api={api} s={s} locale={locale}
-        onCash={acceptCash && step === 'completed' && !trip.queued && !trip.billed_to ? (c) => { void paidCash(c); } : undefined} cashBusy={busy} /> : null}
-      {/* App rides paid by card: the tip is the rider's choice in their app, on the final meter amount. */}
-      {taxi && !hail && !trip.billed_to && trip.status === 'in_progress' ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.tipInAppHint}</Text> : null}
-      {stop ? <Text style={{ color: colors.muted }}>→ {s.stopN(nextStop.index! + 1)} · {stop.address ?? fmt(stop)}</Text>
+      {taxi && !taxiLive ? <TaxiMeter trip={trip} api={api} s={s} locale={locale} /> : null}
+      {taxiLive ? null : stop ? <Text style={{ color: colors.muted }}>→ {s.stopN(nextStop.index! + 1)} · {stop.address ?? fmt(stop)}</Text>
         : !(beforePickup ? trip.pickup_address : trip.dropoff_address) && !hail ? <Text style={{ color: colors.muted }}>→ {fmt(headedTo)}</Text> : null}
-      {stop ? <Button variant="secondary" title={s.stopDone} onPress={nextStop.done} /> : null}
-      {onNavigate && !trip.queued && !(hail && !trip.dropoff_address) ? <Button variant="secondary" title={`🧭 ${s.startNavigation}`} onPress={onNavigate} /> : null}
+      {stop && !taxiLive ? <Button variant="secondary" title={s.stopDone} onPress={nextStop.done} /> : null}
+      {!taxiLive && onNavigate && !trip.queued && !(hail && !trip.dropoff_address) ? <Button variant="secondary" title={`🧭 ${s.startNavigation}`} onPress={onNavigate} /> : null}
       {pinAllowed ? <Field label={s.deliveryPin} hint={rule === 'pin_or_photo' ? s.proofEitherHint : undefined} value={pin} onChangeText={setPin} keyboardType="number-pad" maxLength={4} /> : null}
       {photoAllowed ? (
         <View style={{ gap: 8 }}>
@@ -301,10 +306,10 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
         />
       ) : (
         <>
-          {error ? <Banner tone="danger" text={error} /> : null}
+          {error && !taxiLive ? <Banner tone="danger" text={error} /> : null}
           {trip.dispatch_charge_cents ? <Row label={s.outOfCityCharge} value={`+ ${money(trip.dispatch_charge_cents, locale)}`} /> : null}
           {trip.queued ? <Banner tone="info" text={s.queuedTrip} /> : null}
-          {step && !trip.queued ? <Button title={label} onPress={go} loading={busy} disabled={delivering && !hasProof} /> : null}
+          {step && !trip.queued && !taxiLive ? <Button title={label} onPress={go} loading={busy} disabled={delivering && !hasProof} /> : null}
           {trip.status === 'arrived' && noShowLeft != null && noShowLeft > 0 ? (
             <View style={{ gap: 4 }}>
               <Text style={{ color: colors.muted }}>{s.noShowHint}</Text>
