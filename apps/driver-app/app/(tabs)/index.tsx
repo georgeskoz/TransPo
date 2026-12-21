@@ -7,6 +7,7 @@ import { ApiError, errorText, money, nextStep, type DriverMode, type DriverReadi
 import { inspectionStatusText } from '@/src/inspection-status';
 import { useDriver } from '@/src/driver-context';
 import { useLiveDispatch } from '@/src/use-live-dispatch';
+import { inClosedArea, useTaxiClosedAreas } from '@/src/closed-areas';
 import { ActiveTripCard, OfferCard, stepLabel } from '@/src/live-cards';
 import { NavigationView } from '@/src/navigation';
 import { DriverMap, focusOf, useFocusRoutes } from '@/src/driver-map';
@@ -30,6 +31,10 @@ export default function HomeScreen() {
   useFocusEffect(useCallback(() => {
     if (canTaxi) api.inspection().then(setInspection).catch(() => setInspection(null));
   }, [api, canTaxi, driver?.active_mode]));
+
+  // Ottawa closed to taxis (TAXI_CLOSED_AREAS): say so when a taxi driver is there, instead of a silent "no rides".
+  const closedAreas = useTaxiClosedAreas(api);
+  const inClosed = inClosedArea(live.position, closedAreas);
 
   // "Can I get rides?": each condition dispatch needs, checked by the API every 30 s while online.
   const online = !!driver && driver.active_mode !== 'offline';
@@ -152,6 +157,7 @@ export default function HomeScreen() {
   if (notice) warnings.push({ text: notice, tone: 'warn', onPress: () => setNotice(undefined) });
   if (inspNeeded) warnings.push({ text: `${insp!.text} ${inspection!.status === 'missing' ? s.insp.cta : s.insp.redo} ›`, tone: insp!.tone === 'danger' ? 'danger' : 'warn', onPress: () => router.push('/inspection') });
   if (notReady) warnings.push({ text: `${s.notReadyTitle} ${missing.map((k) => s.readiness[k]).join(', ')}`, tone: 'danger', onPress: () => setMenu(true) });
+  if (inClosed && online && driver.active_mode !== 'parcel') warnings.push({ text: s.inClosedArea, tone: 'warn' });
   if (locating && !(readiness?.ready)) warnings.push({ text: s.gpsLocating, tone: 'info' });
   // The live feed only accepts approved drivers: a driver still in review is not "disconnected".
   if (!api.demo && driver.status === 'approved' && !live.connected && online && !locating) warnings.push({ text: s.liveOffline, tone: 'warn' });

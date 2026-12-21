@@ -1517,6 +1517,10 @@ export function createClient(opts: ClientOptions = {}) {
     getDriver(): Promise<DriverProfile> {
       return demo ? Promise.resolve({ ...demoDriver }) : call('/v1/drivers/me');
     },
+    /** Places where taxi pickups are switched off for now (TAXI_CLOSED_AREAS, e.g. CA-ON-OTTAWA). */
+    taxiClosedAreas(): Promise<{ closed: string[] }> {
+      return demo ? Promise.resolve({ closed: ['CA-ON-OTTAWA'] }) : call('/v1/taxi/closed-areas');
+    },
     /** Driver: is everything in place to receive ride offers (approval, inspection, permits, GPS, connection)? */
     async readiness(): Promise<DriverReadiness> {
       if (demo) return { ready: true, checks: { approved: true, online: true, taxi_approved: true, inspection: true, permits: true, connected: true, gps: true }, seen_sec_ago: 0 };
