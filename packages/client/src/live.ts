@@ -22,6 +22,8 @@ export interface LiveTrip {
   stops?: TripStop[];
   total_cents: number;
   payout_cents?: number;
+  /** Street hail: a passenger with no TransPo account, started by the driver from the Meter tab. Driver only. */
+  street_hail?: boolean;
   /** Who cancelled, once the trip is cancelled. */
   cancelled_by?: 'rider' | 'driver' | 'staff' | 'system' | null;
   parcel?: {
@@ -92,7 +94,7 @@ export interface LiveTrip {
 export type UnfulfilledReason = 'area_closed' | 'no_drivers_online' | 'no_drivers_nearby' | 'drivers_busy' | 'no_answer';
 
 /** A running taxi meter. `at` is epoch ms. */
-export interface LiveMeter { distance_m: number; wait_seconds: number; fare_cents: number; at: number }
+export interface LiveMeter { distance_m: number; wait_seconds: number; fare_cents: number; at: number; /** The driver paused the meter: nothing is counted. */ paused?: boolean }
 
 /** One GPS fix from the driver's phone. `timestamp` is epoch ms. */
 export interface LocationFix extends LatLng { heading?: number | null; speed_kmh?: number | null; accuracy_m?: number | null; timestamp?: number }
@@ -115,7 +117,7 @@ export type LiveClientMessage =
   | { type: 'app_state'; state: 'active' | 'background' }
   | { type: 'offer_response'; trip_id: string; accept: boolean }
   /** Driver app: the running meter, relayed to the rider. */
-  | { type: 'meter'; trip_id: string; distance_m: number; wait_seconds: number; fare_cents: number }
+  | { type: 'meter'; trip_id: string; distance_m: number; wait_seconds: number; fare_cents: number; paused?: boolean }
   | { type: 'ping' };
 
 export interface LiveConnection {

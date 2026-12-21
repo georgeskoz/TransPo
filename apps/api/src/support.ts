@@ -43,9 +43,10 @@ const TRIP_ROW = `
          t.driver_id, du.full_name AS driver_name, du.phone_e164 AS driver_phone, d.fleet_number AS driver_number,
          COALESCE(pay.disputed, false) AS disputed, COALESCE(pay.refunded_cents, 0)::int AS refunded_cents,
          pay.status AS payment_status, cx.reason AS cancel_reason, cx.cancelled_by AS cancel_reason_by,
-         t.passenger_name, t.passenger_phone, t.group_id, t.group_seq
+         t.passenger_name, t.passenger_phone, t.group_id, t.group_seq, t.street_hail, t.payment_method, t.tip_cents
     FROM trips t
-    JOIN users ru ON ru.id = t.customer_id
+    -- A street hail has no customer account.
+    LEFT JOIN users ru ON ru.id = t.customer_id
     LEFT JOIN drivers d ON d.id = t.driver_id
     LEFT JOIN users du ON du.id = d.user_id
     LEFT JOIN LATERAL (

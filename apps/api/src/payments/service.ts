@@ -429,6 +429,124 @@ export class PaymentsService {
     return this.paymentView(intent, account);
   }
 
+  // ------------------------------------------------------------------ street hails (no account)
+  /**
+   * Street hail drop-off: the meter sets the fare. Cash: the driver took it, the receipt says cash.
+   * Otherwise the fare waits for the passenger to pay on the pay page (card, Apple Pay, Google Pay,
+   * optional tip): see startStreetHailCheckout. TransPo's fee is recorded either way.
+   */
+  async settleStreetHail(tripId: string, meter: MeterReading | null, cash?: { collected_cents?: number }) {
+    const trip = await this.trip(tripId);
+    const p = await this.pricing(trip, meter);
+    const f = finalCharge('taxi', trip.quote, p.metered);
+    await this.db.query(`UPDATE trips SET final_quote = $2, charged_cents = $3, platform_fee_cents = $4 WHERE id = $1 AND payment_method IS NULL`,
+      [tripId, { ...f.quote, fare_basis: f.basis }, f.amount_cents, f.quote.driver_payout.platform_fee_cents]);
+    if (cash) return this.streetHailCash(tripId, cash.collected_cents);
+    return { status: 'awaiting_payment' as const, charged_cents: f.amount_cents };
+  }
+
+  /** The passenger paid the driver in cash after all (or from the start). Refused once paid by card. */
+  async streetHailCash(tripId: string, collectedCents?: number) {
+    const pay = await this.payment(tripId, 'fare');
+    if (pay?.stripe_checkout_session_id && pay.status !== 'captured') await this.gatewayFor(pay.stripe_account).expireCheckout?.(pay.stripe_checkout_session_id);
+    if (pay?.stripe_checkout_session_id && pay.status !== 'captured') await this.syncStreetHailPayment(tripId); // paid in the meantime?
+    if ((await this.payment(tripId, 'fare'))?.status === 'captured') throw new PaymentError('already_paid', 409);
+    const t = (await this.db.query(
+      `UPDATE trips SET payment_method = 'cash', cash_collected_cents = COALESCE($2, charged_cents)
+        WHERE id = $1 AND street_hail AND status = 'completed' AND (payment_method IS NULL OR payment_method = 'cash') RETURNING charged_cents`,
+      [tripId, collectedCents ?? null])).rows[0];
+    if (!t) throw new PaymentError('trip_changed', 409);
+    await this.issueReceipt(tripId);
+    return { status: 'cash' as const, charged_cents: t.charged_cents as number };
+  }
+
+  /**
+   * The pay page: opens Stripe's payment page for the fare plus the tip the passenger picked. A new
+   * attempt (another tip, back button) closes the previous page first, so it can't be paid twice.
+   */
+  async startStreetHailCheckout(tripId: string, tipCents: number, urls: { success_url: string; cancel_url: string }, locale: 'fr' | 'en') {
+    const t = (await this.db.query(`SELECT street_hail, status, payment_method, charged_cents FROM trips WHERE id = $1`, [tripId])).rows[0];
+    if (!t?.street_hail) throw new PaymentError('trip_not_found', 404);
+    if (t.payment_method === 'cash') throw new PaymentError('paid_cash', 409);
+    if (t.status !== 'completed' || t.charged_cents == null) throw new PaymentError('trip_not_completed', 409);
+    let pay = await this.payment(tripId, 'fare');
+    if (pay?.status === 'captured' || t.payment_method === 'card') throw new PaymentError('already_paid', 409);
+    const account = this.accountFor('taxi');
+    const g = this.gatewayFor(account);
+    if (!g.createCheckout) throw new PaymentError('card_payment_unavailable', 501);
+    if (pay?.stripe_checkout_session_id) {
+      await g.expireCheckout?.(pay.stripe_checkout_session_id);
+      await this.syncStreetHailPayment(tripId);
+      if ((await this.payment(tripId, 'fare'))?.status === 'captured') throw new PaymentError('already_paid', 409);
+    }
+    const amount = t.charged_cents + tipCents;
+    pay = (await this.db.query(
+      `INSERT INTO payments (trip_id, kind, authorized_cents, stripe_account, checkout_tip_cents) VALUES ($1, 'fare', $2, $3, $4)
+       ON CONFLICT (trip_id, kind) DO UPDATE SET authorized_cents = $2, checkout_tip_cents = $4, status = 'pending', stripe_checkout_session_id = NULL,
+                     stripe_payment_intent_id = NULL, failure_code = NULL, updated_at = now()
+       RETURNING *`, [tripId, amount, account, tipCents])).rows[0];
+    const fr = locale !== 'en';
+    const session = await g.createCheckout({
+      amount_cents: amount,
+      lines: [
+        { name: fr ? `Course en taxi (compteur, taxes incluses)` : `Taxi ride (meter, taxes included)`, amount_cents: t.charged_cents },
+        { name: fr ? 'Pourboire' : 'Tip', amount_cents: tipCents },
+      ],
+      description: `TransPo ride ${tripId.slice(0, 8)}`,
+      metadata: { trip_id: tripId, payment_id: pay.id, kind: 'fare', street_hail: '1' },
+      success_url: urls.success_url, cancel_url: urls.cancel_url, locale,
+      idempotency_key: `checkout:${pay.id}:${amount}:${Date.now()}`,
+    });
+    await this.db.query(`UPDATE payments SET stripe_checkout_session_id = $2 WHERE id = $1`, [pay.id, session.id]);
+    return { url: session.url, amount_cents: amount };
+  }
+
+  /** Reads the pay page's outcome from Stripe (the webhook may not have arrived yet) and finishes the trip. */
+  async syncStreetHailPayment(tripId: string) {
+    const pay = await this.payment(tripId, 'fare');
+    if (!pay?.stripe_checkout_session_id) return null;
+    const g = this.gatewayFor(pay.stripe_account);
+    if (pay.status !== 'captured' && g.getCheckout) {
+      const s = await g.getCheckout(pay.stripe_checkout_session_id).catch(() => null);
+      if (s?.payment_intent_id) await this.applyIntent(pay.id, await g.getIntent(s.payment_intent_id));
+    }
+    return this.finishStreetHail(tripId);
+  }
+
+  /**
+   * Paid on the pay page: the tip goes on the final price, the receipt is issued, and the driver is
+   * paid their share plus the whole tip. Safe to run more than once (webhook and page both call it).
+   */
+  async finishStreetHail(tripId: string) {
+    const pay = await this.payment(tripId, 'fare');
+    if (pay?.status !== 'captured') return { status: (pay?.status ?? 'awaiting_payment') as string };
+    const row = (await this.db.query(`SELECT final_quote, charged_cents FROM trips WHERE id = $1 AND street_hail AND payment_method IS NULL`, [tripId])).rows[0];
+    if (row?.final_quote) {
+      const tip = Math.max(0, pay.captured_cents - row.charged_cents);
+      const fq = row.final_quote as Quote;
+      const q = { ...fq, tip_cents: tip, total_cents: fq.total_before_tip_cents + tip,
+        driver_payout: { ...fq.driver_payout, net_to_driver_cents: fq.driver_payout.net_to_driver_cents - fq.tip_cents + tip } };
+      await this.db.query(
+        `UPDATE trips SET payment_method = 'card', final_quote = $2, tip_cents = $3, charged_cents = $4 WHERE id = $1 AND payment_method IS NULL`,
+        [tripId, q, tip, pay.captured_cents]);
+    }
+    await this.issueReceipt(tripId);
+    const trip = await this.trip(tripId);
+    if (trip.driver_id && trip.final_quote) {
+      const rules = (await this.pricing(trip, null)).rules;
+      const remitter = await this.remitterFor(tripId);
+      const msId = (await this.db.query(`SELECT market_setting_id FROM trips WHERE id = $1`, [tripId])).rows[0]?.market_setting_id;
+      const market = msId && this.cfg.marketFor ? await this.cfg.marketFor(msId) : null;
+      const share = driverShare(trip.final_quote, rules, remitter, { feeTax: feeTaxOn(market) });
+      const ft = fareTaxes(trip.final_quote, rules);
+      await this.queueTransfer(pay.id, tripId, trip.driver_id, Math.min(share.amount_cents, pay.captured_cents), {
+        ...share, tax_remitter: remitter, platform_fee_cents: trip.final_quote.driver_payout.platform_fee_cents,
+        fare_gst_cents: ft.gst_cents, fare_qst_cents: ft.qst_cents, street_hail: true,
+      });
+    }
+    return { status: 'paid' as const, charged_cents: pay.captured_cents as number };
+  }
+
   // ------------------------------------------------------------------ refunds (staff)
   async refund(input: { trip_id: string; kind: 'fare' | 'fare_extra' | 'tip'; amount_cents?: number; reason: string; reverse_driver: boolean; staff_user_id: string }) {
     const pay = await this.payment(input.trip_id, input.kind);
@@ -717,9 +835,15 @@ export class PaymentsService {
     try {
       switch (ev.type) {
         case 'intent.updated': {
-          const pay = (await this.db.query(`SELECT id, trip_id, kind, status FROM payments WHERE stripe_payment_intent_id = $1`, [ev.intent.id])).rows[0];
+          let pay = (await this.db.query(`SELECT id, trip_id, kind, status, stripe_checkout_session_id FROM payments WHERE stripe_payment_intent_id = $1`, [ev.intent.id])).rows[0];
+          // A street hail paid on the Stripe page: the payment is found by the id TransPo put on it.
+          if (!pay && ev.intent.metadata?.payment_id && ev.intent.metadata.street_hail === '1') {
+            pay = (await this.db.query(`SELECT id, trip_id, kind, status, stripe_checkout_session_id FROM payments WHERE id = $1 AND stripe_payment_intent_id IS NULL`,
+              [ev.intent.metadata.payment_id])).rows[0];
+          }
           if (!pay) return { duplicate: false };
           await this.applyIntent(pay.id, ev.intent);
+          if (pay.stripe_checkout_session_id && ev.intent.status === 'captured') await this.finishStreetHail(pay.trip_id);
           // 3-D Secure finished outside the app's confirm call: the trip can now be dispatched.
           if (pay.kind === 'fare' && pay.status === 'requires_action' && ev.intent.status === 'authorized') return { duplicate: false, start_dispatch: pay.trip_id };
           return { duplicate: false };

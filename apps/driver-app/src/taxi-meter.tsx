@@ -3,7 +3,7 @@ import { Pressable, Text, View } from 'react-native';
 import { Banner, Button, Field, colors } from '@transpo/ui';
 import { km, money, type LiveTrip, type Locale, type Strings, type TransPoClient, type TripMeterRates } from '@transpo/client';
 import { blendTariff, quote, tariffAt, type MeterReading, type Quote } from '@transpo/pricing';
-import { relayTripMeter, setTripMeterPeriods, startTripMeter, watchTripMeter } from './trip-meter';
+import { relayTripMeter, setTripMeterPaused, setTripMeterPeriods, startTripMeter, watchTripMeter } from './trip-meter';
 
 export interface TaxiMeterState {
   running: boolean;
@@ -13,6 +13,10 @@ export interface TaxiMeterState {
   night: boolean;
   /** Waiting time as m:ss. */
   wait: string;
+  /** The driver paused the meter (nothing counted until resumed). */
+  paused: boolean;
+  /** Pause or resume. */
+  setPaused: (paused: boolean) => void;
 }
 
 /**
@@ -24,6 +28,7 @@ export function useTaxiMeter(trip: LiveTrip, api: TransPoClient): TaxiMeterState
   const [rates, setRates] = useState<TripMeterRates>();
   const [reading, setReading] = useState<{ distance_m: number; wait_seconds: number } | null>(null);
   const [byPeriod, setByPeriod] = useState<Record<string, MeterReading>>();
+  const [paused, setPausedState] = useState(false);
   const running = trip.status === 'in_progress';
 
   useEffect(() => {
@@ -39,6 +44,7 @@ export function useTaxiMeter(trip: LiveTrip, api: TransPoClient): TaxiMeterState
     const stop = watchTripMeter((m) => {
       setReading(m?.trip_id === trip.id ? m.meter : null);
       setByPeriod(m?.trip_id === trip.id ? m.by_period : undefined);
+      setPausedState(m?.trip_id === trip.id ? m.paused : false);
     });
     return () => { gone = true; stop(); };
   }, [api, trip.id, running]);
@@ -56,21 +62,35 @@ export function useTaxiMeter(trip: LiveTrip, api: TransPoClient): TaxiMeterState
     service_type: 'taxi', operator_type: rates.operator_type, distance_m: r.distance_m, wait_seconds: r.wait_seconds, conditions: rates.conditions,
   }) : null;
   // The rider sees the same meter (throttled to one message every 10 s inside relayTripMeter).
-  if (q) relayTripMeter(trip.id, r, q.meter_display_cents);
+  if (q) relayTripMeter(trip.id, r, q.meter_display_cents, paused);
   const wait = `${Math.floor(r.wait_seconds / 60)}:${String(Math.floor(r.wait_seconds % 60)).padStart(2, '0')}`;
-  return { running, q, reading: r, night, wait };
+  const setPaused = (p: boolean) => { void setTripMeterPaused(trip.id, p); };
+  return { running, q, reading: r, night, wait, paused, setPaused };
 }
 
 /** Full meter: big amount (readable at a glance from the driver's seat), distance, waiting time and total. */
 export function MeterDisplay({ m, s, locale, big }: { m: TaxiMeterState; s: Strings; locale: Locale; big?: boolean }) {
   return (
     <View style={{ backgroundColor: colors.ink, borderRadius: 16, padding: big ? 20 : 14, alignItems: 'center', gap: 4 }}>
-      <Text style={{ color: '#CBD5E1', fontSize: big ? 18 : 15 }}>{s.meterRunning}{m.night ? ` · 🌙 ${s.nightRate}` : ''}</Text>
+      <Text style={{ color: m.paused ? colors.taxi : '#CBD5E1', fontSize: big ? 18 : 15, fontWeight: m.paused ? '800' : '400' }}>
+        {m.paused ? `⏸ ${s.meterPaused}` : s.meterRunning}{m.night ? ` · 🌙 ${s.nightRate}` : ''}
+      </Text>
       <Text style={{ color: colors.taxi, fontSize: big ? 88 : 64, fontWeight: '800', fontVariant: ['tabular-nums'] }} adjustsFontSizeToFit numberOfLines={1}>
         {m.q ? money(m.q.meter_display_cents, locale) : '…'}
       </Text>
       <Text style={{ color: '#E2E8F0', fontSize: big ? 22 : 18, fontVariant: ['tabular-nums'] }}>{km(m.reading.distance_m, locale)} · {s.waitingTime} {m.wait}</Text>
       {m.q ? <Text style={{ color: '#CBD5E1', fontSize: big ? 20 : 16 }}>{s.total}: {money(m.q.total_cents, locale)}</Text> : null}
+    </View>
+  );
+}
+
+/** Pause / resume button under the meter. */
+export function PauseButton({ m, s }: { m: TaxiMeterState; s: Strings }) {
+  if (!m.running) return null;
+  return (
+    <View style={{ gap: 4 }}>
+      <Button variant={m.paused ? 'primary' : 'secondary'} title={m.paused ? `▶ ${s.resumeMeter}` : `⏸ ${s.pauseMeter}`} onPress={() => m.setPaused(!m.paused)} />
+      {m.paused ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.pauseHint}</Text> : null}
     </View>
   );
 }
@@ -138,6 +158,7 @@ export function TaxiMeter({ trip, api, s, locale, onCash, cashBusy, cashError }:
   return (
     <View style={{ gap: 8 }}>
       <MeterDisplay m={m} s={s} locale={locale} />
+      <PauseButton m={m} s={s} />
       {onCash ? <CashPayment m={m} s={s} locale={locale} busy={cashBusy} error={cashError} onConfirm={onCash} /> : null}
     </View>
   );

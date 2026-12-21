@@ -24,6 +24,16 @@ export interface IntentResult {
   /** Given to the app to finish 3-D Secure when status is requires_action. */
   client_secret: string | null;
   failure_code: string | null;
+  /** What TransPo put on the payment (trip_id, payment_id, kind): finds the payment of a Checkout session. */
+  metadata?: Record<string, string>;
+}
+
+/** A Stripe-hosted payment page (Checkout): card, Apple Pay, Google Pay, for a passenger with no account. */
+export interface CheckoutSession {
+  id: string;
+  url: string | null;
+  status: 'open' | 'complete' | 'expired';
+  payment_intent_id: string | null;
 }
 
 export interface CardSummary {
@@ -123,6 +133,18 @@ export interface PaymentGateway {
 
   /** Which Stripe account the key opens (shown in admin Paramètres so staff can see which is which). */
   describeAccount?(): Promise<{ id: string; name: string | null; email: string | null; livemode: boolean }>;
+
+  /**
+   * Street hails: a one-off payment page for the amount (fare + the tip picked on TransPo's pay page),
+   * charged at once. Optional: null support means only cash for street hails.
+   */
+  createCheckout?(input: {
+    amount_cents: number; lines: { name: string; amount_cents: number }[]; description: string;
+    metadata: Record<string, string>; success_url: string; cancel_url: string; locale: 'fr' | 'en'; idempotency_key: string;
+  }): Promise<CheckoutSession>;
+  getCheckout?(id: string): Promise<CheckoutSession>;
+  /** Closes an unpaid page (the passenger chose another tip, or paid cash). */
+  expireCheckout?(id: string): Promise<void>;
 
   /** Verifies a webhook's signature and decodes it. Throws GatewayError('bad_signature') if forged. */
   parseWebhook(rawBody: Buffer, signature: string | undefined): GatewayEvent;

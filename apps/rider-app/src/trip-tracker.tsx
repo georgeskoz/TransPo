@@ -178,7 +178,7 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
         // The driver's running meter (what will be charged), or the estimate until the first reading arrives.
         trip.meter ? (
           <View style={{ backgroundColor: colors.ink, borderRadius: 12, padding: 12, alignItems: 'center' }} accessibilityLabel={`${s.meterRunning} ${money(trip.meter.fare_cents, locale)}`}>
-            <Text style={{ color: '#CBD5E1', fontSize: 13 }}>{s.meterRunning}</Text>
+            <Text style={{ color: '#CBD5E1', fontSize: 13 }}>{trip.meter.paused ? `⏸ ${s.meterPaused}` : s.meterRunning}</Text>
             <Text style={{ color: colors.taxi, fontSize: 32, fontWeight: '800', fontVariant: ['tabular-nums'] }}>{money(trip.meter.fare_cents, locale)}</Text>
             <Text style={{ color: '#CBD5E1' }}>{km(trip.meter.distance_m, locale)} · {s.waitingTime} {Math.floor(trip.meter.wait_seconds / 60)} min</Text>
           </View>

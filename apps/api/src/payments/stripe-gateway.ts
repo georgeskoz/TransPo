@@ -1,5 +1,5 @@
 import Stripe from 'stripe';
-import { GatewayError, type BalanceTxn, type CardSummary, type GatewayEvent, type IntentResult, type IntentStatus, type PaymentGateway, type PayoutAccountStatus, type PayoutDestination } from './gateway';
+import { GatewayError, type BalanceTxn, type CardSummary, type CheckoutSession, type GatewayEvent, type IntentResult, type IntentStatus, type PaymentGateway, type PayoutAccountStatus, type PayoutDestination } from './gateway';
 
 /**
  * Stripe implementation. Keys come from the environment (STRIPE_SECRET_KEY, STRIPE_PUBLISHABLE_KEY,
@@ -184,6 +184,32 @@ export class StripeGateway implements PaymentGateway {
     };
   }
 
+  async createCheckout(input: Parameters<NonNullable<PaymentGateway['createCheckout']>>[0]): Promise<CheckoutSession> {
+    // No payment_method_types: Checkout offers what the account has turned on (cards, Apple Pay, Google Pay).
+    const s = await this.stripe.checkout.sessions.create({
+      mode: 'payment',
+      locale: input.locale === 'en' ? 'en' : 'fr-CA',
+      line_items: input.lines.filter((l) => l.amount_cents > 0).map((l) => ({
+        quantity: 1, price_data: { currency: 'cad', unit_amount: l.amount_cents, product_data: { name: l.name } },
+      })),
+      payment_intent_data: { capture_method: 'automatic', description: input.description, metadata: input.metadata },
+      metadata: input.metadata,
+      success_url: input.success_url,
+      cancel_url: input.cancel_url,
+      // Open for 35 minutes (Stripe allows 30 at the least): long enough to pay in the car.
+      expires_at: Math.floor(Date.now() / 1000) + 35 * 60,
+    }, { idempotencyKey: input.idempotency_key });
+    return toCheckout(s);
+  }
+
+  async getCheckout(id: string): Promise<CheckoutSession> {
+    return toCheckout(await this.stripe.checkout.sessions.retrieve(id));
+  }
+
+  async expireCheckout(id: string) {
+    try { await this.stripe.checkout.sessions.expire(id); } catch { /* already paid or expired */ }
+  }
+
   parseWebhook(rawBody: Buffer, signature: string | undefined): GatewayEvent {
     if (!this.cfg.webhookSecret) throw new GatewayError('STRIPE_WEBHOOK_SECRET is not set', 'webhook_not_configured', 500);
     let ev: Stripe.Event | null = null;
@@ -239,6 +265,14 @@ function toIntent(pi: Stripe.PaymentIntent): IntentResult {
     charge_id: charge,
     client_secret: pi.client_secret,
     failure_code: pi.last_payment_error?.decline_code ?? pi.last_payment_error?.code ?? null,
+    metadata: pi.metadata ?? {},
+  };
+}
+
+function toCheckout(s: Stripe.Checkout.Session): CheckoutSession {
+  return {
+    id: s.id, url: s.url ?? null, status: (s.status ?? 'open') as CheckoutSession['status'],
+    payment_intent_id: typeof s.payment_intent === 'string' ? s.payment_intent : s.payment_intent?.id ?? null,
   };
 }
 

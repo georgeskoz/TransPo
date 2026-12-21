@@ -13,7 +13,8 @@ import { registerTrackingPage } from './tracking-page';
 import { Repo } from './repo';
 import { bundledSchema } from './schemas';
 import { registerV2 } from './routes';
-import { registerLive, type LiveOptions } from './live/routes';
+import { closePauses, registerLive, type LiveOptions } from './live/routes';
+import { registerStreetHail, sendgridReceiptEmailer, type ReceiptEmailer } from './street-hail';
 import { kvFromEnv } from './live/kv';
 import { LIVE_PREFIX } from './live/hub';
 import { registerConsents } from './consents';
@@ -117,6 +118,10 @@ export interface BuildOptions {
   /** Operations checks (/health/ops). Default: from the environment (OPS_TOKEN). */
   ops?: OpsOptions;
   texts?: TextSender;
+  /** Street hail receipts by email (tests pass a fake; default SendGrid when configured). */
+  receiptEmailer?: ReceiptEmailer | null;
+  /** Public address of the pay page (default PUBLIC_PAY_BASE_URL, or https://<API_DOMAIN>/pay). */
+  payBase?: string;
   /** Override demand measurement (tests). */
   demand?: (pickup: LatLng) => Promise<DemandSnapshot>;
 }
@@ -277,7 +282,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
    * period it started in, and each stretch is charged at the rate in force when it was driven
    * (CTQ night rate from 23:00): the per-km and per-minute rates are weighted by the GPS trail.
    */
-  async function meterTariff(tripId: string, t: { tariff_id: string; requested_at: Date; started_at: Date | null; completed_at: Date | null }, chain: Awaited<ReturnType<Repo['jurisdictionChain']>>) {
+  async function meterTariff(tripId: string, t: { tariff_id: string; requested_at: Date; started_at: Date | null; completed_at: Date | null; meter_pauses?: unknown }, chain: Awaited<ReturnType<Repo['jurisdictionChain']>>) {
     const startedAt = new Date(t.started_at ?? t.requested_at);
     const { booked, tariffs, timeZone } = await meterTariffs(t.tariff_id, chain, startedAt);
     if (tariffs.length < 2) return booked;
@@ -287,7 +292,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
       `SELECT ST_Y(point::geometry) AS lat, ST_X(point::geometry) AS lng, extract(epoch FROM recorded_at) * 1000 AS at, accuracy_m
          FROM trip_locations WHERE trip_id = $1 AND recorded_at >= $2 ORDER BY recorded_at`, [tripId, startedAt])).rows
       .map((r) => ({ lat: r.lat, lng: r.lng, at: Number(r.at), accuracy_m: r.accuracy_m }));
-    let parts = meterByPeriod(trail, startedAt.getTime(), periodKeyAt(tariffs, timeZone, start));
+    let parts = meterByPeriod(trail, startedAt.getTime(), periodKeyAt(tariffs, timeZone, start), closePauses(t.meter_pauses, ended));
     if (!Object.values(parts).some((p) => p.distance_m + p.wait_seconds > 0)) parts = partsByTime(tariffs, timeZone, start, startedAt.getTime(), ended);
     return blendTariff(start, parts, (id) => tariffs.find((x) => x.id === id));
   }
@@ -299,7 +304,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   }
   async function tripPricing(trip: PaymentTripRow, meter: MeterReading | null) {
     const t = (await opts.db.query(
-      `SELECT t.tariff_id, t.operator_type, t.conditions, t.requested_at, t.started_at, t.completed_at, t.dispatch_charge,
+      `SELECT t.tariff_id, t.operator_type, t.conditions, t.requested_at, t.started_at, t.completed_at, t.dispatch_charge, t.meter_pauses,
               ST_Y(t.pickup_point::geometry) AS lat, ST_X(t.pickup_point::geometry) AS lng
          FROM trips t WHERE t.id = $1`, [trip.id])).rows[0];
     const chain = await repo.jurisdictionChain(t.lat, t.lng);
@@ -421,17 +426,28 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   const texts = opts.texts ?? textSenderFromEnv(process.env, (m) => app.log.info(m));
   const live = registerLive(app, { db: opts.db, repo, store, options: { eta, ...opts.live, licensing: taxiLicensing, kv, prefix: livePrefix, onUnfulfilled: release }, notifier, payments, texts });
   app.addHook('onClose', async () => { await live.hub.close(); if (!opts.live?.kv) await kv.close(); });
+  const bookingPrice = async (b: unknown) => {
+    const body = QuoteBody.parse(b);
+    const p = await price(body);
+    // Quebec rides need Revenu Québec billing: production refuses to book them until it is in place.
+    if (!('error' in p && p.error) && body.service_type === 'taxi' && !qcBilling.ridesEnabled && p.chain.some((c) => c.code === 'CA-QC')) {
+      return { error: { status: 422, body: { error: 'quebec_rides_unavailable', detail: 'Rides from Quebec open once Revenu Québec billing is certified.' } } } as const;
+    }
+    return p;
+  };
   const v2 = registerV2(app, {
     db: opts.db, repo, store, texts, payments, onTripCreated: (id) => live.dispatcher.start(id),
     requireRiderEmail: opts.requireRiderEmail ?? (process.env.NODE_ENV !== 'test' && process.env.REQUIRE_RIDER_EMAIL !== 'off'),
+    price: bookingPrice,
+  });
+  // Street hails: passengers with no account, metered from the driver app, paid cash or on the pay page.
+  registerStreetHail(app, {
+    db: opts.db, hub: live.hub, dispatcher: live.dispatcher, payments, texts,
+    email: opts.receiptEmailer !== undefined ? opts.receiptEmailer : sendgridReceiptEmailer(),
+    payBase: opts.payBase,
     price: async (b) => {
-      const body = QuoteBody.parse(b);
-      const p = await price(body);
-      // Quebec rides need Revenu Québec billing: production refuses to book them until it is in place.
-      if (!('error' in p && p.error) && body.service_type === 'taxi' && !qcBilling.ridesEnabled && p.chain.some((c) => c.code === 'CA-QC')) {
-        return { error: { status: 422, body: { error: 'quebec_rides_unavailable', detail: 'Rides from Quebec open once Revenu Québec billing is certified.' } } } as const;
-      }
-      return p;
+      const p = await bookingPrice(b);
+      return 'error' in p && p.error ? { error: p.error } : p as Exclude<typeof p, { error: unknown }>;
     },
   });
   registerQuebec(app, { db: opts.db, billing: qcBilling, reports: new QuebecReports(opts.db, quebecReportOptions(process.env)) });

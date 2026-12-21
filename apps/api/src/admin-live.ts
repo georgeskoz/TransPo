@@ -24,10 +24,10 @@ export function registerAdminLive(app: FastifyInstance, deps: { db: pg.Pool; hub
           LIMIT 2000`),
       db.query(
         `SELECT t.id, t.service_type, t.status, t.requested_at, t.scheduled_for, t.driver_id,
-                t.pickup_address, t.dropoff_address, ru.full_name AS rider_name, du.full_name AS driver_name, td.fleet_number AS driver_number,
+                t.pickup_address, t.dropoff_address, ru.full_name AS rider_name, t.street_hail, du.full_name AS driver_name, td.fleet_number AS driver_number,
                 ST_Y(t.pickup_point::geometry) AS pickup_lat, ST_X(t.pickup_point::geometry) AS pickup_lng,
                 ST_Y(t.dropoff_point::geometry) AS dropoff_lat, ST_X(t.dropoff_point::geometry) AS dropoff_lng
-           FROM trips t JOIN users ru ON ru.id = t.customer_id
+           FROM trips t LEFT JOIN users ru ON ru.id = t.customer_id
            LEFT JOIN drivers td ON td.id = t.driver_id LEFT JOIN users du ON du.id = td.user_id
           WHERE t.status = ANY($1) ORDER BY t.requested_at LIMIT 2000`, [ACTIVE]),
     ]);

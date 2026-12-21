@@ -374,6 +374,27 @@ export interface CardSetup {
 /** Taxi drop-off: how the rider paid. Cash releases the card hold; collected_cents = what the driver took. */
 export interface DropoffPayment { method: 'card' | 'cash'; collected_cents?: number }
 
+/** A meter pause, epoch ms (to = null while it lasts). */
+export interface MeterPauseSpan { from: number; to: number | null }
+
+/** A street hail's payment, for the driver's end-of-ride screen. */
+export interface StreetHailPayment {
+  trip_id: string;
+  status: 'in_progress' | 'awaiting_payment' | 'paid_card' | 'paid_cash';
+  charged_cents: number | null;
+  tip_cents: number;
+  cash_collected_cents: number | null;
+  /** Card, Apple Pay and Google Pay can be taken (Stripe configured). */
+  card_available: boolean;
+  /** The pay page; after payment it shows the receipt. */
+  pay_url: string;
+  /** QR code of pay_url, as a PNG data URL. */
+  qr_png: string;
+  receipt_url?: string;
+  /** The passenger's last card attempt was declined. */
+  last_attempt?: 'declined';
+}
+
 export interface ReceiptLine { code: string; label: string; label_fr?: string; label_en?: string; amount_cents: number }
 
 /** Revenu Québec mandatory-billing mentions on a Quebec ride's invoice. */
@@ -604,6 +625,8 @@ export interface AdminTripRow {
   pickup_address: string | null; dropoff_address: string | null;
   estimate_cents: number; charged_cents: number | null;
   rider_id: string; rider_name: string | null; rider_phone: string | null;
+  /** Street hail: a passenger with no account (rider_* empty), paid cash or by card on the pay page. */
+  street_hail?: boolean; payment_method?: 'card' | 'cash' | 'invoice' | null; tip_cents?: number;
   driver_id: string | null; driver_name: string | null; driver_phone: string | null; driver_number?: number | null;
   /** A card dispute (chargeback) is open on one of the trip's payments. */
   disputed: boolean;
@@ -1431,10 +1454,27 @@ export function createClient(opts: ClientOptions = {}) {
      * the recipient's PIN, or the storage key of a doorstep photo from uploadProofPhoto().
      * Taxis send the phone meter's reading at drop-off; the API checks it against the GPS trail and the rider pays the meter.
      */
-    async updateTripStatus(id: string, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', proof?: string | { pin?: string; photo_key?: string }, meter?: { distance_m: number; wait_seconds: number }, payment?: DropoffPayment): Promise<LiveTrip> {
+    async updateTripStatus(id: string, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', proof?: string | { pin?: string; photo_key?: string }, meter?: { distance_m: number; wait_seconds: number }, payment?: DropoffPayment, pauses?: MeterPauseSpan[]): Promise<LiveTrip & { payment?: { status: string; charged_cents?: number } }> {
       const p = typeof proof === 'string' ? { pin: proof } : proof ?? {};
-      if (!demo) return call(`/v1/trips/${id}/status`, { method: 'POST', body: JSON.stringify({ status, ...p, meter, payment }) });
+      if (!demo) return call(`/v1/trips/${id}/status`, { method: 'POST', body: JSON.stringify({ status, ...p, meter, payment, ...(pauses?.length ? { pauses } : {}) }) });
       try { return demoLive!.advance(id, status, p); } catch (e) { throw new ApiError(422, (e as Error).message); }
+    },
+    /** Driver: a street hail (passenger with no account). The meter starts now, where the driver is. */
+    startStreetHail(req: { pickup: LatLng; pickup_address?: string; passengers?: number }): Promise<LiveTrip> {
+      if (demo) return Promise.reject(new ApiError(501, 'demo_mode'));
+      return call('/v1/drivers/me/street-hails', { method: 'POST', body: JSON.stringify(req) });
+    },
+    /** Driver: destination and stops of a street hail (null destination = none). */
+    setStreetHailRoute(id: string, route: { dropoff: LatLng | null; dropoff_address?: string | null; stops: { lat: number; lng: number; address?: string | null }[] }): Promise<LiveTrip> {
+      return call(`/v1/trips/${id}/street-hail/route`, { method: 'PUT', body: JSON.stringify(route) });
+    },
+    /** Driver: how a street hail is paid, with the pay page link and its QR code (poll while the passenger pays). */
+    streetHail(id: string): Promise<StreetHailPayment> {
+      return call(`/v1/trips/${id}/street-hail`);
+    },
+    /** Driver: the passenger paid cash after all (closes the card page). */
+    streetHailCash(id: string, collectedCents?: number): Promise<StreetHailPayment> {
+      return call(`/v1/trips/${id}/street-hail/cash`, { method: 'POST', body: JSON.stringify(collectedCents != null ? { collected_cents: collectedCents } : {}) });
     },
     /** Courier: upload the doorstep photo for a parcel being carried; pass the key to updateTripStatus. */
     async uploadProofPhoto(tripId: string, file: LocalFile): Promise<{ storage_key: string }> {

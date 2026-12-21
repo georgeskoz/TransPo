@@ -4,7 +4,7 @@ import websocket from '@fastify/websocket';
 import type pg from 'pg';
 import { z } from 'zod';
 import { canTransition, checkDriverCancel, checkRiderCancel, DELAY_MIN, delayLevel, driverCancelOutcome, noShowAllowedAt, pickupRules, type DriverCancelReason, type EtaProvider, type TripStatus } from '@transpo/dispatch';
-import { checkMeter, type CheckedMeter, type MeterReading } from '@transpo/pricing';
+import { checkMeter, type CheckedMeter, type MeterPause, type MeterReading } from '@transpo/pricing';
 import type { Repo } from '../repo';
 import { LiveHub } from './hub';
 import type { LiveKV } from './kv';
@@ -60,7 +60,16 @@ const StatusBody = z.object({
   meter: z.object({ distance_m: z.number().int().min(0).max(1_000_000), wait_seconds: z.number().int().min(0).max(86_400) }).optional(),
   /** Taxi drop-off: paid in cash to the driver (the card hold is released). collected_cents = what the driver took. */
   payment: z.object({ method: z.enum(['card', 'cash']), collected_cents: z.number().int().min(0).max(10_000_000).optional() }).optional(),
+  /** Taxi: when the driver paused the meter (epoch ms; to = null for a pause still on at drop-off). */
+  pauses: z.array(z.object({ from: z.number().int().positive(), to: z.number().int().positive().nullable() })).max(100).optional(),
 });
+
+/** Pauses as stored: each one closed (a pause still on at drop-off ends at drop-off), sorted. */
+export function closePauses(raw: unknown, endedAt: number): MeterPause[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter((p) => p && Number.isFinite(p.from)).map((p) => ({ from: Number(p.from), to: p.to == null ? endedAt : Math.max(Number(p.from), Number(p.to)) }))
+    .sort((a, b) => a.from - b.from);
+}
 const FixBody = z.object({
   lat: z.number().min(-90).max(90), lng: z.number().min(-180).max(180),
   heading: z.number().min(0).max(360).nullish(), speed_kmh: z.number().min(0).max(300).nullish(), accuracy_m: z.number().min(0).nullish(),
@@ -159,28 +168,30 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
    * check at drop-off; this is what the rider watches on the way.
    */
   const lastMeter = new Map<string, number>();
-  async function relayMeter(driverId: string, m: { trip_id: string; distance_m: number; wait_seconds: number; fare_cents: number }) {
+  async function relayMeter(driverId: string, m: { trip_id: string; distance_m: number; wait_seconds: number; fare_cents: number; paused?: boolean }) {
     const t = (await hub.activeTrips(driverId)).find((x) => x.trip_id === m.trip_id);
-    if (!t || t.service_type !== 'taxi' || !t.picked_up) return;
+    if (!t || t.service_type !== 'taxi' || !t.picked_up || !t.customer_id) return;
     const now = Date.now();
-    if (now - (lastMeter.get(m.trip_id) ?? 0) < METER_RELAY_MS) return;
+    if (now - (lastMeter.get(m.trip_id) ?? 0) < METER_RELAY_MS && !m.paused) return;
     lastMeter.set(m.trip_id, now);
     if (lastMeter.size > 10_000) lastMeter.clear();
-    await hub.toRider(t.customer_id, { type: 'meter', trip_id: m.trip_id, distance_m: Math.round(m.distance_m), wait_seconds: Math.round(m.wait_seconds), fare_cents: m.fare_cents, at: now });
+    await hub.toRider(t.customer_id, { type: 'meter', trip_id: m.trip_id, distance_m: Math.round(m.distance_m), wait_seconds: Math.round(m.wait_seconds), fare_cents: m.fare_cents, at: now, ...(m.paused ? { paused: true } : {}) });
   }
 
   /** Compares the phone meter with the trail since the meter started, and stores the result on the trip. */
-  async function checkTripMeter(tripId: string, device: MeterReading | null): Promise<CheckedMeter> {
+  async function checkTripMeter(tripId: string, device: MeterReading | null, pauses?: MeterPause[]): Promise<CheckedMeter> {
     await settleTrail();
+    if (pauses?.length) await db.query(`UPDATE trips SET meter_pauses = $2 WHERE id = $1`, [tripId, JSON.stringify(pauses)]);
     const t = (await db.query(
-      `SELECT extract(epoch FROM COALESCE(started_at, requested_at)) * 1000 AS started, extract(epoch FROM COALESCE(completed_at, now())) * 1000 AS ended
-         FROM trips WHERE id = $1`, [tripId])).rows[0];
+      `SELECT extract(epoch FROM COALESCE(started_at, requested_at)) * 1000 AS started, extract(epoch FROM COALESCE(completed_at, now())) * 1000 AS ended,
+              meter_pauses FROM trips WHERE id = $1`, [tripId])).rows[0];
     const started = Number(t.started), ended = Number(t.ended);
     const trail = (await db.query(
       `SELECT ST_Y(point::geometry) AS lat, ST_X(point::geometry) AS lng, extract(epoch FROM recorded_at) * 1000 AS at, accuracy_m
          FROM trip_locations WHERE trip_id = $1 AND recorded_at >= to_timestamp($2 / 1000.0) ORDER BY recorded_at`,
       [tripId, started])).rows.map((r) => ({ lat: r.lat, lng: r.lng, at: Number(r.at), accuracy_m: r.accuracy_m }));
-    const checked = checkMeter(device, trail, started, ended);
+    // Pauses the driver made (the passenger pays nothing for them): the trail skips them too.
+    const checked = checkMeter(device, trail, started, ended, closePauses(t.meter_pauses, ended));
     await db.query(`UPDATE trips SET meter = $2, distance_m = $3, wait_seconds = $4 WHERE id = $1`,
       [tripId, checked, checked.distance_m, checked.wait_seconds]);
     return checked;
@@ -414,16 +425,26 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     // Taxi: the fare is the meter. Check the phone's reading against the GPS trail recorded since "start trip".
     let meter: MeterReading | null = null;
     if (body.status === 'completed' && row.service_type === 'taxi') {
-      const checked = await checkTripMeter(id, body.meter ?? null);
+      const checked = await checkTripMeter(id, body.meter ?? null, body.pauses);
       meter = checked.source === 'none' ? null : { distance_m: checked.distance_m, wait_seconds: checked.wait_seconds };
       if (checked.source === 'device_adjusted' || checked.source === 'none') app.log.warn({ trip: id, meter: checked }, 'meter reading not backed by the GPS trail');
     }
     let payment: Awaited<ReturnType<PaymentsService['settleTrip']>> | undefined;
     // Billed to a company account: no card and no cash; the final fare goes on the month's invoice.
-    const invoiced = body.status === 'completed'
+    // Street hail (no account): cash to the driver, or the pay page (QR code) for card, Apple Pay, Google Pay.
+    const streetHail = body.status === 'completed' && !!row.street_hail;
+    const invoiced = !streetHail && body.status === 'completed'
       && !!(await db.query(`SELECT business_account_id FROM trips WHERE id = $1`, [id])).rows[0]?.business_account_id;
-    const cash = !invoiced && body.status === 'completed' && row.service_type === 'taxi' && body.payment?.method === 'cash';
-    if (invoiced && deps.payments) {
+    const cash = !streetHail && !invoiced && body.status === 'completed' && row.service_type === 'taxi' && body.payment?.method === 'cash';
+    if (streetHail && deps.payments) {
+      payment = await deps.payments.settleStreetHail(id, meter, body.payment?.method === 'cash' ? { collected_cents: body.payment.collected_cents } : undefined).catch((e) => {
+        app.log.error(e);
+        return { status: 'settle_failed' as const };
+      });
+    } else if (streetHail) {
+      // No payments configured (local runs): cash only.
+      await db.query(`UPDATE trips SET payment_method = 'cash', charged_cents = total_cents, cash_collected_cents = $2 WHERE id = $1`, [id, body.payment?.collected_cents ?? null]);
+    } else if (invoiced && deps.payments) {
       payment = await deps.payments.settleInvoice(id, meter).catch((e) => {
         app.log.error(e);
         return { status: 'settle_failed' as const };
