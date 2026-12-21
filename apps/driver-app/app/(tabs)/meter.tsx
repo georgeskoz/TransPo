@@ -5,6 +5,7 @@ import { Banner, Button, Card, Divider, Label, Row, Screen, Segmented, colors } 
 import { km, lineLabel, money } from '@transpo/client';
 import { mergeTaxRules, presets, quote, selectTariff } from '@transpo/pricing';
 import { useDriver } from '@/src/driver-context';
+import { inClosedArea, ottawaClosed, useTaxiClosedAreas } from '@/src/closed-areas';
 
 const WAIT_SPEED_KMH = 15; // below this speed the meter counts waiting time
 
@@ -20,9 +21,13 @@ function haversineM(a: { latitude: number; longitude: number }, b: { latitude: n
  * (src/taxi-meter.tsx), which is priced with the trip's tariff and sent to the API at drop-off.
  */
 export default function MeterScreen() {
-  const { s, locale, driver } = useDriver();
+  const { s, locale, driver, api } = useDriver();
   const [region, setRegion] = useState<'QC' | 'ON'>('QC');
   const [running, setRunning] = useState(false);
+  // Ottawa closed to taxis (TAXI_CLOSED_AREAS): no Ottawa tariff, and the meter won't start in Ottawa.
+  const closed = useTaxiClosedAreas(api);
+  const onClosed = ottawaClosed(closed);
+  useEffect(() => { if (onClosed && !running) setRegion('QC'); }, [onClosed, running]);
   const [distanceM, setDistanceM] = useState(0);
   const [waitS, setWaitS] = useState(0);
   const [error, setError] = useState<string>();
@@ -44,10 +49,16 @@ export default function MeterScreen() {
 
   async function start() {
     setError(undefined); setDistanceM(0); setWaitS(0); last.current = null;
-    setRunning(true);
-    if (Platform.OS === 'web') return; // web preview uses the simulate buttons
+    if (onClosed && region === 'ON') { setError(s.ottawaClosed); return; }
+    if (Platform.OS === 'web') { setRunning(true); return; } // web preview uses the simulate buttons
     const perm = await Location.requestForegroundPermissionsAsync();
-    if (perm.status !== 'granted') { setError('GPS'); setRunning(false); return; }
+    if (perm.status !== 'granted') { setError('GPS'); return; }
+    if (closed.length > 0) {
+      // A street hail can't start inside a closed area (pickup side decides).
+      const here = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High }).catch(() => null);
+      if (here && inClosedArea({ lat: here.coords.latitude, lng: here.coords.longitude }, closed)) { setError(s.inClosedArea); return; }
+    }
+    setRunning(true);
     sub.current = await Location.watchPositionAsync(
       { accuracy: Location.Accuracy.BestForNavigation, timeInterval: 2000, distanceInterval: 0 },
       (loc) => {
@@ -76,7 +87,8 @@ export default function MeterScreen() {
       <Card>
         <Label>{s.meterTitle}</Label>
         <Segmented value={region} onChange={(v) => !running && setRegion(v)}
-          options={[{ value: 'QC', label: 'Gatineau (QC)' }, { value: 'ON', label: 'Ottawa (ON)' }]} />
+          options={onClosed ? [{ value: 'QC', label: 'Gatineau (QC)' }] : [{ value: 'QC', label: 'Gatineau (QC)' }, { value: 'ON', label: 'Ottawa (ON)' }]} />
+        {onClosed ? <Banner tone="info" text={s.ottawaClosed} /> : null}
       </Card>
 
       <Card style={{ alignItems: 'center', backgroundColor: colors.ink }}>

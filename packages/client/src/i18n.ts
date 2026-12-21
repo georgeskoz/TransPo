@@ -34,6 +34,8 @@ const strings = {
     goOnline: 'Disponibilité', offline: 'Hors ligne', taxi: 'Taxi', parcel: 'Livraison', both: 'Les deux',
     taxiLocked: 'Taxi verrouillé', taxiLockedDelivery: 'Votre compte est « livraison seulement ».',
     taxiLockedPending: 'Vos documents taxi sont en cours de vérification.',
+    ottawaClosed: 'Ottawa est fermé aux taxis pour l’instant : pas de compteur ni de course taxi à Ottawa.',
+    inClosedArea: 'Vous êtes à Ottawa : les taxis y sont fermés pour l’instant. Le compteur ne démarre pas ici.',
     // daily vehicle inspection (Pro Taxi)
     insp: {
       title: 'Inspection quotidienne du véhicule', cta: 'Faire l’inspection', redo: 'Refaire l’inspection', back: 'Retour',
@@ -352,6 +354,8 @@ const strings = {
     goOnline: 'Availability', offline: 'Offline', taxi: 'Taxi', parcel: 'Delivery', both: 'Both',
     taxiLocked: 'Taxi locked', taxiLockedDelivery: 'Your account is delivery-only.',
     taxiLockedPending: 'Your taxi documents are being verified.',
+    ottawaClosed: 'Ottawa is closed to taxis for now: no meter and no taxi rides in Ottawa.',
+    inClosedArea: 'You are in Ottawa: taxis are closed there for now. The meter can’t start here.',
     // daily vehicle inspection (Pro Taxi)
     insp: {
       title: 'Daily vehicle inspection', cta: 'Do the inspection', redo: 'Do the inspection again', back: 'Back',
