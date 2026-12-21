@@ -62,7 +62,10 @@ export interface DispatcherOptions {
 }
 
 export interface TripRow {
-  id: string; service_type: 'taxi' | 'parcel'; status: LiveTrip['status']; customer_id: string; driver_id: string | null;
+  id: string; service_type: 'taxi' | 'parcel'; status: LiveTrip['status'];
+  /** Empty for a street hail (no TransPo account): nothing goes to a rider. */
+  customer_id: string; driver_id: string | null;
+  street_hail?: boolean;
   pickup_lat: number; pickup_lng: number; dropoff_lat: number; dropoff_lng: number;
   pickup_address: string | null; dropoff_address: string | null; total_cents: number; payout_cents: number | null;
   /** Taxi stops in order (JSON). */
@@ -124,7 +127,7 @@ export const matchedSql = (chained: boolean) =>
   `matched_at = now(), transit_started_at = ${chained ? 'NULL' : 'now()'}, arrived_at = NULL, delay_level = 0, delay_flagged_at = NULL`;
 
 const TRIP_SQL = `
-  SELECT t.id, t.service_type, t.status, t.customer_id, t.driver_id,
+  SELECT t.id, t.service_type, t.status, COALESCE(t.customer_id::text, '') AS customer_id, t.driver_id, t.street_hail,
          ST_Y(t.pickup_point::geometry) AS pickup_lat, ST_X(t.pickup_point::geometry) AS pickup_lng,
          ST_Y(t.dropoff_point::geometry) AS dropoff_lat, ST_X(t.dropoff_point::geometry) AS dropoff_lng,
          t.pickup_address, t.dropoff_address, t.stops, t.total_cents,
@@ -178,6 +181,7 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
   if (r.status === 'cancelled' && r.cancelled_by) t.cancelled_by = r.cancelled_by;
   if (r.status === 'cancelled' && r.cancel_reason && r.cancelled_by === 'driver') t.cancel_reason = r.cancel_reason;
   if (r.passengers) t.passengers = r.passengers;
+  if (r.street_hail) t.street_hail = true;
   if (r.rider_note) t.rider_note = r.rider_note;
   if (r.group_id && r.group_seq) t.group = { id: r.group_id, seq: r.group_seq, size: r.group_size ?? r.group_seq };
   // Ordered for someone else: the rider sees who rides; the driver gets their name and number to call.
@@ -447,6 +451,23 @@ export class Dispatcher {
     return null;
   }
 
+  /**
+   * May this driver start a street hail here? Taxi approved with a valid inspection, not disabled,
+   * no other trip under way or on the way, and licensed to pick up at this spot.
+   */
+  async streetHailCheck(driverId: string, at: { lat: number; lng: number }): Promise<'driver_not_available' | 'driver_busy' | 'driver_no_permit' | null> {
+    const p = await this.loadProfile(driverId);
+    if (!p?.can_drive_taxi) return 'driver_not_available';
+    const disabled = (await this.db.query(`SELECT u.disabled_at FROM drivers d JOIN users u ON u.id = d.user_id WHERE d.id = $1`, [driverId])).rows[0]?.disabled_at;
+    if (disabled) return 'driver_not_available';
+    if ((await this.activeTripsFor('driver', driverId)).length) return 'driver_busy';
+    const codes = (await this.repo.jurisdictionChain(at.lat, at.lng)).map((c) => c.code);
+    const rules = taxiPermitRules(codes, codes, this.licensing);
+    const has = (set: string[]) => set.every((x) => p.permits.includes(x));
+    if (!rules || !(has(rules.required) || rules.alternatives.some(has))) return 'driver_no_permit';
+    return null;
+  }
+
   private async run(tripId: string, exclude: string[] = []): Promise<DispatchOutcome | null> {
     const row = await this.trip(tripId);
     if (!row || row.status !== 'requested') return null;
@@ -689,13 +710,13 @@ export class Dispatcher {
     // Push for the moments that matter when the app is closed (matched, arrived, delivered...).
     // Queued before the socket messages, so it is on its way by the time the apps hear about it.
     const etaSec = row.status === 'matched' && row.driver_id ? await this.hub.pickupEta(row.driver_id, row.id, { lat: row.pickup_lat, lng: row.pickup_lng }) : null;
-    this.hub.notifier?.tripStatus(row, { etaSec });
+    if (row.customer_id) this.hub.notifier?.tripStatus(row, { etaSec });
     // Ordered for someone else: the passenger gets the driver, the car and "your taxi is here" by text.
     if (row.passenger_phone && this.hub.texts) {
       const text = passengerStatusText(row, etaSec != null ? Math.max(1, Math.round(etaSec / 60)) : null);
       if (text) this.hub.texts.send({ to: row.passenger_phone, body: text }).catch((e) => console.warn('passenger text failed', row.id, e));
     }
-    await this.hub.toRider(row.customer_id, { type: 'trip', trip: await this.riderTrip(row, etaSec) });
+    if (row.customer_id) await this.hub.toRider(row.customer_id, { type: 'trip', trip: await this.riderTrip(row, etaSec) });
     if (row.driver_id) await this.hub.toDriver(row.driver_id, { type: 'trip', trip: toLiveTrip(row, 'driver') });
   }
 }

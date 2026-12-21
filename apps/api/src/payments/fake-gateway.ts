@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { GatewayError, type BalanceTxn, type CardSummary, type GatewayEvent, type IntentResult, type PaymentGateway, type PayoutAccountStatus } from './gateway';
+import { GatewayError, type BalanceTxn, type CardSummary, type CheckoutSession, type GatewayEvent, type IntentResult, type PaymentGateway, type PayoutAccountStatus } from './gateway';
 
 /**
  * In-memory stand-in for Stripe, for tests and for running the apps locally without a Stripe
@@ -185,6 +185,43 @@ export class FakeGateway implements PaymentGateway {
       this.book('transfer_refund', input.transfer_id, input.amount_cents);
       return true;
     });
+  }
+
+  readonly checkouts = new Map<string, CheckoutSession & { amount_cents: number; metadata: Record<string, string>; success_url: string }>();
+  async createCheckout(input: Parameters<NonNullable<PaymentGateway['createCheckout']>>[0]): Promise<CheckoutSession> {
+    return this.once(input.idempotency_key, () => {
+      const id = `cs_fake_${randomUUID().slice(0, 12)}`;
+      const success = input.success_url.replace('{CHECKOUT_SESSION_ID}', id);
+      // No Stripe page: the "page" is the success link with fake_paid=1, which pays it (see completeCheckout).
+      const s = { id, url: `${success}${success.includes('?') ? '&' : '?'}fake_paid=1`, status: 'open' as const, payment_intent_id: null, amount_cents: input.amount_cents, metadata: input.metadata, success_url: success };
+      this.checkouts.set(id, s);
+      return { id, url: s.url, status: s.status, payment_intent_id: null };
+    });
+  }
+
+  /** What paying on the Stripe page does: a captured payment with the session's metadata. */
+  completeCheckout(id: string): IntentResult {
+    const s = this.checkouts.get(id);
+    if (!s) throw new GatewayError('No such session', 'resource_missing', 404);
+    if (s.payment_intent_id) return strip(this.mustGet(s.payment_intent_id));
+    if (s.status !== 'open') throw new GatewayError('Session expired', 'checkout_expired', 409);
+    const pi = `pi_fake_${randomUUID().slice(0, 12)}`;
+    const intent = { id: pi, status: 'captured' as const, amount_cents: s.amount_cents, captured_cents: s.amount_cents, charge_id: `ch_fake_${pi.slice(8)}`, client_secret: null, failure_code: null, metadata: s.metadata, capture_method: 'automatic' as const };
+    this.intents.set(pi, intent);
+    this.bookCharge(intent);
+    Object.assign(s, { status: 'complete', payment_intent_id: pi });
+    return strip(intent);
+  }
+
+  async getCheckout(id: string): Promise<CheckoutSession> {
+    const s = this.checkouts.get(id);
+    if (!s) throw new GatewayError('No such session', 'resource_missing', 404);
+    return { id: s.id, url: s.url, status: s.status, payment_intent_id: s.payment_intent_id };
+  }
+
+  async expireCheckout(id: string) {
+    const s = this.checkouts.get(id);
+    if (s && s.status === 'open') s.status = 'expired';
   }
 
   /** Test webhooks: the body is a GatewayEvent as JSON, and the signature must be "fake" ("fake-parcel"...). */

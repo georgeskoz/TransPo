@@ -9,6 +9,7 @@ import { useDriver } from '@/src/driver-context';
 import { useLiveDispatch } from '@/src/use-live-dispatch';
 import { inClosedArea, useTaxiClosedAreas } from '@/src/closed-areas';
 import { ActiveTripCard, OfferCard, stepLabel } from '@/src/live-cards';
+import { StreetHailPay } from '@/src/street-hail';
 import { NavigationView } from '@/src/navigation';
 import { DriverMap, focusOf, useFocusRoutes } from '@/src/driver-map';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -78,7 +79,8 @@ export default function HomeScreen() {
     for (const t of live.trips) {
       const before = seen.current[t.id];
       seen.current[t.id] = t.status;
-      if (before !== t.status && !t.queued && (t.status === 'matched' || t.status === 'in_progress' || t.status === 'picked_up')) setNavId(t.id);
+      // A street hail with no destination yet has nowhere to navigate to.
+      if (before !== t.status && !t.queued && !(t.street_hail && !t.dropoff_address) && (t.status === 'matched' || t.status === 'in_progress' || t.status === 'picked_up')) setNavId(t.id);
     }
     if (navId && !live.trips.some((t) => t.id === navId)) setNavId(undefined);
   }, [live.trips, navId]);
@@ -147,7 +149,7 @@ export default function HomeScreen() {
   const locating = online && driver.status === 'approved' && Date.now() - onlineAt.current < 20_000
     && (readiness ? !readiness.ready && missing.every((k) => k === 'gps' || k === 'connected') : true) && onlineAt.current > 0;
   const notReady = !!readiness && !readiness.ready && driver.status === 'approved' && !locating;
-  const sheetUp = !!live.offer || live.trips.length > 0 || live.toRate.length > 0;
+  const sheetUp = !!live.offer || live.trips.length > 0 || live.toRate.length > 0 || live.toPay.length > 0;
   const headedTo = shownTrip && !live.offer ? (shownTrip.status === 'matched' || shownTrip.status === 'arrived'
     ? shownTrip.pickup_address : shownTrip.dropoff_address) : null;
 
@@ -212,6 +214,10 @@ export default function HomeScreen() {
             <View style={st.grip} />
             {live.trips.length > 1 ? <Label>{s.activeTrips}</Label> : null}
             {live.trips.map((t) => <ActiveTripCard key={t.id} trip={t} acceptCash={driver.accept_cash !== false} api={api} s={s} locale={locale} onAdvance={live.advance} onCancel={live.cancel} onNavigate={() => setNavId(t.id)} />)}
+            {/* Street hail just ended: QR code to pay by card / Apple Pay / Google Pay, or cash. */}
+            {live.toPay.map((t) => (
+              <Card key={`pay-${t.id}`}><StreetHailPay trip={t} api={api} s={s} locale={locale} onDone={() => live.paid(t.id)} /></Card>
+            ))}
             {/* After drop-off: rate the customer (1-5 stars, optional comment for staff), or skip. */}
             {live.toRate.map((t) => (
               <Card key={`rate-${t.id}`}>

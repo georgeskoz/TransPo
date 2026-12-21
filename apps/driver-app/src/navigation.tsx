@@ -5,7 +5,7 @@ import { Button, colors } from '@transpo/ui';
 import { km, type LiveTrip, type Locale, type LocationFix, type Strings, type TransPoClient } from '@transpo/client';
 import { haversineM, toScreen, type LatLng, type RouteStep, type Viewport } from '@transpo/geo';
 import { useDriver } from './driver-context';
-import { CashPayment, MeterChip, MeterDisplay, useTaxiMeter } from './taxi-meter';
+import { CashPayment, MeterChip, MeterDisplay, PauseButton, useTaxiMeter } from './taxi-meter';
 
 /** Off the planned route by more than this: ask for a new one. */
 const OFF_ROUTE_M = 70;
@@ -176,6 +176,7 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
       <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.ink }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, padding: 16, gap: 16, justifyContent: 'center' }}>
         <MeterDisplay m={meter} s={s} locale={locale} big />
+        <PauseButton m={meter} s={s} />
         {actionLabel && onAction ? <Button title={actionLabel} onPress={onAction} loading={actionBusy} /> : null}
         {onCash ? <CashPayment m={meter} s={s} locale={locale} busy={actionBusy} error={cashError} onConfirm={onCash} /> : null}
         <Button variant="secondary" title={s.meterMinimize} onPress={() => setMeterOpen(false)} />

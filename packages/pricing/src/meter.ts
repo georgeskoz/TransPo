@@ -16,6 +16,40 @@ export interface MeterState extends MeterReading {
   started_at: number;
   /** Distance and waiting per tariff period (e.g. 'day' and 'night'), when the meter is given a `periodAt`. */
   by_period?: Record<string, MeterReading>;
+  /**
+   * Meter paused by the driver (nothing counted): each pause from..to, epoch ms; to = null while
+   * it lasts. A stretch between two fixes that overlaps a pause adds neither distance nor waiting.
+   */
+  pauses?: MeterPause[];
+}
+
+export interface MeterPause { from: number; to: number | null }
+
+/** True when the stretch [a, b] (epoch ms) overlaps a pause. */
+export function inPause(pauses: MeterPause[] | undefined, a: number, b: number): boolean {
+  return !!pauses?.some((p) => p.from < b && (p.to == null || p.to > a));
+}
+
+/** The meter is paused now. */
+export function isPaused(s: Pick<MeterState, 'pauses'>): boolean {
+  return !!s.pauses?.some((p) => p.to == null);
+}
+
+/** Pauses the meter at `at` (no-op when already paused). */
+export function pauseMeter(s: MeterState, at: number): MeterState {
+  if (isPaused(s)) return s;
+  return { ...s, pauses: [...(s.pauses ?? []), { from: at, to: null }] };
+}
+
+/** Starts the meter again after a pause. */
+export function resumeMeter(s: MeterState, at: number): MeterState {
+  if (!isPaused(s)) return s;
+  return { ...s, pauses: s.pauses!.map((p) => (p.to == null ? { from: p.from, to: Math.max(p.from, at) } : p)) };
+}
+
+/** Whole seconds the meter was paused (an open pause counts up to `now`). */
+export function pausedSeconds(pauses: MeterPause[] | undefined, now = Date.now()): number {
+  return Math.round((pauses ?? []).reduce((a, p) => a + Math.max(0, (p.to ?? now) - p.from), 0) / 1000);
 }
 
 function haversineM(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
@@ -46,7 +80,7 @@ export function addFixes(state: MeterState, fixes: MeterFix[], periodAt?: (at: n
   for (const f of [...fixes].sort((a, b) => a.at - b.at)) {
     if (f.at < state.started_at || (last && f.at <= last.at)) continue;
     if (f.accuracy_m != null && f.accuracy_m > MAX_ACCURACY_M) continue;
-    if (last) {
+    if (last && !inPause(state.pauses, last.at, f.at)) {
       const dt = (f.at - last.at) / 1000;
       const d = haversineM(last, f);
       if ((d / dt) * 3.6 >= WAIT_SPEED_KMH) { distance_m += d; add(f.at, d, 0); }
@@ -58,8 +92,8 @@ export function addFixes(state: MeterState, fixes: MeterFix[], periodAt?: (at: n
 }
 
 /** Distance and waiting per tariff period over a list of fixes (the API's GPS trail). */
-export function meterByPeriod(fixes: MeterFix[], startedAt: number, periodAt: (at: number) => string): Record<string, MeterReading> {
-  return addFixes(startMeter(startedAt), fixes, periodAt).by_period ?? {};
+export function meterByPeriod(fixes: MeterFix[], startedAt: number, periodAt: (at: number) => string, pauses?: MeterPause[]): Record<string, MeterReading> {
+  return addFixes({ ...startMeter(startedAt), ...(pauses?.length ? { pauses } : {}) }, fixes, periodAt).by_period ?? {};
 }
 
 /** Whole metres and seconds, as sent to the API. */
@@ -85,10 +119,11 @@ export interface CheckedMeter extends MeterReading {
  *  - Neither can exceed the time between "start trip" and drop-off (waiting), or 130 km/h on
  *    average over that time (distance).
  */
-export function checkMeter(device: MeterReading | null, trailFixes: MeterFix[], startedAt: number, endedAt: number): CheckedMeter {
-  const elapsed = Math.max(0, (endedAt - startedAt) / 1000);
-  const maxDistance = (elapsed / 3600) * 130_000;
-  const trailState = trailFixes.length >= 2 ? addFixes(startMeter(startedAt), trailFixes) : null;
+export function checkMeter(device: MeterReading | null, trailFixes: MeterFix[], startedAt: number, endedAt: number, pauses?: MeterPause[]): CheckedMeter {
+  // Paused time is never charged: it comes off the waiting allowed, and the trail skips it.
+  const elapsed = Math.max(0, (endedAt - startedAt) / 1000 - pausedSeconds(pauses, endedAt));
+  const maxDistance = (Math.max(0, (endedAt - startedAt) / 1000) / 3600) * 130_000;
+  const trailState = trailFixes.length >= 2 ? addFixes({ ...startMeter(startedAt), ...(pauses?.length ? { pauses } : {}) }, trailFixes) : null;
   const trail = trailState ? meterReading(trailState) : null;
   const cap = (r: MeterReading, d: number, w: number) => ({ distance_m: Math.round(Math.min(r.distance_m, d)), wait_seconds: Math.round(Math.min(r.wait_seconds, w)) });
 

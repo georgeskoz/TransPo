@@ -91,7 +91,7 @@ function TripsSearch() {
               <tr key={t.id} onClick={() => show(t.id)} style={{ cursor: "pointer", background: t.id === open ? "#eef4ff" : undefined }}>
                 <td>{when(t.requested_at)}</td>
                 <td><code>{t.id.slice(0, 8)}</code><br /><span className="sub">{t.service_type === "taxi" ? tt.common.taxi : tt.common.parcelShort}</span></td>
-                <td>{t.rider_name ?? "—"}<br /><span className="sub">{t.rider_phone ?? ""}</span></td>
+                <td>{t.street_hail ? x.streetHail : t.rider_name ?? "—"}<br /><span className="sub">{t.rider_phone ?? ""}</span></td>
                 <td>{t.driver_number != null ? <strong>#{driverNumber(t.driver_number)} </strong> : null}{t.driver_name ?? "—"}<br /><span className="sub">{t.driver_phone ?? ""}</span></td>
                 <td>{t.pickup_address ?? "—"}<br /><span className="sub">→ {t.dropoff_address ?? "—"}</span></td>
                 <td>{t.charged_cents != null ? $(t.charged_cents) : <span className="sub">{x.est} {$(t.estimate_cents)}</span>}
@@ -142,7 +142,7 @@ function TripPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
         ) : null}
         <p>{x.requestedAt(when(t.requested_at), t.scheduled_for ? when(t.scheduled_for) : null)}<br />
           {x.startedAt(when(t.started_at))} · {t.cancelled_at ? x.cancelledAt(when(t.cancelled_at)) : x.completedAt(when(t.completed_at))}</p>
-        <p><strong>{x.rider}</strong> {t.rider_name ?? "—"} {t.rider_phone ?? ""} · <Link href={`/trips?rider=${t.rider_id}`}>{x.theirTrips}</Link><br />
+        <p><strong>{x.rider}</strong> {t.street_hail ? <>{x.streetHail}{t.payment_method ? ` · ${t.payment_method === "cash" ? x.paidCash : x.paidCard}` : ""}</> : <>{t.rider_name ?? "—"} {t.rider_phone ?? ""} · <Link href={`/trips?rider=${t.rider_id}`}>{x.theirTrips}</Link></>}<br />
           <strong>{x.driver}</strong> {t.driver_number != null ? `#${driverNumber(t.driver_number)} ` : ""}{t.driver_name ?? "—"} {t.driver_phone ?? ""}{t.driver_id ? <> · <Link href={`/trips?driver=${t.driver_id}`}>{x.theirTrips}</Link></> : null}</p>
         {t.passenger ? <p><strong>{x.passenger}</strong> {t.passenger.name ?? "—"} {t.passenger.phone ?? ""} <span className="sub">{x.orderedForOther}</span></p> : null}
         {t.group?.length ? (

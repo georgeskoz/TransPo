@@ -5,7 +5,7 @@ import { applyTripMessage, isActive, type DriverCancelReason, type DropoffPaymen
 import { colors } from '@transpo/ui';
 import { setForegroundSink, startTracking, stopTracking, toFix, type TrackingState } from './background-location';
 import { startOfferRing, stopOfferRing } from './offer-ring';
-import { clearTripMeter, feedTripMeter, setMeterRelay, startTripMeter, tripMeterReading } from './trip-meter';
+import { clearTripMeter, feedTripMeter, setMeterRelay, startTripMeter, tripMeterPauses, tripMeterReading } from './trip-meter';
 
 /** chained: the driver has a passenger aboard; this ride comes right after that drop-off. */
 export interface LiveOffer { trip: LiveTrip; eta_sec: number; expires_at: number; timeout_sec: number; chained?: boolean }
@@ -21,6 +21,8 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
   const [notice, setNotice] = useState<'offerExpired' | 'offerCancelled' | 'offerTaken' | 'driverCancelledEnded' | 'driverCancelledRedispatched'>();
   // Trips just finished, waiting for the driver to rate the customer (or skip).
   const [toRate, setToRate] = useState<LiveTrip[]>([]);
+  // Street hails just finished: the payment screen (QR code for card, Apple Pay, Google Pay; or cash).
+  const [toPay, setToPay] = useState<LiveTrip[]>([]);
   const conn = useRef<LiveConnection | null>(null);
   const current = useRef<LiveOffer | undefined>(undefined);
   const show = (o: LiveOffer | undefined) => {
@@ -155,9 +157,15 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
     const taxi = trip.service_type === 'taxi';
     // Taxi: the meter's reading goes with the drop-off; the API checks it and charges the rider.
     const meter = taxi && status === 'completed' ? await tripMeterReading(trip.id) : null;
-    const next = await api.updateTripStatus(trip.id, status, proof, meter ?? undefined, taxi && status === 'completed' ? payment : undefined);
+    const pauses = taxi && status === 'completed' ? await tripMeterPauses(trip.id) : [];
+    const next = await api.updateTripStatus(trip.id, status, proof, meter ?? undefined, taxi && status === 'completed' ? payment : undefined, pauses);
     if (taxi && status === 'in_progress') await startTripMeter(trip.id);
-    if (status === 'completed') { await clearTripMeter(trip.id); setToRate((l) => [{ ...trip, ...next }, ...l.filter((x) => x.id !== trip.id)].slice(0, 3)); }
+    if (status === 'completed') {
+      await clearTripMeter(trip.id);
+      // A street hail has no rider to rate: its payment screen shows instead (QR code, or the cash receipt).
+      if (trip.street_hail) setToPay((l) => [{ ...trip, ...next }, ...l.filter((x) => x.id !== trip.id)].slice(0, 3));
+      else setToRate((l) => [{ ...trip, ...next }, ...l.filter((x) => x.id !== trip.id)].slice(0, 3));
+    }
     setTrips((list) => list.map((t) => (t.id === next.id ? { ...t, ...next } : t)).filter(isActive));
   }, [api]);
 
@@ -170,6 +178,7 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
   }, [api]);
 
   const rated = useCallback((tripId: string) => setToRate((l) => l.filter((x) => x.id !== tripId)), []);
+  const paid = useCallback((tripId: string) => setToPay((l) => l.filter((x) => x.id !== tripId)), []);
 
-  return { offer, trips, connected, notice, respond, advance, cancel, gps, toRate, rated, position, refreshPosition };
+  return { offer, trips, connected, notice, respond, advance, cancel, gps, toRate, rated, toPay, paid, position, refreshPosition };
 }

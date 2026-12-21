@@ -22,6 +22,8 @@ export interface LiveTrip {
   total_cents: number;
   /** Driver messages only. */
   payout_cents?: number;
+  /** Street hail: a passenger with no TransPo account, started by the driver from the Meter tab. Driver only. */
+  street_hail?: boolean;
   /** Who cancelled, once the trip is cancelled. */
   cancelled_by?: 'rider' | 'driver' | 'staff' | 'system';
   /** Driver cancels: the reason (e.g. too_many_passengers, items_dont_fit, rider_no_show), so the rider knows what to do next. */
@@ -100,7 +102,7 @@ export type ServerMessage =
   | { type: 'trip'; trip: LiveTrip }
   | { type: 'driver_location'; trip_id: string; lat: number; lng: number; heading: number | null; eta_sec: number | null }
   /** Rider: the running meter of their taxi, relayed from the driver app (at most every few seconds). */
-  | { type: 'meter'; trip_id: string; distance_m: number; wait_seconds: number; fare_cents: number; at: number }
+  | { type: 'meter'; trip_id: string; distance_m: number; wait_seconds: number; fare_cents: number; at: number; paused?: boolean }
   | { type: 'error'; error: string }
   | { type: 'pong' };
 
@@ -116,6 +118,8 @@ export const ClientMessage = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('meter'), trip_id: z.string(), distance_m: z.number().min(0).max(1_000_000),
     wait_seconds: z.number().min(0).max(86_400), fare_cents: z.number().int().min(0).max(1_000_000),
+    /** The driver paused the meter. */
+    paused: z.boolean().optional(),
   }),
   z.object({ type: z.literal('ping') }),
 ]);
