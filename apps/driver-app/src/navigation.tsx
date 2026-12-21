@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import { Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from 'react-native';
+import * as Speech from 'expo-speech';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Button, colors } from '@transpo/ui';
 import { km, type LiveTrip, type Locale, type LocationFix, type Strings, type TransPoClient } from '@transpo/client';
 import { haversineM, toScreen, type LatLng, type RouteStep, type Viewport } from '@transpo/geo';
 import { useDriver } from './driver-context';
-import { CashPayment, MeterChip, MeterDisplay, PauseButton, useTaxiMeter } from './taxi-meter';
+import { MeterChip, MeterPanel, useTaxiMeter } from './taxi-meter';
 
 /** Off the planned route by more than this: ask for a new one. */
 const OFF_ROUTE_M = 70;
@@ -14,6 +15,24 @@ const STEP_DONE_M = 30;
 /** Arriving: the meter chip and the main button come forward. */
 const ARRIVING_M = 150;
 const ZOOM = 16;
+/** Spoken again ("In 200 m, turn left") when the car gets this close to the manoeuvre. */
+const SAY_NEAR_M = 200;
+
+/** Voice guidance on or off; kept for the app session (closing the map keeps the choice). */
+let voicePref = true;
+
+/** Spoken directions: each new manoeuvre once ahead, again when close, and the arrival. */
+function useVoice(on: boolean, locale: Locale) {
+  const said = useRef(new Set<string>());
+  useEffect(() => { if (!on) void Speech.stop(); }, [on]);
+  useEffect(() => () => { void Speech.stop(); }, []);
+  return (key: string, text: string | undefined) => {
+    if (!on || !text || said.current.has(key)) return;
+    said.current.add(key);
+    void Speech.stop();
+    Speech.speak(text, { language: locale === 'fr' ? 'fr-CA' : 'en-CA', rate: 1 });
+  };
+}
 
 type IconName = React.ComponentProps<typeof Ionicons>['name'];
 const ICON: Record<string, IconName> = {
@@ -155,6 +174,17 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
   const minutesLeft = route && route.distance_m > 0 && leftOnRoute != null ? Math.max(1, Math.round((route.duration_s * (leftOnRoute / route.distance_m)) / 60)) : null;
   const arriving = left != null && left < ARRIVING_M;
 
+  // Voice: the next manoeuvre as soon as it is known, again when close, then the arrival.
+  const [voice, setVoice] = useState(voicePref);
+  const say = useVoice(voice, locale);
+  const tk = `${target.lat},${target.lng}`;
+  useEffect(() => {
+    if (arriving) { say(`${tk}:arrive`, stopIdx != null ? s.arrivingStop(stopIdx + 1) : toPickup ? s.navArrived : s.arrivingDestination); return; }
+    if (!next || rerouting) return;
+    if (toNext != null && toNext < SAY_NEAR_M) say(`${tk}:${stepIdx}:near`, `${locale === 'fr' ? 'Dans' : 'In'} ${km(Math.round(toNext / 10) * 10, locale)}, ${next.instruction}`);
+    else say(`${tk}:${stepIdx}:ahead`, next.instruction);
+  }, [arriving, stepIdx, next?.instruction, toNext != null && toNext < SAY_NEAR_M, rerouting, tk]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Map: centred on the car; a new image only when the car nears the edge (each image is a paid request).
   let v: Viewport | undefined;
   if (size.w > 0) {
@@ -171,15 +201,13 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
   const pin = v ? toScreen(v, target) : null;
 
   if (meterOpen && taxiRunning) {
-    // Full meter, all options: amount, distance, waiting time, total, and the trip's next step.
+    // Full meter: the same panel as the trip card (meter, Pause / back to the map / Destination, end of ride).
     return (
       <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.ink }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, padding: 16, gap: 16, justifyContent: 'center' }}>
-        <MeterDisplay m={meter} s={s} locale={locale} big />
-        <PauseButton m={meter} s={s} />
-        {actionLabel && onAction ? <Button title={actionLabel} onPress={onAction} loading={actionBusy} /> : null}
-        {onCash ? <CashPayment m={meter} s={s} locale={locale} busy={actionBusy} error={cashError} onConfirm={onCash} /> : null}
-        <Button variant="secondary" title={s.meterMinimize} onPress={() => setMeterOpen(false)} />
+      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, padding: 16, justifyContent: 'center' }}>
+        <MeterPanel dark trip={trip} m={meter} api={api} s={s} locale={locale}
+          onNavigate={() => setMeterOpen(false)} navigateLabel={s.backToMap} navigateIcon="map"
+          actionLabel={actionLabel} onAction={onAction} actionBusy={actionBusy} onCash={onCash} cashError={cashError} />
       </ScrollView>
       </KeyboardAvoidingView>
     );
@@ -187,60 +215,68 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
 
   const icon = next ? ICON[next.maneuver] ?? 'arrow-up' : 'navigate';
   const heading = toPickup ? s.navToPickup : stopIdx != null ? s.navToStop(stopIdx + 1) : s.navToDropoff;
+  const then = steps[stepIdx + 2] && !arriving ? steps[stepIdx + 2]!.instruction : null;
+  const arrival = minutesLeft != null ? new Date(Date.now() + minutesLeft * 60_000).toLocaleTimeString(locale === 'fr' ? 'fr-CA' : 'en-CA', { hour: '2-digit', minute: '2-digit' }) : null;
   return (
     <View style={{ flex: 1, backgroundColor: '#E8EEF3' }}>
-      {/* Next manoeuvre */}
-      <View style={{ backgroundColor: colors.brand, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 12, flexDirection: 'row', alignItems: 'center', gap: 12 }}>
-        <Ionicons name={arriving ? 'flag' : icon} size={48} color="#fff" style={next && ROTATE[next.maneuver] ? { transform: [{ rotate: ROTATE[next.maneuver]! }] } : undefined} />
-        <View style={{ flex: 1 }}>
-          <Text style={{ color: '#fff', fontSize: 30, fontWeight: '800', fontVariant: ['tabular-nums'] }}>
-            {arriving ? (stopIdx != null ? s.arrivingStop(stopIdx + 1) : s.arrivingDestination) : toNext != null ? km(Math.round(toNext / 10) * 10, locale) : '…'}
-          </Text>
-          <Text style={{ color: '#DBEAFE', fontSize: 18, fontWeight: '600' }} numberOfLines={2}>
-            {rerouting ? s.rerouting : arriving ? (toPickup ? trip.pickup_address : stop ? stop.address : trip.dropoff_address) ?? '' : next?.instruction ?? heading}
-          </Text>
+      {/* Next manoeuvre: arrow, distance and street, readable at arm's length. */}
+      <View style={{ backgroundColor: arriving ? colors.parcel : colors.brand, paddingHorizontal: 16, paddingTop: 14, paddingBottom: 14, gap: 6 }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+          <Ionicons name={arriving ? 'flag' : icon} size={72} color="#fff" style={!arriving && next && ROTATE[next.maneuver] ? { transform: [{ rotate: ROTATE[next.maneuver]! }] } : undefined} />
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: '#fff', fontSize: arriving ? 26 : 42, fontWeight: '900', fontVariant: ['tabular-nums'] }} numberOfLines={1} adjustsFontSizeToFit>
+              {arriving ? (stopIdx != null ? s.arrivingStop(stopIdx + 1) : toPickup ? s.navArrived : s.arrivingDestination) : toNext != null ? km(Math.round(toNext / 10) * 10, locale) : '…'}
+            </Text>
+            <Text style={{ color: '#fff', fontSize: 22, fontWeight: '700' }} numberOfLines={2}>
+              {rerouting ? s.rerouting : arriving ? (toPickup ? trip.pickup_address : stop ? stop.address : trip.dropoff_address) ?? '' : next?.instruction ?? heading}
+            </Text>
+          </View>
         </View>
+        {then ? <Text style={{ color: '#BFDBFE', fontSize: 15 }} numberOfLines={1}>{s.navThen}: {then}</Text> : null}
       </View>
       {destChanged ? (
         <View style={{ backgroundColor: colors.taxi, paddingHorizontal: 16, paddingVertical: 8 }}>
           <Text style={{ color: colors.ink, fontWeight: '800' }}>{s.destinationChanged}: {trip.dropoff_address ?? ''}</Text>
         </View>
       ) : null}
-      {steps[stepIdx + 2] && !arriving ? (
-        <View style={{ backgroundColor: '#172554', paddingHorizontal: 16, paddingVertical: 6 }}>
-          <Text style={{ color: '#BFDBFE' }} numberOfLines={1}>{s.navThen}: {steps[stepIdx + 2]!.instruction}</Text>
-        </View>
-      ) : null}
 
       {/* Map following the car */}
       <View style={{ flex: 1, overflow: 'hidden' }} onLayout={(e) => setSize({ w: Math.min(1280, Math.round(e.nativeEvent.layout.width)), h: Math.min(1280, Math.round(e.nativeEvent.layout.height)) })}>
         {url && v ? <Image source={{ uri: url }} style={{ position: 'absolute', width: v.width, height: v.height }} /> : null}
-        {pts.slice(1).map((b, i) => <Segment key={i} a={pts[i]!} b={b} color={colors.brand} width={6} />)}
+        {pts.slice(1).map((b, i) => <Segment key={i} a={pts[i]!} b={b} color={colors.brand} width={8} />)}
         {pin ? (
-          <View pointerEvents="none" style={{ position: 'absolute', left: pin.x - 14, top: pin.y - 14, width: 28, height: 28, borderRadius: 14, backgroundColor: toPickup ? colors.brand : colors.parcel, borderWidth: 3, borderColor: '#fff', alignItems: 'center', justifyContent: 'center' }}>
-            <Text style={{ color: '#fff', fontWeight: '800', fontSize: 12 }}>{toPickup ? 'A' : stopIdx != null ? stopIdx + 1 : 'B'}</Text>
+          <View pointerEvents="none" style={{ position: 'absolute', left: pin.x - 16, top: pin.y - 16, width: 32, height: 32, borderRadius: 16, backgroundColor: toPickup ? colors.brand : colors.parcel, borderWidth: 3, borderColor: '#fff', alignItems: 'center', justifyContent: 'center' }}>
+            <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>{toPickup ? 'A' : stopIdx != null ? stopIdx + 1 : 'B'}</Text>
           </View>
         ) : null}
         {car ? (
-          <View pointerEvents="none" style={{ position: 'absolute', left: car.x - 18, top: car.y - 18, width: 36, height: 36, borderRadius: 18, backgroundColor: colors.ink, borderWidth: 3, borderColor: '#fff', alignItems: 'center', justifyContent: 'center', transform: [{ rotate: `${position?.heading ?? 0}deg` }] }}>
-            <Ionicons name="navigate" size={18} color="#fff" style={{ transform: [{ rotate: '-45deg' }] }} />
+          <View pointerEvents="none" style={{ position: 'absolute', left: car.x - 20, top: car.y - 20, width: 40, height: 40, borderRadius: 20, backgroundColor: colors.ink, borderWidth: 3, borderColor: '#fff', alignItems: 'center', justifyContent: 'center', transform: [{ rotate: `${position?.heading ?? 0}deg` }] }}>
+            <Ionicons name="navigate" size={20} color="#fff" style={{ transform: [{ rotate: '-45deg' }] }} />
           </View>
         ) : null}
-        {/* Fare chip: the amount only; tap for the full meter. */}
-        {taxiRunning ? <View style={{ position: 'absolute', left: 12, bottom: 12 }}><MeterChip m={meter} s={s} locale={locale} onPress={() => setMeterOpen(true)} /></View> : null}
-        <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel={s.closeNavigation}
-          style={{ position: 'absolute', right: 12, top: 12, width: 44, height: 44, borderRadius: 22, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.line }}>
-          <Ionicons name="close" size={24} color={colors.ink} />
+        {/* Voice on / off */}
+        <Pressable onPress={() => { voicePref = !voice; setVoice(!voice); }} accessibilityRole="switch" accessibilityState={{ checked: voice }} accessibilityLabel={voice ? s.voiceOn : s.voiceOff}
+          style={{ position: 'absolute', right: 12, top: 12, width: 52, height: 52, borderRadius: 26, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.line }}>
+          <Ionicons name={voice ? 'volume-high' : 'volume-mute'} size={26} color={voice ? colors.brand : colors.muted} />
         </Pressable>
         {geo.attribution ? <Text style={{ position: 'absolute', right: 6, bottom: 4, fontSize: 10, color: colors.muted }}>{geo.attribution}</Text> : null}
       </View>
 
-      {/* Time and distance left, and the trip's next step when arriving */}
-      <View style={{ backgroundColor: '#fff', padding: 12, gap: 8, borderTopWidth: 1, borderColor: colors.line }}>
-        <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
-          <Text style={{ fontSize: 22, fontWeight: '800' }}>{minutesLeft != null ? `${minutesLeft} ${s.minutes}` : '…'}</Text>
-          <Text style={{ fontSize: 18, color: colors.muted }}>{leftOnRoute != null ? km(leftOnRoute, locale) : ''}</Text>
-          <Text style={{ fontSize: 15, fontWeight: '700', color: colors.brand }}>{heading}</Text>
+      {/* Bottom bar: meter (taxi), time / distance / arrival, Exit; then the one button that matters now. */}
+      <View style={{ backgroundColor: '#fff', padding: 12, gap: 10, borderTopWidth: 1, borderColor: colors.line }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          {taxiRunning ? <MeterChip m={meter} s={s} locale={locale} onPress={() => setMeterOpen(true)} /> : null}
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 26, fontWeight: '900', color: colors.parcel }}>{minutesLeft != null ? `${minutesLeft} ${s.minutes}` : '…'}</Text>
+            <Text style={{ fontSize: 15, color: colors.muted }} numberOfLines={1}>
+              {[leftOnRoute != null ? km(leftOnRoute, locale) : null, arrival ? `${s.navArrival} ${arrival}` : null].filter(Boolean).join(' · ')}
+            </Text>
+            <Text style={{ fontSize: 13, fontWeight: '700', color: colors.brand }} numberOfLines={1}>{heading}</Text>
+          </View>
+          <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel={s.closeNavigation}
+            style={{ paddingHorizontal: 18, height: 52, borderRadius: 26, backgroundColor: colors.dangerSoft, alignItems: 'center', justifyContent: 'center' }}>
+            <Text style={{ color: colors.danger, fontSize: 17, fontWeight: '800' }}>{s.navExit}</Text>
+          </Pressable>
         </View>
         {/* At a stop: "Stop done" sends the navigation on to the next stop or the destination (the meter keeps running). */}
         {stopIdx != null ? <Button title={s.stopDone} variant={arriving ? 'primary' : 'secondary'} onPress={nextStop.done} /> : null}

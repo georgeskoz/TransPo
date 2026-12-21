@@ -4,7 +4,7 @@ import { Banner, Button, Field, colors } from '@transpo/ui';
 import { errorText, money, type LiveTrip, type Locale, type StreetHailPayment, type Strings, type TransPoClient } from '@transpo/client';
 import type { GeoPlace, LatLng, Suggestion } from '@transpo/geo';
 import { useDriver } from './driver-context';
-import { parseCents } from './taxi-meter';
+import { parseCents } from './money-input';
 
 /**
  * After a street hail ends (the passenger has no TransPo account): the QR code of the pay page,
@@ -97,14 +97,14 @@ function Qr({ uri, label }: { uri: string; label: string }) {
   );
 }
 
-type Spot = { lat: number; lng: number; address: string | null };
+export type Spot = { lat: number; lng: number; address: string | null };
 
 /**
  * Street hail: the destination and up to a few stops, typed by the driver during the ride (the
- * passenger tells them). Navigation goes there; the meter still sets the fare.
+ * passenger tells them). Navigation goes there; the meter still sets the fare. Opened from the
+ * "Destination" button under the meter.
  */
-export function StreetHailRoute({ trip, api, s, locale }: { trip: LiveTrip; api: TransPoClient; s: Strings; locale: Locale }) {
-  const [open, setOpen] = useState(false);
+export function StreetHailRouteEditor({ trip, api, s, locale, onClose }: { trip: LiveTrip; api: TransPoClient; s: Strings; locale: Locale; onClose: () => void }) {
   const hasDest = !!trip.dropoff_address;
   const [dest, setDest] = useState<Spot | null>(hasDest ? { ...trip.dropoff, address: trip.dropoff_address } : null);
   const [stops, setStops] = useState<Spot[]>(trip.stops ?? []);
@@ -115,12 +115,11 @@ export function StreetHailRoute({ trip, api, s, locale }: { trip: LiveTrip; api:
     setBusy(true); setError(undefined);
     try {
       await api.setStreetHailRoute(trip.id, { dropoff: dest ? { lat: dest.lat, lng: dest.lng } : null, dropoff_address: dest?.address ?? null, stops });
-      setOpen(false);
+      onClose();
     } catch (e) { setError(errorText(e, locale)); }
     finally { setBusy(false); }
   }
 
-  if (!open) return <Button variant="secondary" title={`📍 ${s.setDestination}`} onPress={() => setOpen(true)} />;
   return (
     <View style={{ gap: 8, backgroundColor: '#F8FAFC', borderRadius: 12, padding: 10 }}>
       {stops.map((x, i) => (
@@ -131,14 +130,16 @@ export function StreetHailRoute({ trip, api, s, locale }: { trip: LiveTrip; api:
       {/* "Add a stop": the address typed becomes a stop on the way, and the next one is the destination. */}
       {stops.length < 3 ? <Button variant="secondary" title={`+ ${s.addStop}`} onPress={() => { if (dest) { setStops((l) => [...l, dest]); setDest(null); } }} disabled={!dest} /> : null}
       {error ? <Banner tone="danger" text={error} /> : null}
-      <Button title={s.saveRoute} onPress={() => { void save(); }} loading={busy} />
-      <Button variant="secondary" title={s.closeLabel} onPress={() => setOpen(false)} disabled={busy} />
+      <View style={{ flexDirection: 'row', gap: 8 }}>
+        <View style={{ flex: 1 }}><Button variant="secondary" title={s.closeLabel} onPress={onClose} disabled={busy} /></View>
+        <View style={{ flex: 1 }}><Button title={s.saveRoute} onPress={() => { void save(); }} loading={busy} /></View>
+      </View>
     </View>
   );
 }
 
 /** Search-as-you-type address field (the API's map search). */
-function PlaceField({ label, value, near, onPick, onRemove }: { label: string; value: Spot | null; near: LatLng; onPick: (p: Spot) => void; onRemove?: () => void }) {
+export function PlaceField({ label, value, near, onPick, onRemove }: { label: string; value: Spot | null; near?: LatLng; onPick: (p: Spot) => void; onRemove?: () => void }) {
   const { geo, s, locale } = useDriver();
   const [text, setText] = useState('');
   const [rows, setRows] = useState<Suggestion[]>([]);
