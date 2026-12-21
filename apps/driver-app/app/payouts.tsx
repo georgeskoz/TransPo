@@ -1,7 +1,7 @@
 import { Screen } from '@transpo/ui';
-import { Payouts } from '@/src/payouts';
+import { PayoutSetup } from '@/src/payout-setup';
 
-/** Menu > Payouts: bank account (Stripe) and what was sent. */
+/** Menu > Payouts: bank account or debit card (through Stripe), where the money goes, what was paid. */
 export default function PayoutsScreen() {
-  return <Screen><Payouts tax={false} /></Screen>;
+  return <Screen><PayoutSetup /></Screen>;
 }

@@ -79,6 +79,16 @@ Their earnings are kept as **held** transfers. They are sent automatically as so
 us the account can receive transfers (the `account.updated` webhook), or when the driver taps
 "Actualiser" after onboarding.
 
+### Driver app: Menu → Payouts
+
+The driver picks **Bank account** (recommended, free) or **Debit card**, then taps *Continue with Stripe*
+and adds it in Stripe's secure form with an identity check. Back in the app the screen shows the status
+(active, not set up, setup not finished, Stripe needs information), **where the money goes** (bank name or
+card brand + last 4 digits, read from Stripe's `external_accounts`, stored in
+`driver_payout_accounts.payout_destination`, migration 0040), what was paid and what is waiting, and opens
+the driver's Stripe Express space to change the bank account or card or see the payout history.
+When the API has no Stripe keys the screen says payouts aren't switched on yet (earnings are kept).
+
 ## What you need to set up (Mr. Kozah)
 
 1. **A Stripe account for the business**: country Canada, currency CAD, at https://dashboard.stripe.com/register.
@@ -92,6 +102,10 @@ us the account can receive transfers (the `account.updated` webhook), or when th
    Stripe fees and owning losses (refunds and chargebacks are debited from TransPo's balance). Stripe
    asks you to acknowledge that responsibility in the platform profile.
    In Connect → Settings → Branding, add the TransPo name, icon and colour that drivers see during onboarding.
+   **Let drivers choose a debit card:** in Settings → Connect → Payouts → External accounts
+   (https://dashboard.stripe.com/settings/connect/payouts/external_accounts), set **Allow debit cards?** to yes.
+   Without it, Stripe's form only offers a bank account. In Canada Stripe pays out only to a non-prepaid
+   Visa or Mastercard **debit** card issued by a Canadian bank; credit cards can't receive payouts.
 4. **Webhooks** (Workbench → Webhooks → Add destination). Stripe sends each scope to its own destination
    with its own signing secret, so create **two**, both to `https://<api-host>/v1/payments/webhook`:
    - *Events from: Your account*: `payment_intent.amount_capturable_updated`, `payment_intent.succeeded`,

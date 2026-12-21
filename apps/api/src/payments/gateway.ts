@@ -41,6 +41,16 @@ export interface PayoutAccountStatus {
   /** Our transfers can land in the account. */
   transfers_active: boolean;
   requirements_due: string[];
+  /** Where Stripe sends the driver's payouts (default CAD bank account or debit card); undefined = not read. */
+  destination?: PayoutDestination | null;
+}
+
+/** A driver's payout bank account or debit card, as much as we may show (never the full number). */
+export interface PayoutDestination {
+  kind: 'bank_account' | 'card';
+  /** Bank name, or card brand ("Visa", "Mastercard"). */
+  name: string | null;
+  last4: string;
 }
 
 /** Webhook event, reduced to the fields TransPo acts on. */

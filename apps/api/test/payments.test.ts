@@ -423,7 +423,7 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     expect((await webhook({ id: 'evt_test_account_1', type: 'account.updated', account: status })).json().duplicate).toBe(true);
 
     const after = (await get('/v1/drivers/me/payouts', h.driver)).json();
-    expect(after).toMatchObject({ ready: true, held_cents: 0, sent_cents: before.held_cents });
+    expect(after).toMatchObject({ ready: true, held_cents: 0, sent_cents: before.held_cents, destination: { kind: 'bank_account', name: 'TD Canada Trust', last4: '6789' } });
     const sent = (await db.query(`SELECT * FROM driver_transfers WHERE driver_id = $1`, [DRIVER])).rows;
     for (const t of sent) {
       const ft = gateway.transfers.get(t.stripe_transfer_id)!;

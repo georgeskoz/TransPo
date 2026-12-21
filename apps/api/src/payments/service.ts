@@ -517,6 +517,8 @@ export class PaymentsService {
         details_submitted: row.details_submitted, payouts_enabled: row.payouts_enabled, transfers_active: row.transfers_active,
         requirements_due: row.requirements_due,
       } : null,
+      /** Where the money goes: bank account or debit card (bank/brand + last 4), null = none added yet. */
+      destination: row?.payout_destination ?? null,
       ready: !!row?.transfers_active && !!row?.payouts_enabled,
       held_cents: by('held').cents,
       sent_cents: by('sent').cents,
@@ -562,9 +564,11 @@ export class PaymentsService {
 
   async syncAccount(a: PayoutAccountStatus) {
     const upd = await this.db.query(
-      `UPDATE driver_payout_accounts SET details_submitted = $2, payouts_enabled = $3, transfers_active = $4, requirements_due = $5, updated_at = now()
+      `UPDATE driver_payout_accounts SET details_submitted = $2, payouts_enabled = $3, transfers_active = $4, requirements_due = $5,
+              payout_destination = CASE WHEN $6::boolean THEN $7::jsonb ELSE payout_destination END, updated_at = now()
         WHERE stripe_account_id = $1 RETURNING driver_id, stripe_account`,
-      [a.id, a.details_submitted, a.payouts_enabled, a.transfers_active, a.requirements_due]);
+      // A Stripe event without the external accounts list keeps the destination we already know.
+      [a.id, a.details_submitted, a.payouts_enabled, a.transfers_active, a.requirements_due, a.destination !== undefined, a.destination ? JSON.stringify(a.destination) : null]);
     const r = upd.rows[0];
     if (r && a.transfers_active) await this.releaseHeld(r.driver_id, r.stripe_account);
   }

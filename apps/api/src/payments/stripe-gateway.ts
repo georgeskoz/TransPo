@@ -1,5 +1,5 @@
 import Stripe from 'stripe';
-import { GatewayError, type BalanceTxn, type CardSummary, type GatewayEvent, type IntentResult, type IntentStatus, type PaymentGateway, type PayoutAccountStatus } from './gateway';
+import { GatewayError, type BalanceTxn, type CardSummary, type GatewayEvent, type IntentResult, type IntentStatus, type PaymentGateway, type PayoutAccountStatus, type PayoutDestination } from './gateway';
 
 /**
  * Stripe implementation. Keys come from the environment (STRIPE_SECRET_KEY, STRIPE_PUBLISHABLE_KEY,
@@ -249,7 +249,19 @@ function toAccount(a: Stripe.Account): PayoutAccountStatus {
     payouts_enabled: a.payouts_enabled ?? false,
     transfers_active: a.capabilities?.transfers === 'active',
     requirements_due: [...(a.requirements?.currently_due ?? []), ...(a.requirements?.past_due ?? [])],
+    destination: toDestination(a),
   };
+}
+
+/** The bank account or debit card Stripe pays out to: the default one for CAD, else the first. */
+function toDestination(a: Stripe.Account): PayoutDestination | null | undefined {
+  const list = a.external_accounts?.data;
+  if (!list) return undefined;
+  const x = list.find((e) => e.default_for_currency && e.currency === 'cad') ?? list.find((e) => e.default_for_currency) ?? list[0];
+  if (!x) return null;
+  return x.object === 'card'
+    ? { kind: 'card', name: x.brand ?? null, last4: x.last4 }
+    : { kind: 'bank_account', name: x.bank_name ?? null, last4: x.last4 };
 }
 
 function refundStatus(s: string | null): 'succeeded' | 'pending' | 'failed' {
