@@ -366,6 +366,9 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     return { ...publicBrand(m), max_stops: maxStops(rules), max_taxis: maxTaxis(rules) };
   });
 
+  /** Where taxi pickups are switched off (TAXI_CLOSED_AREAS): the driver app locks its meter there. */
+  app.get('/v1/taxi/closed-areas', async () => ({ closed: taxiClosedAreas }));
+
   app.post('/v1/quotes', async (req, reply) => {
     const body = QuoteBody.parse(req.body);
     const p = await price(body);

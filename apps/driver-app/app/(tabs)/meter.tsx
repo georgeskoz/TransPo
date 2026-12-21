@@ -5,6 +5,7 @@ import { router } from 'expo-router';
 import { Banner, Button, Card, Label, Screen, colors } from '@transpo/ui';
 import { ApiError, errorText } from '@transpo/client';
 import { useDriver } from '@/src/driver-context';
+import { inClosedArea, useTaxiClosedAreas } from '@/src/closed-areas';
 
 /**
  * Street hail (a passenger who waves the taxi down and has no TransPo account). "Start the meter"
@@ -17,6 +18,8 @@ export default function MeterScreen() {
   const { s, locale, driver, api, geo } = useDriver();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
+  // Places closed to taxis (TAXI_CLOSED_AREAS, today Ottawa): no street hail can start there. The API refuses too.
+  const closed = useTaxiClosedAreas(api);
 
   if (!driver?.can_drive_taxi) {
     return <Screen><Banner tone="warn" text={`${s.taxiLocked}. ${driver?.driver_class === 'delivery_only' ? s.taxiLockedDelivery : s.taxiLockedPending}`} /></Screen>;
@@ -33,6 +36,7 @@ export default function MeterScreen() {
         const p = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
         at = { lat: p.coords.latitude, lng: p.coords.longitude };
       }
+      if (inClosedArea(at, closed)) { setError(s.inClosedArea); return; }
       const place = await geo.reverse(at, { locale }).catch(() => undefined);
       await api.startStreetHail({ pickup: at, pickup_address: place?.label });
       // The ride shows on Home (live feed), with its meter running.
