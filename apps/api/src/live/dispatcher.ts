@@ -73,6 +73,8 @@ export interface TripRow {
   pickup_address: string | null; dropoff_address: string | null; total_cents: number; payout_cents: number | null;
   /** Taxi stops in order (JSON). */
   stops?: { lat: number; lng: number; address: string | null }[] | null;
+  /** Estimate after the rider's last destination change or added stop (null = as booked). */
+  new_estimate_cents?: number | null;
   parcel_size: 'small' | 'medium' | 'large' | null; is_express: boolean | null; recipient_name: string | null; instructions: string | null;
   pickup_instructions: string | null; proof_required: 'pin' | 'photo' | 'pin_or_photo' | null; is_heavy: boolean | null;
   pod_method: 'pin' | 'photo' | null; delivered_at: Date | null;
@@ -137,6 +139,7 @@ const TRIP_SQL = `
          ST_Y(t.pickup_point::geometry) AS pickup_lat, ST_X(t.pickup_point::geometry) AS pickup_lng,
          ST_Y(t.dropoff_point::geometry) AS dropoff_lat, ST_X(t.dropoff_point::geometry) AS dropoff_lng,
          t.pickup_address, t.dropoff_address, t.stops, t.total_cents,
+         (t.destination_changes->-1->>'estimate_cents')::int AS new_estimate_cents,
          (t.quote->'driver_payout'->>'net_to_driver_cents')::int AS payout_cents,
          COALESCE(p.tier, p.size) AS parcel_size, p.is_express, p.recipient_name, p.instructions,
          p.pickup_instructions, p.proof_required, p.is_heavy, p.pod_method, p.delivered_at,
@@ -218,6 +221,7 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
     t.no_show_at = noShowAllowedAt(new Date(r.arrived_at), rules).toISOString();
   }
   if (r.queued) t.queued = true;
+  if (audience === 'rider' && r.new_estimate_cents != null) t.estimate_cents = r.new_estimate_cents;
   if (r.dispatch_charge?.amount_cents) t.dispatch_charge_cents = r.dispatch_charge.amount_cents;
   if (audience === 'rider' && r.driver_id && driverLocation !== undefined) t.driver_location = driverLocation;
   // Who is coming: first name and the car, so the rider spots the right one.

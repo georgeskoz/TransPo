@@ -4,6 +4,7 @@ import { Banner, Button, Divider, Row, colors } from '@transpo/ui';
 import { errorText, km, money, type Receipt } from '@transpo/client';
 import { useApp } from './app-context';
 import { BrandLogo } from './brand';
+import { fareRange } from './components';
 import { TipPrompt } from './tip';
 
 /**
@@ -65,7 +66,7 @@ export function TripReceipt({ tripId, auto }: { tripId: string; auto?: boolean }
       {r.lines.map((l) => <Row key={l.code} label={label(l)} value={money(l.amount_cents, locale)} />)}
       <Row label={s.paid} value={money(r.total_cents, locale)} strong />
       {r.fare_basis === 'meter' && r.meter ? (
-        <Text style={{ color: colors.muted }}>{s.metered}: {km(r.meter.distance_m, locale)} · {s.waitingTime} {Math.round(r.meter.wait_seconds / 60)} min · {s.estimateWas} {money(r.estimate_total_cents, locale)}</Text>
+        <Text style={{ color: colors.muted }}>{s.metered}: {km(r.meter.distance_m, locale)} · {s.waitingTime} {Math.round(r.meter.wait_seconds / 60)} min · {s.estimateWas} {fareRange(r.estimate_total_cents, locale)}</Text>
       ) : null}
       {r.fare_basis === 'estimate' ? <Text style={{ color: colors.muted }}>{s.noMeterReading}</Text> : null}
       {r.paid_in_app != null ? <Row label={s.paymentMethod} value={r.paid_in_app ? s.paidInApp : s.paidToDriver} /> : null}

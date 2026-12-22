@@ -650,8 +650,8 @@ export interface NoDriverDiagnosis {
 export interface AdminTripDetail extends AdminTripRow {
   no_driver?: NoDriverDiagnosis | null;
   pickup: { lat: number; lng: number }; dropoff: { lat: number; lng: number };
-  /** Rider changed the destination on the way: each change with the new estimate, oldest first. */
-  destination_changes?: { at: string; from_address: string | null; to_address: string | null; lat: number; lng: number; estimate_cents: number }[];
+  /** Rider changed the destination, or added a stop (kind stop_added), on the way: each with the new estimate, oldest first. */
+  destination_changes?: { kind?: 'stop_added'; at: string; from_address: string | null; to_address: string | null; lat: number; lng: number; estimate_cents: number }[];
   /** Taxi stops between pickup and drop-off, in order. */
   stops?: { lat: number; lng: number; address: string | null }[];
   /** Ordered for someone else: who rides (rider_* ordered and pays). */
@@ -1502,9 +1502,18 @@ export function createClient(opts: ClientOptions = {}) {
       if (demo) {
         const trip = demoLive!.changeDestination(id, dropoff, dropoff_address ?? null);
         const q = demoQuote({ service_type: 'taxi', pickup: trip.pickup, dropoff, stops: trip.stops?.map((x) => ({ lat: x.lat, lng: x.lng })) });
-        return Promise.resolve({ trip, estimate: q.estimate });
+        return Promise.resolve({ trip: { ...trip, estimate_cents: q.estimate.total_cents }, estimate: q.estimate });
       }
       return call(`/v1/trips/${id}/destination`, { method: 'PATCH', body: JSON.stringify({ dropoff, dropoff_address }) });
+    },
+    /** Rider: add a stop to a taxi ride, also during the ride. The destination stays; the stop comes after the existing ones. */
+    addStop(id: string, stop: LatLng & { address?: string }): Promise<{ trip: LiveTrip; estimate: Quote }> {
+      if (demo) {
+        const trip = demoLive!.addStop(id, { lat: stop.lat, lng: stop.lng, address: stop.address ?? null });
+        const q = demoQuote({ service_type: 'taxi', pickup: trip.pickup, dropoff: trip.dropoff, stops: trip.stops?.map((x) => ({ lat: x.lat, lng: x.lng })) });
+        return Promise.resolve({ trip: { ...trip, estimate_cents: q.estimate.total_cents }, estimate: q.estimate });
+      }
+      return call(`/v1/trips/${id}/stops`, { method: 'POST', body: JSON.stringify({ stop }) });
     },
     /** Rider, when the driver is late: give the trip to another driver (no fee). */
     newDriver(id: string): Promise<LiveTrip> {

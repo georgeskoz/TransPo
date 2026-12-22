@@ -192,6 +192,14 @@ export class DemoLive {
     return this.public(this.trips.get(id)!);
   }
 
+  /** Rider adds a stop (taxi, before or during the ride). */
+  addStop(id: string, stop: { lat: number; lng: number; address: string | null }): LiveTrip {
+    const t = this.trips.get(id);
+    if (!t || !['requested', 'matched', 'arrived', 'in_progress'].includes(t.status)) throw new Error('trip_changed');
+    this.set(id, t.status, { stops: [...(t.stops ?? []), stop] });
+    return this.public(this.trips.get(id)!);
+  }
+
   /** Late driver: a new one is "found" right away in the demo. */
   newDriver(id: string): LiveTrip {
     const t = this.trips.get(id);

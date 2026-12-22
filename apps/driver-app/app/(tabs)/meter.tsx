@@ -49,7 +49,7 @@ export default function MeterScreen() {
     try {
       const at = await whereAmI();
       if (!at) { setError(s.streetHailGps); return; }
-      if (inClosedArea(at, closed)) { setError(s.inClosedArea); return; }
+      if (inClosedArea(at, closed)) { setError(`${s.hailClosedArea} ${s.inClosedArea}`); return; }
       const place = await geo.reverse(at, { locale }).catch(() => undefined);
       const trip = await api.startStreetHail({ pickup: at, pickup_address: place?.label });
       // Destination typed before starting: saved on the ride, so navigation opens straight there.

@@ -6,7 +6,7 @@ import { Banner, Button, CancelReasonPicker, Field, RatingBadge, Row, colors } f
 import { haversineM, type LatLng, type RoutePreview } from '@transpo/geo';
 import { ApiError, driverCancelEndsTrip, driverReasonsFor, errorText, km, money, nextStep, type DriverCancelReason, type DropoffPayment, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
 import { TaxiMeter } from './taxi-meter';
-import { useDestinationChanged, useNextStop } from './navigation';
+import { routeChangeText, useNextStop, useRouteChange } from './navigation';
 import type { LiveOffer } from './use-live-dispatch';
 
 /**
@@ -193,7 +193,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
   const noShowReady = trip.status === 'arrived' && (noShowLeft == null || noShowLeft === 0);
   // After pickup: the next stop (until the driver marks it done in navigation), then the destination.
   const nextStop = useNextStop(trip);
-  const destChanged = useDestinationChanged(trip);
+  const routeChange = useRouteChange(trip);
   const stop = !beforePickup && nextStop.index != null ? trip.stops![nextStop.index]! : null;
   const headedTo = beforePickup ? trip.pickup : stop ?? trip.dropoff;
 
@@ -262,7 +262,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
       <Row label={s.pickupAt} value={trip.pickup_address ?? fmt(trip.pickup)} />
       {trip.stops?.map((x, i) => <Row key={i} label={s.stopN(i + 1)} value={x.address ?? fmt(x)} />)}
       <Row label={s.to} value={trip.dropoff_address ?? (hail ? s.noDestination : fmt(trip.dropoff))} />
-      {destChanged ? <Banner tone="warn" text={s.destinationChanged} /> : null}
+      {routeChange ? <Banner tone="warn" text={routeChangeText(routeChange, s)} /> : null}
       {trip.parcel ? <ParcelBadges p={trip.parcel} s={s} /> : null}
       {trip.passengers ? <Row strong label={s.passengers} value={s.passengerCount(trip.passengers)} /> : null}
       {trip.group ? <Row label={s.groupTaxi(trip.group.seq, trip.group.size)} value="" /> : null}
