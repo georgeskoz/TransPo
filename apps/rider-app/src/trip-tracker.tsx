@@ -164,6 +164,7 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
         <Text style={{ color: colors.muted }}>{s.stopsLabel} · {trip.stops.map((x, i) => `${i + 1}. ${x.address ?? `${x.lat.toFixed(4)}, ${x.lng.toFixed(4)}`}`).join('  ')}</Text>
       ) : null}
       {trip?.passengers && CANCELLABLE.includes(status) ? <Text style={{ color: colors.muted }}>{s.passengers} · {trip.passengers}</Text> : null}
+      {(trip?.has_pet || trip?.extra_cargo) && CANCELLABLE.includes(status) ? <Text style={{ color: colors.muted }}>{s.rideOptions} · {[trip.has_pet && s.optionPet, trip.extra_cargo && s.optionCargo].filter(Boolean).join(' · ')}</Text> : null}
       {waitLeft > 0 ? (
         <Text style={{ fontSize: 16, fontWeight: '700' }}>{s.riderWaitUntil} · {Math.floor(waitLeft / 60)}:{String(waitLeft % 60).padStart(2, '0')}</Text>
       ) : null}

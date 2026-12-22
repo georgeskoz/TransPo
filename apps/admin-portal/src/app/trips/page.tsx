@@ -146,6 +146,9 @@ function TripPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
         <p><strong>{x.rider}</strong> {t.street_hail ? <>{x.streetHail}{t.payment_method ? ` · ${t.payment_method === "cash" ? x.paidCash : x.paidCard}` : ""}</> : <>{t.rider_name ?? "—"} {t.rider_phone ?? ""} · <Link href={`/trips?rider=${t.rider_id}`}>{x.theirTrips}</Link></>}<br />
           <strong>{x.driver}</strong> {t.driver_number != null ? `#${driverNumber(t.driver_number)} ` : ""}{t.driver_name ?? "—"} {t.driver_phone ?? ""}{t.driver_id ? <> · <Link href={`/trips?driver=${t.driver_id}`}>{x.theirTrips}</Link></> : null}</p>
         {t.passenger ? <p><strong>{x.passenger}</strong> {t.passenger.name ?? "—"} {t.passenger.phone ?? ""} <span className="sub">{x.orderedForOther}</span></p> : null}
+        {t.pickup_timing?.has_pet || t.pickup_timing?.extra_cargo ? (
+          <p>{x.rideOptions}: <strong>{[t.pickup_timing.has_pet && x.pet, t.pickup_timing.extra_cargo && x.extraCargo].filter(Boolean).join(" · ")}</strong></p>
+        ) : null}
         {t.group?.length ? (
           <p><strong>{x.groupTitle(t.group.length)}</strong><br />
             {t.group.map((g) => (

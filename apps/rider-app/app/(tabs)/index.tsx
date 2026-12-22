@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Switch, Text, TextInput, View } from 'react-native';
 import { ApiError, isActive } from '@transpo/client';
-import { Banner, Button, Card, Field, Screen, Segmented, colors } from '@transpo/ui';
+import { Banner, Button, Card, Chip, Field, Screen, Segmented, colors } from '@transpo/ui';
 import { errorText, money, type Place, type PromoInfo, type QuoteResponse, type RiderBusinessAccount } from '@transpo/client';
 import { useApp } from '@/src/app-context';
 import { bookTrip } from '@/src/book';
@@ -22,6 +22,9 @@ export default function RideScreen() {
   const [airport, setAirport] = useState(false);
   // Party size: 1-4 is any car; 5+ goes only to vans / 6+ seat vehicles. Same fare.
   const [party, setParty] = useState<'std' | '5' | '6' | '7'>('std');
+  // Pet / extra cargo: offered only to drivers who accept them. Same fare.
+  const [pet, setPet] = useState(false);
+  const [cargo, setCargo] = useState(false);
   // Several taxis for the same trip (a group needing more than one car), up to the market's limit.
   const [taxis, setTaxis] = useState(1);
   // Ordered for someone else: who rides in each taxi (empty row = the rider ordering rides in that one).
@@ -72,6 +75,8 @@ export default function RideScreen() {
     ...(via.length ? { stops: via.map((x) => ({ lat: x.lat, lng: x.lng, address: x.label })) } : {}),
     conditions: airport ? ['airport_pickup'] : [],
     ...(party === 'std' ? {} : { passengers: Number(party) }),
+    ...(pet ? { has_pet: true } : {}),
+    ...(cargo ? { extra_cargo: true } : {}),
     ...(taxis > 1 ? { taxis } : {}),
     ...(contactList.some(Boolean) ? { passenger_contacts: contactList } : {}),
     ...(when === 'now' ? {} : mode === 'pickup' ? { scheduled_for: at.toISOString() } : { arrive_by: at.toISOString() }),
@@ -126,7 +131,7 @@ export default function RideScreen() {
   // The ride under way keeps going and stays in My trips.
   function orderAnother() {
     setTripId(undefined); setGroupIds([]); setDone(undefined); setQuote(undefined); setError(undefined); setDuplicate(false);
-    resetTrip(); setWhen('now'); setAt(firstSlot()); setTaxis(1); setForOthers(false); setContacts([]); setFresh(true);
+    resetTrip(); setWhen('now'); setAt(firstSlot()); setTaxis(1); setPet(false); setCargo(false); setForOthers(false); setContacts([]); setFresh(true);
   }
 
   // "Reset trip": empty pickup and drop-off and start over.
@@ -190,6 +195,16 @@ export default function RideScreen() {
             <Segmented compact value={party} onChange={(v) => { setParty(v); setDone(undefined); }}
               options={[{ value: 'std', label: s.partyStandard }, { value: '5', label: '5' }, { value: '6', label: '6' }, { value: '7', label: '7' }]} />
             {party !== 'std' ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.largeVehicleHint}</Text> : null}
+          </View>
+
+          <View style={{ gap: 4 }}>
+            <OptionLabel>{s.rideOptions}</OptionLabel>
+            <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+              <Chip label={s.optionPet} selected={pet} onPress={() => { setPet(!pet); setDone(undefined); }} />
+              <Chip label={s.optionCargo} selected={cargo} onPress={() => { setCargo(!cargo); setDone(undefined); }} />
+            </View>
+            {pet ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.optionPetHint}</Text> : null}
+            {cargo ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.optionCargoHint}</Text> : null}
           </View>
 
           {maxTaxis > 1 ? (
