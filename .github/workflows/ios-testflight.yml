@@ -35,6 +35,9 @@ jobs:
         app: ${{ inputs.app == 'both' && fromJSON('["rider","driver"]') || fromJSON(format('["{0}"]', inputs.app)) }}
     env:
       EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      # fastlane gives Xcode 3 seconds to read the project settings; the Intel Macs need longer.
+      FASTLANE_XCODEBUILD_SETTINGS_TIMEOUT: "180"
+      FASTLANE_XCODEBUILD_SETTINGS_RETRIES: "3"
     steps:
       - name: Check the Expo token is set
         run: |
