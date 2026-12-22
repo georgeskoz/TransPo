@@ -11,7 +11,7 @@ const DEFAULT_MIN = 4.5;
 
 /**
  * Preferences (Menu > Preferences, or Options on Home): which services the driver works (what GO goes
- * online as; changed at once when online), accept cash, and a minimum customer rating that dispatch honours.
+ * online as; changed at once when online), accept cash, and what dispatch honours: pets, extra cargo and a minimum customer rating.
  */
 export default function PreferencesScreen() {
   const { s, api, locale, driver, setDriver, workMode, setWorkMode, keepAwake, setKeepAwake } = useDriver();
@@ -25,7 +25,9 @@ export default function PreferencesScreen() {
   const work: Work = online ? (driver.active_mode as Work) : workMode ?? allowed;
   const acceptCash = driver.accept_cash !== false;
   const minRating = driver.min_rider_rating ?? null;
-  const filtering = !acceptCash || minRating != null;
+  const pets = driver.accept_pets !== false;
+  const cargo = driver.accept_extra_cargo !== false;
+  const filtering = !acceptCash || minRating != null || (driver.can_drive_taxi && (!pets || !cargo));
 
   async function pickWork(m: Work) {
     setError(undefined);
@@ -78,6 +80,14 @@ export default function PreferencesScreen() {
           <PrefSwitch title={s.prefsAcceptCash} hint={s.prefsAcceptCashHint} value={acceptCash} disabled={busy}
             onChange={(v) => { void save({ accept_cash: v }); }} />
         ) : null}
+        {driver.can_drive_taxi ? (
+          <>
+            <PrefSwitch title={s.prefsPets} hint={s.prefsPetsHint} value={pets} disabled={busy}
+              onChange={(v) => { void save({ accept_pets: v }); }} />
+            <PrefSwitch title={s.prefsCargo} hint={s.prefsCargoHint} value={cargo} disabled={busy}
+              onChange={(v) => { void save({ accept_extra_cargo: v }); }} />
+          </>
+        ) : null}
         <PrefSwitch title={s.prefsMinRating} hint={s.prefsMinRatingHint} value={minRating != null} disabled={busy}
           onChange={(v) => { void save({ min_rider_rating: v ? DEFAULT_MIN : null }); }} />
         {minRating != null ? (
@@ -96,7 +106,7 @@ export default function PreferencesScreen() {
 
       {error ? <Banner tone="danger" text={error} /> : null}
       {filtering ? (
-        <Button variant="secondary" title={s.prefsReset} disabled={busy} onPress={() => { void save({ accept_cash: true, min_rider_rating: null }); }} />
+        <Button variant="secondary" title={s.prefsReset} disabled={busy} onPress={() => { void save({ accept_cash: true, min_rider_rating: null, accept_pets: true, accept_extra_cargo: true }); }} />
       ) : null}
     </Screen>
   );

@@ -488,7 +488,7 @@ const fr = {
     gps: (n: number, span: string) => `Tracé GPS : ${n} points${span}`,
     parcel: (who: string, pod: string, at: string) => `Destinataire ${who} · preuve ${pod} · livré ${at}`,
     disputedBank: 'Paiement contesté auprès de la banque', receipt: (n: number | string) => ` Reçu no ${n}`,
-    paymentLink: 'Paiement, reçu et remboursement →', stop: (n: number) => `Arrêt ${n}`, passenger: 'Passager', orderedForOther: '(commandé par le client ci-dessus, qui paie)', groupTitle: (n: number) => `Commande de ${n} taxis`, groupTaxi: (n: number) => `Taxi ${n}`, destChanged: (at: string, from: string, to: string, est: string) => `${at} : le client a changé la destination de ${from} à ${to} (nouvelle estimation ${est})`, stopAdded: (at: string, to: string, est: string) => `${at} : le client a ajouté un arrêt, ${to} (nouvelle estimation ${est})`,
+    paymentLink: 'Paiement, reçu et remboursement →', stop: (n: number) => `Arrêt ${n}`, passenger: 'Passager', orderedForOther: '(commandé par le client ci-dessus, qui paie)', rideOptions: 'Options', pet: 'Animal', extraCargo: 'Bagages en plus', groupTitle: (n: number) => `Commande de ${n} taxis`, groupTaxi: (n: number) => `Taxi ${n}`, destChanged: (at: string, from: string, to: string, est: string) => `${at} : le client a changé la destination de ${from} à ${to} (nouvelle estimation ${est})`, stopAdded: (at: string, to: string, est: string) => `${at} : le client a ajouté un arrêt, ${to} (nouvelle estimation ${est})`,
   },
   quebec: {
     reports: {
@@ -667,7 +667,7 @@ const fr = {
     issues: {
       offered_no_answer: 'Offre refusée ou sans réponse', not_approved: 'Compte non approuvé', taxi_not_approved: 'Taxi non approuvé',
       inspection_missing: 'Inspection du jour manquante', parcel_not_allowed: 'Livraison non permise', wrong_mode: 'Mauvais mode (taxi / colis)',
-      no_permit: 'Pas de permis pour ce lieu de prise en charge', too_few_seats: 'Pas assez de places', rider_rating: 'Note minimale du client choisie par le chauffeur', no_gps: 'Aucune position GPS reçue',
+      no_permit: 'Pas de permis pour ce lieu de prise en charge', too_few_seats: 'Pas assez de places', rider_rating: 'Note minimale du client choisie par le chauffeur', no_pets: 'N’accepte pas les animaux', no_extra_cargo: 'N’accepte pas les bagages en plus', no_gps: 'Aucune position GPS reçue',
       gps_stale: 'GPS trop ancien (application fermée ?)', busy: 'Déjà en course', too_far: 'Trop loin', eligible: 'Admissible (verrouillé ou trop loin dans le classement)',
     } as Record<string, string>,
     detail: (km: string | null, sec: number | null) => [km ? `${km} km` : null, sec != null ? `GPS il y a ${sec} s` : null].filter(Boolean).join(' · '),
@@ -1173,7 +1173,7 @@ const en: PortalStrings = {
     gps: (n, span) => `GPS trail: ${n} points${span}`,
     parcel: (who, pod, at) => `Recipient ${who} · proof ${pod} · delivered ${at}`,
     disputedBank: 'Payment disputed with the bank', receipt: (n) => ` Receipt no. ${n}`,
-    paymentLink: 'Payment, receipt and refund →', stop: (n: number) => `Stop ${n}`, passenger: 'Passenger', orderedForOther: '(ordered by the rider above, who pays)', groupTitle: (n: number) => `Order of ${n} taxis`, groupTaxi: (n: number) => `Taxi ${n}`, destChanged: (at: string, from: string, to: string, est: string) => `${at}: rider changed the destination from ${from} to ${to} (new estimate ${est})`, stopAdded: (at: string, to: string, est: string) => `${at}: rider added a stop, ${to} (new estimate ${est})`,
+    paymentLink: 'Payment, receipt and refund →', stop: (n: number) => `Stop ${n}`, passenger: 'Passenger', orderedForOther: '(ordered by the rider above, who pays)', rideOptions: 'Options', pet: 'Pet', extraCargo: 'Extra cargo', groupTitle: (n: number) => `Order of ${n} taxis`, groupTaxi: (n: number) => `Taxi ${n}`, destChanged: (at: string, from: string, to: string, est: string) => `${at}: rider changed the destination from ${from} to ${to} (new estimate ${est})`, stopAdded: (at: string, to: string, est: string) => `${at}: rider added a stop, ${to} (new estimate ${est})`,
   },
   quebec: {
     reports: {
@@ -1351,7 +1351,7 @@ const en: PortalStrings = {
     issues: {
       offered_no_answer: 'Offer declined or not answered', not_approved: 'Account not approved', taxi_not_approved: 'Taxi not approved',
       inspection_missing: "Today's inspection missing", parcel_not_allowed: 'Deliveries not allowed', wrong_mode: 'Wrong mode (taxi / parcel)',
-      no_permit: 'No permit for this pickup', too_few_seats: 'Too few seats', rider_rating: 'Driver set a higher minimum customer rating', no_gps: 'No GPS position received',
+      no_permit: 'No permit for this pickup', too_few_seats: 'Too few seats', rider_rating: 'Driver set a higher minimum customer rating', no_pets: 'Doesn’t accept pets', no_extra_cargo: 'Doesn’t accept extra cargo', no_gps: 'No GPS position received',
       gps_stale: 'GPS too old (app closed?)', busy: 'Already on a ride', too_far: 'Too far', eligible: 'Eligible (locked or ranked too far down)',
     } as Record<string, string>,
     detail: (km: string | null, sec: number | null) => [km ? `${km} km` : null, sec != null ? `GPS ${sec} s ago` : null].filter(Boolean).join(' · '),

@@ -64,6 +64,9 @@ export interface LiveTrip {
   passengers?: number;
   /** The rider's note for the driver (taxi), shown on the offer and the trip. */
   rider_note?: string | null;
+  /** Taxi options the rider ticked. Absent = no. */
+  has_pet?: boolean;
+  extra_cargo?: boolean;
   /** Billed to a company account (monthly invoice): the driver takes no payment. reference: rider side only. */
   billed_to?: { name: string; reference?: string | null };
   /** Driver on the way and late: level 1 past the first threshold (12 min), 2 past the second (15 min). */

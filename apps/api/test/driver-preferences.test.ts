@@ -89,6 +89,20 @@ describe.skipIf(!url)('driver preferences and earnings extras (PostGIS)', () => 
     expect([...await filtered(3.0, 10)]).not.toContain(DRIVER);
   });
 
+  it('keeps drivers who turned off pets or extra cargo away from those rides only', async () => {
+    const r = await call('PUT', '/v1/drivers/me/preferences', driver, { accept_pets: false });
+    expect(r.json()).toMatchObject({ accept_pets: false, accept_extra_cargo: true });
+    const out = (row: object) => Dispatcher.prototype.optionFiltered.call({ db } as never, row as never);
+    expect((await out({ service_type: 'taxi', has_pet: true, extra_cargo: true })).get(DRIVER)).toBe('no_pets');
+    expect((await out({ service_type: 'taxi', has_pet: true })).has(OTHER)).toBe(false);
+    expect((await out({ service_type: 'taxi', extra_cargo: true })).has(DRIVER)).toBe(false);
+    expect((await out({ service_type: 'taxi' })).size).toBe(0);
+    expect((await out({ service_type: 'parcel', has_pet: true })).size).toBe(0);
+    await call('PUT', '/v1/drivers/me/preferences', driver, { accept_pets: true, accept_extra_cargo: false });
+    expect((await call('GET', '/v1/drivers/me', driver)).json()).toMatchObject({ accept_pets: true, accept_extra_cargo: false });
+    expect((await out({ service_type: 'taxi', has_pet: true, extra_cargo: true })).get(DRIVER)).toBe('no_extra_cargo');
+  });
+
   it('counts time online through every change of mode', async () => {
     await db.query(`DELETE FROM driver_online_sessions WHERE driver_id = $1`, [DRIVER]);
     await db.query(`UPDATE drivers SET active_mode = 'taxi' WHERE id = $1`, [DRIVER]);

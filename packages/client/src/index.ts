@@ -278,6 +278,9 @@ export interface TripRequest extends QuoteRequest {
   bill_to?: { business_id: string; reference?: string };
   /** Taxi: a note for the driver ("door 3", "I have a big suitcase"), shown on the offer and the trip. */
   rider_note?: string;
+  /** Taxi options: offered only to drivers who accept them (same fare). */
+  has_pet?: boolean;
+  extra_cargo?: boolean;
   /** Promo code (checkPromo first): the discount comes off the charge at the end of a ride paid in the app. */
   promo_code?: string;
   /** Shown to the driver on the offer. */
@@ -671,7 +674,7 @@ export interface AdminTripDetail extends AdminTripRow {
   /** Rider and driver cancels with their reason, oldest first. A driver's cancel can send the trip to another driver. */
   cancellations?: TripCancellation[];
   /** Party size (5+ = large vehicle), late-driver flag (0 on time, 1 late, 2 very late) and pickup times. */
-  pickup_timing?: { passengers: number | null; delay_level: number; delay_flagged_at: string | null; matched_at: string | null; arrived_at: string | null };
+  pickup_timing?: { passengers: number | null; has_pet?: boolean; extra_cargo?: boolean; delay_level: number; delay_flagged_at: string | null; matched_at: string | null; arrived_at: string | null };
 }
 
 export interface TripCancellation {
@@ -920,13 +923,16 @@ export interface DriverProfile {
   accept_cash?: boolean;
   /** Preferences: lowest customer average this driver takes trips from (null = everyone). */
   min_rider_rating?: number | null;
+  /** Preferences: takes rides with a pet / with extra cargo (false = not offered them). */
+  accept_pets?: boolean;
+  accept_extra_cargo?: boolean;
   /** The driver's photo, set by the office (see mediaUrl); null = none yet. */
   photo_url?: string | null;
 }
 
 /** Minimum customer ratings a driver may pick in Preferences (null = everyone). */
 export const MIN_RIDER_RATING_CHOICES = [4.0, 4.3, 4.5, 4.7] as const;
-export interface DriverPreferences { accept_cash: boolean; min_rider_rating: number | null }
+export interface DriverPreferences { accept_cash: boolean; min_rider_rating: number | null; accept_pets: boolean; accept_extra_cargo: boolean }
 
 export type DriverAccountStatus = 'pending_review' | 'approved' | 'suspended';
 
@@ -1639,9 +1645,9 @@ export function createClient(opts: ClientOptions = {}) {
       if (demo) { demoDriver.passenger_seats = passenger_seats; return Promise.resolve({ passenger_seats }); }
       return call('/v1/drivers/me/seats', { method: 'POST', body: JSON.stringify({ passenger_seats }) });
     },
-    /** Driver: Preferences (accept cash, minimum customer rating). Only the fields given change. */
+    /** Driver: Preferences (accept cash, minimum customer rating, pets, extra cargo). Only the fields given change. */
     setPreferences(p: Partial<DriverPreferences>): Promise<DriverPreferences> {
-      if (demo) { Object.assign(demoDriver, p); return Promise.resolve({ accept_cash: demoDriver.accept_cash ?? true, min_rider_rating: demoDriver.min_rider_rating ?? null }); }
+      if (demo) { Object.assign(demoDriver, p); return Promise.resolve({ accept_cash: demoDriver.accept_cash ?? true, min_rider_rating: demoDriver.min_rider_rating ?? null, accept_pets: demoDriver.accept_pets ?? true, accept_extra_cargo: demoDriver.accept_extra_cargo ?? true }); }
       return call('/v1/drivers/me/preferences', { method: 'PUT', body: JSON.stringify(p) });
     },
     getDriver(): Promise<DriverProfile> {

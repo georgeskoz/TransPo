@@ -110,7 +110,7 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
     if (!trip) return reply.status(404).send({ error: 'trip_not_found' });
     const extra = (await db.query(
       `SELECT t.quote, t.final_quote, t.meter, t.distance_m, t.wait_seconds, t.conditions, t.stops, t.destination_changes,
-              t.passengers, t.delay_level, t.delay_flagged_at, t.matched_at, t.arrived_at, t.unfulfilled_reason, t.dispatch_diagnosis,
+              t.passengers, t.has_pet, t.extra_cargo, t.delay_level, t.delay_flagged_at, t.matched_at, t.arrived_at, t.unfulfilled_reason, t.dispatch_diagnosis,
               t.payment_method, t.cash_collected_cents, t.platform_fee_cents,
               ST_Y(t.pickup_point::geometry) AS pickup_lat, ST_X(t.pickup_point::geometry) AS pickup_lng,
               ST_Y(t.dropoff_point::geometry) AS dropoff_lat, ST_X(t.dropoff_point::geometry) AS dropoff_lng,
@@ -162,7 +162,7 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
       estimate: extra.quote, final: extra.final_quote, conditions: extra.conditions,
       receipt_number: extra.receipt_number ?? null,
       /** Party size, late-driver flag (0-2, kept after the trip) and pickup times. */
-      pickup_timing: { passengers: extra.passengers, delay_level: extra.delay_level, delay_flagged_at: extra.delay_flagged_at, matched_at: extra.matched_at, arrived_at: extra.arrived_at },
+      pickup_timing: { passengers: extra.passengers, has_pet: extra.has_pet, extra_cargo: extra.extra_cargo, delay_level: extra.delay_level, delay_flagged_at: extra.delay_flagged_at, matched_at: extra.matched_at, arrived_at: extra.arrived_at },
       /** Ratings of this trip both ways, when given. */
       ratings: { of_driver: extra.rider_rated_driver ?? null, of_rider: extra.driver_rated_rider ?? null },
       trail,

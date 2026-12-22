@@ -39,6 +39,8 @@ describe('group and passenger helpers', () => {
     const row = { id: 'x', service_type: 'taxi', status: 'requested', driver_id: null, pickup_lat: 0, pickup_lng: 0, dropoff_lat: 0, dropoff_lng: 0,
       pickup_address: null, dropoff_address: null, total_cents: 0, rider_note: 'Porte 3' } as unknown as TripRow;
     expect(toLiveTrip(row, 'driver').rider_note).toBe('Porte 3');
+    expect(toLiveTrip({ ...row, has_pet: true, extra_cargo: false }, 'driver')).toMatchObject({ has_pet: true });
+    expect(toLiveTrip({ ...row, has_pet: true, extra_cargo: false }, 'driver').extra_cargo).toBeUndefined();
     expect(toLiveTrip({ ...row, rider_note: null }, 'driver').rider_note).toBeUndefined();
   });
 });
@@ -119,10 +121,10 @@ describe.skipIf(!url)('several taxis and passengers (PostGIS)', () => {
   });
 
   it('keeps the rider note for the driver on taxis only', async () => {
-    const r = await req('POST', 'rider', '/v1/trips', { ...trip(4), rider_note: '  Porte 3, grosse valise  ' });
+    const r = await req('POST', 'rider', '/v1/trips', { ...trip(4), rider_note: '  Porte 3, grosse valise  ', has_pet: true, extra_cargo: true });
     expect(r.statusCode).toBe(201);
-    const row = (await db.query(`SELECT rider_note FROM trips WHERE id = $1`, [r.json().id])).rows[0];
-    expect(row.rider_note).toBe('Porte 3, grosse valise');
+    const row = (await db.query(`SELECT rider_note, has_pet, extra_cargo FROM trips WHERE id = $1`, [r.json().id])).rows[0];
+    expect(row).toEqual({ rider_note: 'Porte 3, grosse valise', has_pet: true, extra_cargo: true });
     const long = await req('POST', 'rider', '/v1/trips', { ...trip(4), rider_note: 'x'.repeat(201), allow_duplicate: true });
     expect(long.statusCode).toBe(400);
   });

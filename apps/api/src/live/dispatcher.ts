@@ -42,7 +42,7 @@ export interface DriverDiagnosis {
   driver_number: number | null;
   name: string | null;
   issue: 'offered_no_answer' | 'not_approved' | 'taxi_not_approved' | 'inspection_missing' | 'parcel_not_allowed' | 'wrong_mode'
-    | 'no_permit' | 'too_few_seats' | 'rider_rating' | 'no_gps' | 'gps_stale' | 'busy' | 'too_far' | 'eligible';
+    | 'no_permit' | 'too_few_seats' | 'rider_rating' | 'no_pets' | 'no_extra_cargo' | 'no_gps' | 'gps_stale' | 'busy' | 'too_far' | 'eligible';
   distance_m?: number;
   /** Seconds since the last GPS fix or app keep-alive. */
   seen_sec_ago?: number;
@@ -120,6 +120,9 @@ export interface TripRow {
   passenger_phone?: string | null;
   /** The rider's note for the driver. */
   rider_note?: string | null;
+  /** Taxi options the rider ticked. */
+  has_pet?: boolean;
+  extra_cargo?: boolean;
   /** The market's brand name (texts to the passenger). */
   brand_name?: string | null;
   /** Ride billed to a company account (no card, no cash) and the company's reference. */
@@ -145,7 +148,7 @@ const TRIP_SQL = `
          p.pickup_instructions, p.proof_required, p.is_heavy, p.pod_method, p.delivered_at,
          t.charged_cents, t.cancelled_by, t.dispatch_charge, t.passengers, t.delay_level, t.transit_started_at, t.arrived_at,
          t.scheduled_for, t.arrive_by, t.dispatched_at,
-         t.group_id, t.group_seq, t.passenger_name, t.passenger_phone, t.rider_note,
+         t.group_id, t.group_seq, t.passenger_name, t.passenger_phone, t.rider_note, t.has_pet, t.extra_cargo,
          CASE WHEN t.group_id IS NOT NULL THEN (SELECT count(*)::int FROM trips g WHERE g.group_id = t.group_id) END AS group_size,
          (SELECT brand->>'name' FROM market_settings WHERE id = t.market_setting_id) AS brand_name,
          t.business_reference, (SELECT name FROM business_accounts WHERE id = t.business_account_id) AS business_name,
@@ -194,6 +197,8 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
   if (r.passengers) t.passengers = r.passengers;
   if (r.street_hail) t.street_hail = true;
   if (r.rider_note) t.rider_note = r.rider_note;
+  if (r.has_pet) t.has_pet = true;
+  if (r.extra_cargo) t.extra_cargo = true;
   if (r.group_id && r.group_seq) t.group = { id: r.group_id, seq: r.group_seq, size: r.group_size ?? r.group_seq };
   // Ordered for someone else: the rider sees who rides; the driver gets their name and number to call.
   if (r.passenger_name || r.passenger_phone) {
@@ -508,7 +513,9 @@ export class Dispatcher {
     }
     // Drivers who asked for customers rated higher than this one (Preferences) don't get the offer.
     const filtered = await this.ratingFiltered(row);
-    const skip = { has: (id: string) => tried.has(id) || filtered.has(id) };
+    // Neither do drivers who turned off pets or extra cargo, when the ride has one.
+    const optedOut = await this.optionFiltered(row);
+    const skip = { has: (id: string) => tried.has(id) || filtered.has(id) || optedOut.has(id) };
     const store = scopedStore(this.hub.store, skip);
     const deps = { store, eta: this.hub.eta, channel: this.hub.channel };
     const cfg = await this.configFor(tripId);
@@ -561,7 +568,7 @@ export class Dispatcher {
       if (outcome.status === 'unfulfilled_retry') outcome.offered.forEach((id) => tried.add(id));
       // Nobody matched this round: look at every online driver (this also refreshes a driver whose
       // cached profile is out of date, e.g. inspection signed since they connected).
-      diagnosis = await this.diagnose(row, tried, filtered).catch((e) => { console.error('dispatch diagnosis failed', tripId, e); return undefined; });
+      diagnosis = await this.diagnose(row, tried, filtered, optedOut).catch((e) => { console.error('dispatch diagnosis failed', tripId, e); return undefined; });
     }
     return this.finishUnfulfilled(row, diagnosis);
   }
@@ -571,7 +578,8 @@ export class Dispatcher {
    * rules as matching (approval, taxi approval and daily inspection, mode, permits, seats, fresh GPS,
    * free, within reach); drivers offered the trip who let it go count as "no answer".
    */
-  async diagnose(row: TripRow, offered: Set<string>, ratingFiltered: Set<string> = new Set()): Promise<DispatchDiagnosis> {
+  async diagnose(row: TripRow, offered: Set<string>, ratingFiltered: Set<string> = new Set(),
+    optedOut: Map<string, 'no_pets' | 'no_extra_cargo'> = new Map()): Promise<DispatchDiagnosis> {
     const taxi = row.service_type === 'taxi';
     const pickup = { lat: row.pickup_lat, lng: row.pickup_lng };
     const { rows: online } = await this.db.query(
@@ -609,6 +617,8 @@ export class Dispatcher {
         }
         if (taxi && !fitsParty(p.passenger_seats, seatsNeeded(row.passengers))) return 'too_few_seats';
         if (ratingFiltered.has(d.id)) return 'rider_rating';
+        const option = optedOut.get(d.id);
+        if (option) return option;
         if (seen == null || !st) return 'no_gps';
         if (now - seen > this.hub.store.staleAfter) return 'gps_stale';
         if (taxi ? st.active_trip_type !== 'none' : st.active_trip_type === 'taxi') return 'busy';
@@ -635,6 +645,18 @@ export class Dispatcher {
     const { rows } = await this.db.query(
       `SELECT id FROM drivers WHERE min_rider_rating IS NOT NULL AND min_rider_rating > $1 AND active_mode <> 'offline'`, [avg]);
     return new Set(rows.map((r) => r.id as string));
+  }
+
+  /**
+   * Taxi rides with a pet or extra cargo: drivers who turned that off in Preferences, and which one.
+   * Offline drivers count too, since one may come online between rounds. Staff assigning by hand are not limited.
+   */
+  async optionFiltered(row: Pick<TripRow, 'service_type' | 'has_pet' | 'extra_cargo'>): Promise<Map<string, 'no_pets' | 'no_extra_cargo'>> {
+    if (row.service_type !== 'taxi' || !(row.has_pet || row.extra_cargo)) return new Map();
+    const { rows } = await this.db.query(
+      `SELECT id, ($1 AND NOT accept_pets) AS no_pets FROM drivers WHERE ($1 AND NOT accept_pets) OR ($2 AND NOT accept_extra_cargo)`,
+      [!!row.has_pet, !!row.extra_cargo]);
+    return new Map(rows.map((r) => [r.id as string, r.no_pets ? 'no_pets' as const : 'no_extra_cargo' as const]));
   }
 
   /** Every online driver with a fresh GPS fix who has not had this trip yet (fleet-wide offer). */

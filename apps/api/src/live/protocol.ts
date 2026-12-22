@@ -37,6 +37,9 @@ export interface LiveTrip {
   /** Taxi party size booked, when the rider gave one (5+ = larger vehicle). */
   /** The rider's note for the driver (taxi). */
   rider_note?: string;
+  /** Taxi options the rider ticked. Absent = no. */
+  has_pet?: boolean;
+  extra_cargo?: boolean;
   passengers?: number;
   /** Billed to a company account (monthly invoice): the driver takes no payment. reference: rider side only. */
   billed_to?: { name: string; reference?: string | null };
