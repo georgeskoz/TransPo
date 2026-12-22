@@ -1,7 +1,14 @@
 import { View, Text } from 'react-native';
 import { Card, Divider, Row, colors } from '@transpo/ui';
-import { km, lineLabel, minutes, money, type QuoteResponse } from '@transpo/client';
+import { meterEstimateRange } from '@transpo/pricing';
+import { km, lineLabel, minutes, money, type Locale, type QuoteResponse } from '@transpo/client';
 import { useApp } from './app-context';
+
+/** A taxi estimate as the range shown before booking, e.g. "$30.00 – $37.00": the meter sets the fare. */
+export function fareRange(estimateCents: number, locale: Locale): string {
+  const r = meterEstimateRange({ total_cents: estimateCents });
+  return `${money(r.low_cents, locale)} – ${money(r.high_cents, locale)}`;
+}
 
 /**
  * Itemised price: fare, surcharges, regulatory fees, each tax line, tip, total.

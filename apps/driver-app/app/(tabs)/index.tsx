@@ -39,9 +39,12 @@ export default function HomeScreen() {
     if (canTaxi) api.inspection().then(setInspection).catch(() => setInspection(null));
   }, [api, canTaxi, driver?.active_mode]));
 
-  // Ottawa closed to taxis (TAXI_CLOSED_AREAS): say so when a taxi driver is there, instead of a silent "no rides".
+  // In Ottawa (TAXI_CLOSED_AREAS): tell a taxi driver in writing which rides they can still take. Information,
+  // not an error; tap to close until the next time there. It stays in Options.
   const closedAreas = useTaxiClosedAreas(api);
   const inClosed = inClosedArea(live.position, closedAreas);
+  const [closedSeen, setClosedSeen] = useState(false);
+  useEffect(() => { if (!inClosed) setClosedSeen(false); }, [inClosed]);
 
   // "Can I get rides?": each condition dispatch needs, checked by the API every 30 s while online.
   const online = !!driver && driver.active_mode !== 'offline';
@@ -231,7 +234,9 @@ export default function HomeScreen() {
   if (inspNeeded && (inspection!.status === 'defect' || driver.active_mode === 'taxi' || driver.active_mode === 'both')) warnings.push({ text: `${insp!.text} ${inspection!.status === 'missing' ? s.insp.cta : s.insp.redo} ›`, tone: insp!.tone === 'danger' ? 'danger' : 'warn', onPress: () => router.push('/inspection') });
   if (notReady) warnings.push({ text: `${s.notReadyTitle} ${missing.map((k) => s.readiness[k]).join(', ')}`, tone: 'danger', onPress: () => setMenu(true) });
   if (taxiUnlocked && driver.active_mode === 'parcel') warnings.push({ text: `${s.taxiUnlocked} ›`, tone: 'info', onPress: () => { setTaxiUnlocked(false); setMenu(true); } });
-  if (inClosed && online && driver.active_mode !== 'parcel') warnings.push({ text: s.inClosedArea, tone: 'warn' });
+  const closedNote = inClosed && online && driver.active_mode !== 'parcel';
+  // Not over an offer or a ride: those are allowed, and the note would read as a problem with them.
+  if (closedNote && !closedSeen && !sheetUp) warnings.push({ text: `${s.inClosedArea}  ✕`, tone: 'info', onPress: () => setClosedSeen(true) });
   if (locating && !(readiness?.ready)) warnings.push({ text: s.gpsLocating, tone: 'info' });
   // The live feed only accepts approved drivers: a driver still in review is not "disconnected".
   if (!api.demo && driver.status === 'approved' && !live.connected && online && !locating) warnings.push({ text: s.liveOffline, tone: 'warn' });
@@ -362,6 +367,7 @@ export default function HomeScreen() {
             ) : null}
           </Card>
           {notice ? <Banner tone="warn" text={notice} /> : null}
+          {closedNote ? <Banner tone="info" text={s.inClosedArea} /> : null}
           {inspection && insp ? (
             <Card>
               <Text style={{ fontSize: 16, fontWeight: '700' }}>{s.insp.homeTitle}</Text>

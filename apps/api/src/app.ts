@@ -556,6 +556,49 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     await live.dispatcher.publish(row);
     return { trip: await live.dispatcher.riderTrip(row), estimate: p.q, pricing: { basis: 'meter', range: meterEstimateRange(p.q) } };
   });
+
+  /**
+   * Rider adds a stop to a taxi ride, before or during it. Not a destination change: the drop-off stays,
+   * the stop goes after the ones already there (the driver may have done those) and before the drop-off.
+   */
+  app.post('/v1/trips/:id/stops', async (req, reply) => {
+    const me = requireRole(req, reply, 'rider');
+    if (!me) return reply;
+    const { id } = z.object({ id: z.string().uuid() }).parse(req.params);
+    const body = z.object({ stop: point.extend({ address: z.string().max(300).optional() }) }).safeParse(req.body);
+    if (!body.success) return reply.status(400).send({ error: 'stop_invalid' });
+    const { stop } = body.data;
+    const t = (await opts.db.query(
+      `SELECT id, service_type, status, customer_id, conditions, stops,
+              ST_Y(pickup_point::geometry) AS pickup_lat, ST_X(pickup_point::geometry) AS pickup_lng,
+              ST_Y(dropoff_point::geometry) AS dropoff_lat, ST_X(dropoff_point::geometry) AS dropoff_lng
+         FROM trips WHERE id = $1`, [id])).rows[0];
+    if (!t || t.customer_id !== me.userId) return reply.status(404).send({ error: 'trip_not_found' });
+    if (t.service_type !== 'taxi') return reply.status(400).send({ error: 'stops_taxi_only' });
+    if (!['requested', 'matched', 'arrived', 'in_progress'].includes(t.status)) return reply.status(409).send({ error: 'trip_changed' });
+    const before = t.stops ?? [];
+    // price() also refuses a stop past the market's limit (too_many_stops).
+    const p = await price({
+      service_type: 'taxi', operator_type: 'taxi', pickup: { lat: t.pickup_lat, lng: t.pickup_lng }, dropoff: { lat: t.dropoff_lat, lng: t.dropoff_lng },
+      stops: [...before, stop], conditions: t.conditions ?? [], tip_rate: 0, expected_wait_seconds: 0,
+    });
+    if ('error' in p && p.error) return reply.status(p.error.status).send(p.error.body);
+    const added = { lat: stop.lat, lng: stop.lng, address: stop.address ?? null };
+    const change = {
+      kind: 'stop_added', at: new Date().toISOString(), from_address: null, to_address: added.address,
+      lat: stop.lat, lng: stop.lng, estimate_cents: p.q.total_cents,
+    };
+    // Only if the stops are still those just priced: two quick taps can't pass the limit.
+    const upd = await opts.db.query(
+      `UPDATE trips SET stops = COALESCE(stops, '[]'::jsonb) || jsonb_build_array($2::jsonb),
+              destination_changes = destination_changes || jsonb_build_array($3::jsonb)
+        WHERE id = $1 AND status = ANY('{requested,matched,arrived,in_progress}') AND COALESCE(stops, '[]'::jsonb) = $4::jsonb`,
+      [id, JSON.stringify(added), JSON.stringify(change), JSON.stringify(before)]);
+    if (!upd.rowCount) return reply.status(409).send({ error: 'trip_changed' });
+    const row = (await live.dispatcher.trip(id))!;
+    await live.dispatcher.publish(row);
+    return { trip: await live.dispatcher.riderTrip(row), estimate: p.q, pricing: { basis: 'meter', range: meterEstimateRange(p.q) } };
+  });
   registerContactChange(app, { db: opts.db, auth });
   const deletionDeps = {
     db: opts.db, auth, store, hub: live.hub, gateway: (account?: StripeAccountKey) => payments?.gatewayFor(account) ?? null,

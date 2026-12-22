@@ -20,6 +20,8 @@ export interface LiveTrip {
   /** Taxi stops between pickup and drop-off, in order (absent = none). */
   stops?: TripStop[];
   total_cents: number;
+  /** Rider: the estimate after a destination change or an added stop on the way. Absent = total_cents, as booked. */
+  estimate_cents?: number;
   /** Driver messages only. */
   payout_cents?: number;
   /** Street hail: a passenger with no TransPo account, started by the driver from the Meter tab. Driver only. */

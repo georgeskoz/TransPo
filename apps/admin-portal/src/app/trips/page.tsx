@@ -137,7 +137,8 @@ function TripPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
           <strong>{x.dropoff}</strong> {t.dropoff_address ?? `${t.dropoff.lat.toFixed(5)}, ${t.dropoff.lng.toFixed(5)}`}</p>
         {t.destination_changes?.length ? (
           <p className="sub">{t.destination_changes.map((c, i) => (
-            <span key={i}>{x.destChanged(when(c.at), c.from_address ?? "—", c.to_address ?? `${c.lat.toFixed(5)}, ${c.lng.toFixed(5)}`, $(c.estimate_cents))}<br /></span>
+            <span key={i}>{c.kind === "stop_added" ? x.stopAdded(when(c.at), c.to_address ?? `${c.lat.toFixed(5)}, ${c.lng.toFixed(5)}`, $(c.estimate_cents))
+              : x.destChanged(when(c.at), c.from_address ?? "—", c.to_address ?? `${c.lat.toFixed(5)}, ${c.lng.toFixed(5)}`, $(c.estimate_cents))}<br /></span>
           ))}</p>
         ) : null}
         <p>{x.requestedAt(when(t.requested_at), t.scheduled_for ? when(t.scheduled_for) : null)}<br />

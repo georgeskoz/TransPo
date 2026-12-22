@@ -2,6 +2,7 @@ import { Text } from 'react-native';
 import { Card, Row, Screen, Title, colors } from '@transpo/ui';
 import { isActive, money } from '@transpo/client';
 import { useApp } from '@/src/app-context';
+import { fareRange } from '@/src/components';
 import { RideHistory } from '@/src/ride-history';
 import { TripTracker } from '@/src/trip-tracker';
 
@@ -22,7 +23,7 @@ export default function TripsScreen() {
         <Card key={t.id}>
           <Text style={{ fontSize: 16, fontWeight: '700' }}>{(t as typeof t & { summary?: string }).summary}</Text>
           <Row label={s.status} value={s.tripStatus[t.status]} />
-          <Row label={t.service_type === 'taxi' ? s.estimate : s.total} value={money(t.total_cents, locale)} />
+          <Row label={t.service_type === 'taxi' ? s.estimate : s.total} value={t.service_type === 'taxi' ? fareRange(t.total_cents, locale) : money(t.total_cents, locale)} />
         </Card>
       ))}
     </Screen>

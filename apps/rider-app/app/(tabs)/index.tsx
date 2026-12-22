@@ -8,7 +8,7 @@ import { bookTrip } from '@/src/book';
 import { WhenPicker, firstSlot, whenText } from '@/src/when-picker';
 import { TripTracker } from '@/src/trip-tracker';
 import { TripPlanner, filledStops, type StopSlot } from '@/src/trip-planner';
-import { QuoteSummary } from '@/src/components';
+import { QuoteSummary, fareRange } from '@/src/components';
 import { PromoField } from '@/src/promo-field';
 
 export default function RideScreen() {
@@ -102,8 +102,7 @@ export default function RideScreen() {
       addTrip({ ...x, summary: label ? `${label} · ${summary}` : summary });
     }
     setDone(trip.scheduled_for
-      ? `${s.bookedFor(whenText(trip.scheduled_for, locale))} · ${s.estimate} ${money(quote.estimate.total_cents, locale)}`
-      : `${s.requested} · ${s.estimate} ${money(quote.estimate.total_cents, locale)}`);
+      ? s.bookedFor(whenText(trip.scheduled_for, locale)) : s.requested); // the fare range is on the trip card
   }
 
   // One reference per press: a second tap, or the app retrying, gets the same taxis back, not new ones.
@@ -272,7 +271,7 @@ export default function RideScreen() {
           : `${s.suggestedPickup(whenText(sched.pickup_at, locale), sched.trip_min)}. ${s.bookedNote}`} />
       ) : null}
       {quote ? <QuoteSummary q={quote} /> : null}
-      {quote && taxis > 1 ? <Text style={{ color: colors.muted, textAlign: 'center' }}>{`× ${taxis} · ${money(quote.estimate.total_cents * taxis, locale)}`}</Text> : null}
+      {quote && taxis > 1 ? <Text style={{ color: colors.muted, textAlign: 'center' }}>{`${taxis} × ${fareRange(quote.estimate.total_cents, locale)}`}</Text> : null}
       {duplicate ? <Button variant="secondary" title={s.duplicateAnyway} onPress={() => confirm(true)} loading={busy} /> : null}
 
       {!quote ? (

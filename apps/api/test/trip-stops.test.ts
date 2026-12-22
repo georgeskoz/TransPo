@@ -110,4 +110,25 @@ describe.skipIf(!url)('taxi stops (PostGIS)', () => {
     expect((await req('PATCH', 'rider', `/v1/trips/${t.id}/destination`, { dropoff: NEW })).statusCode).toBe(409);
     expect((await req('PATCH', 'staff', `/v1/trips/${t.id}/destination`, { dropoff: NEW })).statusCode).toBe(403);
   });
+
+  it('adds a stop on the way without touching the destination, up to the limit, logged as a stop', async () => {
+    const t = (await req('POST', 'rider', '/v1/trips', { ...trip, stops: [STOP1], dropoff_address: 'Gatineau nord' })).json();
+    await db.query(`UPDATE trips SET status = 'in_progress' WHERE id = $1`, [t.id]);
+    const add = (who: string, stop: object) => req('POST', who, `/v1/trips/${t.id}/stops`, { stop });
+    const r = await add('rider', STOP2);
+    expect(r.statusCode).toBe(200);
+    const est = r.json().estimate.total_cents;
+    expect(est).toBeGreaterThan(t.total_cents);
+    expect(r.json().trip).toMatchObject({ dropoff: GATINEAU_NORTH, dropoff_address: 'Gatineau nord', stops: [STOP1, STOP2], total_cents: t.total_cents, estimate_cents: est });
+    const detail = (await req('GET', 'staff', `/v1/admin/trips/${t.id}`)).json();
+    expect(detail.destination_changes).toEqual([expect.objectContaining({ kind: 'stop_added', to_address: STOP2.address, estimate_cents: est })]);
+    expect((await add('rider', { lat: 'x' })).json().error).toBe('stop_invalid');
+    // Two at once with one place left: only one gets in.
+    const two = await Promise.all([add('rider', STOP1), add('rider', STOP2)]);
+    expect(two.filter((x) => x.statusCode === 200)).toHaveLength(1);
+    expect((await add('rider', STOP1)).json()).toMatchObject({ error: 'too_many_stops', max_stops: 3 });
+    expect((await add('staff', STOP1)).statusCode).toBe(403);
+    await db.query(`UPDATE trips SET status = 'completed' WHERE id = $1`, [t.id]);
+    expect((await add('rider', STOP1)).statusCode).toBe(409);
+  });
 });

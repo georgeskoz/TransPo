@@ -4,6 +4,7 @@ import { Banner, Button, CancelReasonPicker, Card, PersonPhoto, RatingBadge, Rep
 import { driverNumber, errorText, km, money, riderReasonsFor, toPlace, type RiderCancelReason } from '@transpo/client';
 import { routeThrough, type LatLng } from '@transpo/geo';
 import { useApp } from './app-context';
+import { fareRange } from './components';
 import { MapPreview } from './map';
 import { TipPrompt } from './tip';
 import { RatePrompt } from './rate';
@@ -26,14 +27,14 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
   /** Back to the addresses, to change pickup or destination. */
   onChangeTrip?: () => void;
 }) {
-  const { s, api, geo, live, liveConnected, trips, cancelTrip, newDriver, reschedule, changeDestination, loadTrail, pushState, locale, brand, dismissTrip } = useApp();
+  const { s, api, geo, live, liveConnected, trips, cancelTrip, newDriver, reschedule, changeDestination, addStop, loadTrail, pushState, locale, brand, dismissTrip } = useApp();
   const [moving, setMoving] = useState<Date>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [asking, setAsking] = useState(false);
-  /** "Change destination" open, and the estimate after the last change. */
-  const [newDest, setNewDest] = useState(false);
-  const [destEstimate, setDestEstimate] = useState<number>();
+  /** "Add a stop" or "Change destination" open, and what was last done: two different things for the rider and the driver. */
+  const [editing, setEditing] = useState<'stop' | 'destination'>();
+  const [changed, setChanged] = useState<{ kind: 'stop' | 'destination'; label: string }>();
   const trip = live[id];
   const status = trip?.status ?? trips.find((x) => x.id === id)?.status ?? 'requested';
   const onTheRoad = ON_THE_ROAD.includes(status);
@@ -65,13 +66,17 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
     setBusy(true); setError(undefined);
     try { await reschedule(id, moving.toISOString()); setMoving(undefined); } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
   }
-  // Taxi: the rider picks a new destination, before or during the ride; the driver's navigation reroutes.
-  const canChangeDest = trip?.service_type === 'taxi' && ['requested', 'matched', 'arrived', 'in_progress'].includes(status) && !booked;
-  async function pickDestination(g: { lat: number; lng: number; label: string; address?: string }) {
+  // Taxi: the rider adds a stop (the destination stays) or picks a new destination, before or during the ride; the driver's navigation reroutes.
+  const canChangeRoute = trip?.service_type === 'taxi' && ['requested', 'matched', 'arrived', 'in_progress'].includes(status) && !booked;
+  const canAddStop = canChangeRoute && (trip?.stops?.length ?? 0) < (brand.max_stops ?? 3);
+  async function pickPlace(kind: 'stop' | 'destination', g: { lat: number; lng: number; label: string; address?: string }) {
     const p = toPlace(g);
     if (!p) { setError(s.outsideArea); return; }
     setBusy(true); setError(undefined);
-    try { setDestEstimate(await changeDestination(id, p)); setNewDest(false); }
+    try {
+      await (kind === 'stop' ? addStop : changeDestination)(id, p);
+      setChanged({ kind, label: p.label }); setEditing(undefined);
+    }
     catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
   }
   async function another() {
@@ -186,19 +191,34 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
             <Text style={{ color: colors.taxi, fontSize: 32, fontWeight: '800', fontVariant: ['tabular-nums'] }}>{money(trip.meter.fare_cents, locale)}</Text>
             <Text style={{ color: '#CBD5E1' }}>{km(trip.meter.distance_m, locale)} · {s.waitingTime} {Math.floor(trip.meter.wait_seconds / 60)} min</Text>
           </View>
-        ) : <Text style={{ color: colors.muted }}>{s.meterRunning} · {s.estimate} {money(destEstimate ?? trip.total_cents, locale)}</Text>
+        ) : <Text style={{ color: colors.muted }}>{s.meterRunning}</Text>
+      ) : null}
+      {trip?.service_type === 'taxi' && [...CANCELLABLE, 'in_progress'].includes(status) ? (
+        // Same range as before booking, never a single amount: the meter sets the fare.
+        <View>
+          <Text style={{ color: colors.muted }}>{s.estimatedFare}</Text>
+          <Text style={{ fontSize: 22, fontWeight: '800' }}>{fareRange(trip.estimate_cents ?? trip.total_cents, locale)}</Text>
+          <Text style={{ color: colors.muted, fontSize: 13 }}>{s.fareDependsNote}</Text>
+        </View>
       ) : null}
       {status === 'in_progress' && trip?.driver_id ? <ReportProblem api={api} s={s} locale={locale} role="rider" tripId={id} /> : null}
-      {canChangeDest && trip ? (
+      {canChangeRoute && trip ? (
         <View style={{ gap: 6 }}>
           <Text style={{ color: colors.muted }}>{s.to} · {trip.dropoff_address ?? `${trip.dropoff.lat.toFixed(4)}, ${trip.dropoff.lng.toFixed(4)}`}</Text>
-          {destEstimate != null ? <Text style={{ color: colors.muted }}>{s.newEstimate} {money(destEstimate, locale)} · {s.meterDecides}</Text> : null}
-          {newDest ? (
+          {changed ? <Banner text={`${changed.kind === 'stop' ? s.stopAddedDone : s.destinationChangedDone} · ${changed.label}`} /> : null}
+          {editing ? (
             <>
-              <AddressField label={s.newDestination} near={trip.dropoff} active onFocus={() => undefined} onPick={pickDestination} onError={setError} />
-              <Button variant="secondary" title={s.keepDestination} onPress={() => { setNewDest(false); setError(undefined); }} disabled={busy} />
+              <AddressField key={editing} label={editing === 'stop' ? s.addStop : s.newDestination} near={trip.dropoff} active onFocus={() => undefined}
+                onPick={(g) => pickPlace(editing, g)} onError={setError} />
+              {editing === 'stop' ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.stopAddedHint} {s.stopsMeterNote}</Text> : null}
+              <Button variant="secondary" title={editing === 'stop' ? s.cancelAddStop : s.keepDestination} onPress={() => { setEditing(undefined); setError(undefined); }} disabled={busy} />
             </>
-          ) : <Button variant="secondary" title={s.changeDestination} onPress={() => setNewDest(true)} />}
+          ) : (
+            <>
+              {canAddStop ? <Button variant="secondary" title={s.addStop} onPress={() => { setChanged(undefined); setEditing('stop'); }} /> : null}
+              <Button variant="secondary" title={s.changeDestination} onPress={() => { setChanged(undefined); setEditing('destination'); }} />
+            </>
+          )}
         </View>
       ) : null}
       {status === 'completed' && trip ? (

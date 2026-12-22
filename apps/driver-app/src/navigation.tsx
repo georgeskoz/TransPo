@@ -91,20 +91,35 @@ export function useNextStop(trip: LiveTrip): { index: number | null; done: () =>
   };
 }
 
-/** True for a minute after the rider changes the destination (the drop-off moved while this screen was open). */
-export function useDestinationChanged(trip: LiveTrip): boolean {
-  const key = `${trip.dropoff.lat},${trip.dropoff.lng}`;
-  const first = useRef(key);
-  const [changedAt, setChangedAt] = useState<number>();
+export interface RouteChange { kind: 'stop' | 'destination'; address: string | null }
+
+/**
+ * What the rider just changed, for a minute: a stop added on the way, or a new destination. Two
+ * different messages for the driver. Not on street hails, where the driver sets the route.
+ */
+export function useRouteChange(trip: LiveTrip): RouteChange | undefined {
+  const dest = `${trip.dropoff.lat},${trip.dropoff.lng}`;
+  const count = trip.stops?.length ?? 0;
+  const seen = useRef({ dest, count });
+  const [change, setChange] = useState<RouteChange>();
   useEffect(() => {
-    if (key === first.current) return;
-    first.current = key;
-    setChangedAt(Date.now());
-    const t = setTimeout(() => setChangedAt(undefined), 60_000);
+    const before = seen.current;
+    if (dest === before.dest && count === before.count) return;
+    seen.current = { dest, count };
+    if (trip.street_hail) return;
+    if (dest !== before.dest) setChange({ kind: 'destination', address: trip.dropoff_address });
+    else if (count > before.count) setChange({ kind: 'stop', address: trip.stops![count - 1]!.address });
+  }, [dest, count, trip]);
+  useEffect(() => {
+    if (!change) return;
+    const t = setTimeout(() => setChange(undefined), 60_000);
     return () => clearTimeout(t);
-  }, [key]);
-  return changedAt != null;
+  }, [change]);
+  return change;
 }
+
+export const routeChangeText = (c: RouteChange, s: Strings) =>
+  [c.kind === 'stop' ? s.stopAdded : s.destinationChanged, c.address].filter(Boolean).join(' · ');
 
 /**
  * Turn-by-turn navigation inside the driver app (no switching to another maps app): the next
@@ -124,7 +139,7 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
   const toPickup = trip.status === 'matched' || trip.status === 'arrived';
   // After pickup: each stop in turn (the driver taps "Stop done"), then the destination.
   const nextStop = useNextStop(trip);
-  const destChanged = useDestinationChanged(trip);
+  const routeChange = useRouteChange(trip);
   const stopIdx = toPickup ? null : nextStop.index;
   const stop = stopIdx != null ? trip.stops![stopIdx]! : null;
   const target = toPickup ? trip.pickup : stop ?? trip.dropoff;
@@ -234,9 +249,9 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
         </View>
         {then ? <Text style={{ color: '#BFDBFE', fontSize: 15 }} numberOfLines={1}>{s.navThen}: {then}</Text> : null}
       </View>
-      {destChanged ? (
+      {routeChange ? (
         <View style={{ backgroundColor: colors.taxi, paddingHorizontal: 16, paddingVertical: 8 }}>
-          <Text style={{ color: colors.ink, fontWeight: '800' }}>{s.destinationChanged}: {trip.dropoff_address ?? ''}</Text>
+          <Text style={{ color: colors.ink, fontWeight: '800' }}>{routeChangeText(routeChange, s)}</Text>
         </View>
       ) : null}
 
