@@ -1,4 +1,5 @@
 import { Platform, Vibration } from 'react-native';
+import * as Notifications from 'expo-notifications';
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 
 /**
@@ -11,6 +12,11 @@ const VIBRATE = [0, 700, 400, 700, 400];
 
 let player: AudioPlayer | null = null;
 let stopTimer: ReturnType<typeof setTimeout> | null = null;
+let keepAlive: ReturnType<typeof setInterval> | null = null;
+/** Goes up at every start and stop, so a start still loading when the ring is stopped never plays. */
+let ringId = 0;
+
+export const isOfferRinging = () => stopTimer != null;
 
 function getPlayer(): AudioPlayer {
   if (!player) {
@@ -25,22 +31,40 @@ function getPlayer(): AudioPlayer {
 export function startOfferRing(expiresAt: number) {
   stopOfferRing();
   if (Platform.OS === 'web') return;
+  const id = ringId;
   Vibration.vibrate(VIBRATE, true);
   void (async () => {
     try {
       await setAudioModeAsync({ playsInSilentMode: true, shouldPlayInBackground: true, interruptionMode: 'duckOthers' });
       const p = getPlayer();
       await p.seekTo(0);
+      if (id !== ringId) return;
       p.play();
+      // Another sound (the push, a navigation voice, a call) can pause the player: ring again until the offer ends.
+      keepAlive = setInterval(() => { try { if (!p.playing) p.play(); } catch { /* released */ } }, 1000);
     } catch (e) { console.warn('offer ring failed', e); }
   })();
   stopTimer = setTimeout(stopOfferRing, Math.max(1000, expiresAt - Date.now()));
 }
 
 export function stopOfferRing() {
+  ringId++;
+  const was = isOfferRinging();
   if (stopTimer) clearTimeout(stopTimer);
+  if (keepAlive) clearInterval(keepAlive);
   stopTimer = null;
+  keepAlive = null;
   if (Platform.OS === 'web') return;
   Vibration.cancel();
   try { player?.pause(); } catch { /* not loaded */ }
+  if (was) void clearOfferPushes();
+}
+
+/** The offer is over: take its push (and the push's own long ring) off the phone too. */
+async function clearOfferPushes() {
+  try {
+    for (const n of await Notifications.getPresentedNotificationsAsync()) {
+      if ((n.request.content.data as { type?: string } | undefined)?.type === 'offer') await Notifications.dismissNotificationAsync(n.request.identifier);
+    }
+  } catch { /* nothing to clear */ }
 }

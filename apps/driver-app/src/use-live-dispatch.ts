@@ -32,6 +32,12 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
     else stopOfferRing();
   };
   useEffect(() => () => stopOfferRing(), []);
+  // "The customer cancelled" and the like are news, not a state: they go away by themselves.
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(undefined), 10_000);
+    return () => clearTimeout(t);
+  }, [notice]);
 
   useEffect(() => {
     const c = api.live('driver', {
@@ -41,7 +47,7 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
         if (up && AppState.currentState !== 'active') conn.current?.send({ type: 'app_state', state: 'background' });
       },
       onMessage: (m: LiveServerMessage) => {
-        if (m.type === 'offer') { setNotice(undefined); show({ trip: m.trip, eta_sec: m.eta_sec, expires_at: m.expires_at, timeout_sec: m.timeout_sec, chained: !!m.chained }); }
+        if (m.type === 'offer') { setNotice(undefined); show({ trip: m.trip, eta_sec: m.eta_sec, expires_at: m.expires_in_ms != null ? Date.now() + m.expires_in_ms : m.expires_at, timeout_sec: m.timeout_sec, chained: !!m.chained }); }
         else if (m.type === 'offer_withdrawn') {
           if (current.current?.trip.id !== m.trip_id) return;
           setNotice(m.reason === 'trip_cancelled' ? 'offerCancelled' : m.reason === 'taken' ? 'offerTaken' : 'offerExpired');

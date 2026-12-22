@@ -8,7 +8,7 @@ import { checkMeter, type CheckedMeter, type MeterPause, type MeterReading } fro
 import type { Repo } from '../repo';
 import { LiveHub } from './hub';
 import type { LiveKV } from './kv';
-import { Dispatcher, toLiveTrip, type DispatcherOptions } from './dispatcher';
+import { Dispatcher, toLiveTrip, type DispatcherOptions, type TripRow } from './dispatcher';
 
 /** How often the late-driver check runs. */
 export const DELAY_CHECK_MS = 30_000;
@@ -494,14 +494,26 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     if (!body.success) return reply.status(400).send({ error: 'cancel_reason_invalid' });
     const bad = checkRiderCancel(body.data.reason, body.data.note);
     if (bad) return reply.status(400).send({ error: bad });
-    const row = await dispatcher.trip(id);
-    if (!row || row.customer_id !== me.userId) return reply.status(404).send({ error: 'trip_not_found' });
-    if (!canTransition(row.service_type, row.status, 'cancelled', 'rider')) {
-      return reply.status(409).send({ error: 'invalid_transition', from: row.status, to: 'cancelled' });
+    let row: TripRow;
+    for (let attempt = 0; ; attempt++) {
+      const found = await dispatcher.trip(id);
+      if (!found || found.customer_id !== me.userId) return reply.status(404).send({ error: 'trip_not_found' });
+      row = found;
+      // Already over (cancelled, or no driver found) and the app missed the news: what the rider wants is
+      // done, so answer with the trip as it is instead of an error that leaves them on "Finding a driver".
+      if (row.status === 'cancelled' || row.status === 'unfulfilled') {
+        await deps.payments?.releaseTrip(id);
+        return dispatcher.riderTrip(row);
+      }
+      if (!canTransition(row.service_type, row.status, 'cancelled', 'rider')) {
+        return reply.status(409).send({ error: 'invalid_transition', from: row.status, to: 'cancelled' });
+      }
+      const upd = await db.query(
+        `UPDATE trips SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'rider' WHERE id = $1 AND status = $2 RETURNING id`, [id, row.status]);
+      if (upd.rowCount) break;
+      // A driver accepted (or arrived) at the same moment: read the trip again and cancel that.
+      if (attempt >= 3) return reply.status(409).send({ error: 'trip_changed' });
     }
-    const upd = await db.query(
-      `UPDATE trips SET status = 'cancelled', cancelled_at = now(), cancelled_by = 'rider' WHERE id = $1 AND status = $2 RETURNING id`, [id, row.status]);
-    if (!upd.rowCount) return reply.status(409).send({ error: 'trip_changed' });
     // Older app builds send no reason: kept as "not_given" so staff still see the cancel.
     await logCancel(db, id, 'rider', row.driver_id, row.status, body.data.reason || 'not_given', body.data.note, 'cancelled');
     await hub.cancelTrip(id);

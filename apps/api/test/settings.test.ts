@@ -221,7 +221,7 @@ describe.skipIf(!url)('admin settings (PostGIS)', () => {
     expect((await db.query(`SELECT after FROM settings_changes WHERE area = 'rider_alerts' AND target = $1`, [MARKET])).rows[0].after).toEqual({ nearby_m: 300 });
     // Live dispatch: 20 s per driver, chaining with no distance limit, no out-of-city charge until staff set one.
     expect((await get('/v1/admin/markets')).json().markets.find((m: any) => m.market === MARKET).dispatch)
-      .toEqual({ offer_timeout_sec: 20, chain_enabled: true, chain_radius_m: null, out_of_city_cents: null });
+      .toEqual({ offer_timeout_sec: 40, chain_enabled: true, chain_radius_m: null, out_of_city_cents: null });
     expect((await put(`/v1/admin/markets/${MARKET}`, { dispatch: { offer_timeout_sec: 5 } })).statusCode).toBe(400);
     expect((await put(`/v1/admin/markets/${MARKET}`, { dispatch: { chain_radius_m: 90_000 } })).statusCode).toBe(400);
     expect((await put(`/v1/admin/markets/${MARKET}`, { dispatch: { out_of_city_cents: -1 } })).statusCode).toBe(400);

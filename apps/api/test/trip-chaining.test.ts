@@ -137,7 +137,7 @@ describe.skipIf(!url)('taxi trip chaining (PostGIS + websockets)', () => {
     const a = await book(RIDER_A, LAC_LEAMY, HULL_CENTRE);
     const offerA = await driver.next((m) => m.type === 'offer' && m.trip.id === a.id);
     expect(offerA.chained).toBe(false);
-    expect(offerA.timeout_sec).toBe(20); // the market's offer time (Paramètres), not a code default
+    expect(offerA.timeout_sec).toBe(40); // the market's offer time (Paramètres), not a code default
     driver.send({ type: 'offer_response', trip_id: a.id, accept: true });
     await driver.next((m) => m.type === 'trip' && m.trip.id === a.id && m.trip.status === 'matched');
     for (const status of ['arrived', 'in_progress']) expect((await post(`/v1/trips/${a.id}/status`, { status }, DRIVER)).statusCode).toBe(200);

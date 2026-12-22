@@ -723,7 +723,7 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
       if (patch.rider_alerts) mk.rider_alerts = patch.rider_alerts as typeof mk.rider_alerts;
       if (patch.scheduling) mk.scheduling = { lead_min: 60, min_ahead_min: 60, max_days: 30, reminder_min: 90, arrive_buffer_min: 30, ...mk.scheduling, ...(patch.scheduling as object) };
       if (patch.pickup_rules) mk.pickup_rules = { delay_warn_min: 12, delay_alert_min: 15, no_show_wait_min: 5, max_stops: 3, max_taxis: 3, ...mk.pickup_rules, ...(patch.pickup_rules as object) };
-      if (patch.dispatch) mk.dispatch = { offer_timeout_sec: 20, chain_enabled: true, chain_radius_m: null, out_of_city_cents: null, ...mk.dispatch, ...(patch.dispatch as object) };
+      if (patch.dispatch) mk.dispatch = { offer_timeout_sec: 40, chain_enabled: true, chain_radius_m: null, out_of_city_cents: null, ...mk.dispatch, ...(patch.dispatch as object) };
       if (patch.tax) { const r = (patch.tax as { remitter: typeof mk.tax.remitter }).remitter; mk.tax = { ...mk.tax, remitter: r, in_force: r ?? mk.tax.default_remitter }; }
     }
     mk.version++;

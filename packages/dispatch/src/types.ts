@@ -143,7 +143,7 @@ export const DEFAULT_CONFIG: DispatchConfig = {
   // res 8 average edge ~0.46 km (~0.8 km between cell centres): ring k reaches about k x 0.8 km.
   max_ring_k: 6, // default ~5 km; staff set the search radius per market (market_settings.dispatch.search_radius_m)
   top_n_for_matrix: 12,
-  offer_timeout_sec: 20, // Mr. Kozah 2026-12-14: 20 s per driver, then the next closest
+  offer_timeout_sec: 40, // Mr. Kozah 2026-12-21: 40 s per driver, then the next closest
   acceptance_weight_sec: 10,
   max_offers: 5,
   max_batch_detour_sec: 480,

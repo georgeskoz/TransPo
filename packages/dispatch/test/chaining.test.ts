@@ -33,8 +33,8 @@ function channel(answers: Record<string, 'accepted' | 'declined' | 'timeout'>) {
 const req = { trip_id: 't1', service_type: 'taxi' as const, pickup: PARLIAMENT, required_permits: ['CA-ON-OTTAWA:taxi'] };
 
 describe('offer cascade', () => {
-  it('gives each driver 20 seconds, closest first, and moves on after a decline or a timeout', async () => {
-    expect(DEFAULT_CONFIG.offer_timeout_sec).toBe(20);
+  it('gives each driver 40 seconds, closest first, and moves on after a decline or a timeout', async () => {
+    expect(DEFAULT_CONFIG.offer_timeout_sec).toBe(40);
     const store = new MemoryDriverStore();
     store.upsert(driver('far', LANSDOWNE));
     store.upsert(driver('close', RIDEAU_CENTRE));
@@ -42,7 +42,7 @@ describe('offer cascade', () => {
     const { ch, log, ids } = channel({ close: 'declined', mid: 'timeout', far: 'accepted' });
     const out = await dispatchTaxi(req, { store, eta, channel: ch });
     expect(ids()).toEqual(['close', 'mid', 'far']);
-    expect(log.every((l) => l.timeout === 20)).toBe(true);
+    expect(log.every((l) => l.timeout === 40)).toBe(true);
     expect(out).toMatchObject({ status: 'matched', driver_id: 'far' });
     expect(store.lockedBy('close')).toBeUndefined();
     expect(store.lockedBy('mid')).toBeUndefined();

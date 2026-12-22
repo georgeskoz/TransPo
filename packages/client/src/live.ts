@@ -102,7 +102,8 @@ export interface LocationFix extends LatLng { heading?: number | null; speed_kmh
 export type LiveServerMessage =
   | { type: 'hello'; role: 'driver' | 'rider'; trips: LiveTrip[] }
   /** chained: the driver has a passenger aboard and would take this ride right after that drop-off. */
-  | { type: 'offer'; trip: LiveTrip; eta_sec: number; batched: boolean; chained?: boolean; expires_at: number; timeout_sec: number }
+  /** expires_in_ms: time left when sent, so a phone whose clock differs from the server's still counts the full time. */
+  | { type: 'offer'; trip: LiveTrip; eta_sec: number; batched: boolean; chained?: boolean; expires_at: number; expires_in_ms?: number; timeout_sec: number }
   | { type: 'offer_withdrawn'; trip_id: string; reason: 'timeout' | 'trip_cancelled' | 'disconnected' | 'taken' }
   | { type: 'trip'; trip: LiveTrip }
   | { type: 'driver_location'; trip_id: string; lat: number; lng: number; heading?: number | null; eta_sec: number | null }

@@ -313,7 +313,10 @@ describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
   it('withdraws the live offer when the rider cancels', async () => {
     const driver = await connect('driver', D.ottawa, RIDEAU_CENTRE);
     const trip = await requestTrip({ service_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE });
-    await driver.next((m) => m.type === 'offer');
+    const offer = await driver.next((m) => m.type === 'offer');
+    // Time left as a duration, so the phone's clock doesn't matter.
+    expect(offer.expires_in_ms).toBeGreaterThan(500);
+    expect(offer.expires_in_ms).toBeLessThanOrEqual(1000);
     const res = await post(`/v1/trips/${trip.id}/cancel`, {}, bearer(RIDER));
     expect(res.json().status).toBe('cancelled');
     await driver.next((m) => m.type === 'offer_withdrawn' && m.reason === 'trip_cancelled');
@@ -321,6 +324,24 @@ describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
     await driver.next((m) => m.type === 'offer_withdrawn' && m.trip_id === trip.id);
     await app.live.dispatcher.settle();
     expect((await app.live.dispatcher.trip(trip.id))!.status).toBe('cancelled');
+  });
+
+  it('lets the rider cancel a trip that already ended: answers with the trip, not an error', async () => {
+    const trip = await requestTrip({ service_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE });
+    await app.live.dispatcher.settle(); // no driver online: unfulfilled
+    const late = await post(`/v1/trips/${trip.id}/cancel`, { reason: 'changed_plans' }, bearer(RIDER));
+    expect(late.statusCode).toBe(200);
+    expect(late.json().status).toBe('unfulfilled');
+    await db.query(`UPDATE trips SET status = 'requested' WHERE id = $1`, [trip.id]);
+    for (let i = 0; i < 2; i++) { // a second tap is fine too, and logged once
+      const res = await post(`/v1/trips/${trip.id}/cancel`, { reason: 'changed_plans' }, bearer(RIDER));
+      expect(res.statusCode).toBe(200);
+      expect(res.json().status).toBe('cancelled');
+    }
+    expect((await db.query(`SELECT count(*)::int AS n FROM trip_cancellations WHERE trip_id = $1`, [trip.id])).rows[0].n).toBe(1);
+    await db.query(`UPDATE trips SET status = 'in_progress' WHERE id = $1`, [trip.id]);
+    expect((await post(`/v1/trips/${trip.id}/cancel`, { reason: 'changed_plans' }, bearer(RIDER))).statusCode).toBe(409);
+    await db.query(`UPDATE trips SET status = 'cancelled' WHERE id = $1`, [trip.id]);
   });
 
   it('sends a reconnecting rider their active trip', async () => {

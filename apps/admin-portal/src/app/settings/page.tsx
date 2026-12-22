@@ -342,7 +342,7 @@ function RiderAlertsCard({ m, onSaved, onError }: CardProps) {
 /** Same limits and defaults as the API (packages/dispatch/src/types.ts). */
 const OFFER_TIMEOUT_MIN = 10, OFFER_TIMEOUT_MAX = 60, CHAIN_RADIUS_MIN = 200, CHAIN_RADIUS_MAX = 50_000, OUT_OF_CITY_MAX_CENTS = 10_000;
 const SEARCH_KM_MIN = 1, SEARCH_KM_MAX = 50;
-const DISPATCH_DEFAULTS = { offer_timeout_sec: 20, chain_enabled: true, chain_radius_m: null as number | null, out_of_city_cents: null as number | null, search_radius_m: null as number | null, fleet_broadcast: true };
+const DISPATCH_DEFAULTS = { offer_timeout_sec: 40, chain_enabled: true, chain_radius_m: null as number | null, out_of_city_cents: null as number | null, search_radius_m: null as number | null, fleet_broadcast: true };
 
 function DispatchCard({ m, onSaved, onError }: CardProps) {
   const { t, x, $ } = useFmt();

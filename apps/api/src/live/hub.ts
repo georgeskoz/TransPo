@@ -240,7 +240,7 @@ export class LiveHub {
     // still gets it on the socket, in case it is alive.
     const background = !!(await this.kv.get(this.k(`bg:${driverId}`)));
     const pushed = background && (await this.pushOffer(driverId, o.trip_id, o.eta_sec, o.expires_at));
-    const onSocket = await this.toDriver(driverId, { type: 'offer', trip, eta_sec: Math.round(o.eta_sec), batched: !!o.batched, chained: !!o.chained, expires_at: o.expires_at, timeout_sec: o.timeout_sec });
+    const onSocket = await this.toDriver(driverId, { type: 'offer', trip, eta_sec: Math.round(o.eta_sec), batched: !!o.batched, chained: !!o.chained, expires_at: o.expires_at, expires_in_ms: Math.max(0, o.expires_at - Date.now()), timeout_sec: o.timeout_sec });
     if (pushed || onSocket) return true;
     if (await this.pushOffer(driverId, o.trip_id, o.eta_sec, o.expires_at)) return true;
     await this.clearOffer(driverId, o.trip_id);
@@ -273,7 +273,7 @@ export class LiveHub {
     const out: ServerMessage[] = [];
     for (const o of await this.liveOffers(driverId)) {
       const trip = await this.offerTrip(o.trip_id);
-      if (trip) out.push({ type: 'offer', trip, eta_sec: Math.round(o.eta_sec), batched: !!o.batched, chained: !!o.chained, expires_at: o.expires_at, timeout_sec: o.timeout_sec });
+      if (trip) out.push({ type: 'offer', trip, eta_sec: Math.round(o.eta_sec), batched: !!o.batched, chained: !!o.chained, expires_at: o.expires_at, expires_in_ms: Math.max(0, o.expires_at - Date.now()), timeout_sec: o.timeout_sec });
     }
     return out;
   }
