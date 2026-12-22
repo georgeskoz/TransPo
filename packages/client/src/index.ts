@@ -19,6 +19,7 @@ export * from './legal';
 export * from './inspection';
 import { DemoInspection, type AdminInspectionList, type DriverInspections, type InspectionForm, type InspectionRecord, type InspectionSigned, type InspectionSubmission } from './inspection';
 export * from './cancel-reasons';
+export * from './go-offline';
 import { connectLive, type LiveConnection, type LiveHandlers, type LiveTrip, type LocationFix } from './live';
 import { DemoLive } from './demo-live';
 import { driverCancelEndsTrip, type CancelReason, type DriverCancelReason, type RiderCancelReason } from './cancel-reasons';
