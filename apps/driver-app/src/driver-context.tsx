@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, createClient, createGoOffline, t, type Account, type DriverMode, type DriverProfile, type GoOffline, type Locale, type Strings, type TransPoClient } from '@transpo/client';
+import { AppState } from 'react-native';
+import { ApiError, createClient, createGoOffline, freshProfile, t, type Account, type DriverMode, type DriverProfile, type GoOffline, type Locale, type Strings, type TransPoClient } from '@transpo/client';
 import { router } from 'expo-router';
 import { deviceStore, localeStore, valueStore } from './session-store';
 import { usePush, type PushState } from './push';
@@ -25,6 +26,8 @@ interface Ctx {
   /** undefined while loading, null when this account has no driver profile yet. */
   driver: DriverProfile | null | undefined;
   refresh: () => Promise<void>;
+  /** Re-reads what staff can change (approval, taxi access, driver ID, photo). Never throws. */
+  syncDriver: () => Promise<void>;
   setDriver: (d: DriverProfile) => void;
   signOut: () => Promise<void>;
   /** Whether offers can reach this phone while the app is closed. */
@@ -102,6 +105,21 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
     }
   }, [api, syncAccount, offline]);
   useEffect(() => { refresh().catch(() => undefined); }, [refresh]);
+
+  // Staff approve, suspend or change a driver while the app is open: re-read the profile when the app comes
+  // back on screen, and every 10 s while the account waits for approval.
+  const syncDriver = useCallback(async () => {
+    const d = await api.getDriver().catch(() => undefined);
+    if (d) setDriver((old) => freshProfile(old, d));
+  }, [api]);
+  const hasDriver = !!profile;
+  const waiting = !!profile && profile.status !== 'approved';
+  useEffect(() => {
+    if (!hasDriver || api.demo) return;
+    const sub = AppState.addEventListener('change', (next) => { if (next === 'active') void syncDriver(); });
+    const t = waiting ? setInterval(() => { if (AppState.currentState === 'active') void syncDriver(); }, 10_000) : undefined;
+    return () => { sub.remove(); clearInterval(t); };
+  }, [hasDriver, waiting, api, syncDriver]);
   const setup = useAccountSetup(api, account, 'driver', MARKET);
 
   // Push: offers and cancellations while the app is closed. Tapping one opens the home tab,
@@ -109,10 +127,10 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
   const pushState = usePush(api, t(locale), !!account, () => { try { router.navigate('/'); } catch { /* not mounted yet */ } });
 
   const value = useMemo<Ctx>(() => ({
-    locale, setLocale, s: t(locale), api, geo, account, setAccount, setup, driver, refresh, setDriver,
+    locale, setLocale, s: t(locale), api, geo, account, setAccount, setup, driver, refresh, syncDriver, setDriver,
     signOut: async () => { await stopTracking(); await api.auth.signOut(); },
     pushState, workMode, setWorkMode, goOnlineAs, setGoOnlineAs, keepAwake, setKeepAwake, offline, offlinePending,
-  }), [locale, api, geo, account, setup, driver, refresh, pushState, workMode, setWorkMode, goOnlineAs, keepAwake, setKeepAwake, offline, offlinePending]);
+  }), [locale, api, geo, account, setup, driver, refresh, syncDriver, pushState, workMode, setWorkMode, goOnlineAs, keepAwake, setKeepAwake, offline, offlinePending]);
   return <DriverContext.Provider value={value}>{children}</DriverContext.Provider>;
 }
 

@@ -16,7 +16,7 @@ import { DriverMap, focusOf, useFocusRoutes } from '@/src/driver-map';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function HomeScreen() {
-  const { s, api, driver, setDriver, locale, pushState, workMode: picked, setWorkMode, goOnlineAs, setGoOnlineAs, keepAwake, offline, offlinePending } = useDriver();
+  const { s, api, driver, setDriver, locale, pushState, workMode: picked, setWorkMode, goOnlineAs, setGoOnlineAs, keepAwake, offline, offlinePending, syncDriver } = useDriver();
   const [notice, setNotice] = useState<string>();
   useEffect(() => {
     if (!notice) return;
@@ -58,6 +58,20 @@ export default function HomeScreen() {
     setGoOnlineAs(undefined);
     void choose(goOnlineAs, true);
   }, [goOnlineAs]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Opening Home, or the connection coming back, re-reads the profile (approval, taxi access).
+  useFocusEffect(useCallback(() => { if (!api.demo) void syncDriver(); }, [api, syncDriver]));
+  useEffect(() => { if (live.connected && !api.demo) void syncDriver(); }, [live.connected, api, syncDriver]);
+  // Taxi just approved: GO uses it from now on; a driver already online for deliveries is told where to switch.
+  const couldTaxi = useRef<boolean | undefined>(undefined);
+  const [taxiUnlocked, setTaxiUnlocked] = useState(false);
+  useEffect(() => {
+    if (!driver) return;
+    if (couldTaxi.current === false && canTaxi) {
+      if (driver.active_mode === 'offline') setWorkMode(driver.can_deliver_parcel ? 'both' : 'taxi');
+      else setTaxiUnlocked(true);
+    }
+    couldTaxi.current = canTaxi;
+  }, [driver, canTaxi, setWorkMode]);
   const switching = useRef(false);
   // Connection back: tell the server about a "Go offline" it never got.
   useEffect(() => { if (live.connected && offlinePending) offline.retryNow(); }, [live.connected, offlinePending, offline]);
@@ -77,7 +91,7 @@ export default function HomeScreen() {
       if (gone) return;
       if (r) setReadiness(r);
       // The server ended taxi mode (inspection ran out, staff change): show the mode it has.
-      if (r && (!r.checks.online || !r.checks.inspection) && !switching.current) {
+      if (r && (!r.checks.online || !r.checks.inspection || !r.checks.approved || !r.checks.taxi_approved) && !switching.current) {
         const d = await api.getDriver().catch(() => undefined);
         if (gone) return;
         if (d && !switching.current) setDriver(d);
@@ -216,6 +230,7 @@ export default function HomeScreen() {
   // Due while offline or on deliveries: GO opens it, so no banner sits on the map.
   if (inspNeeded && (inspection!.status === 'defect' || driver.active_mode === 'taxi' || driver.active_mode === 'both')) warnings.push({ text: `${insp!.text} ${inspection!.status === 'missing' ? s.insp.cta : s.insp.redo} ›`, tone: insp!.tone === 'danger' ? 'danger' : 'warn', onPress: () => router.push('/inspection') });
   if (notReady) warnings.push({ text: `${s.notReadyTitle} ${missing.map((k) => s.readiness[k]).join(', ')}`, tone: 'danger', onPress: () => setMenu(true) });
+  if (taxiUnlocked && driver.active_mode === 'parcel') warnings.push({ text: `${s.taxiUnlocked} ›`, tone: 'info', onPress: () => { setTaxiUnlocked(false); setMenu(true); } });
   if (inClosed && online && driver.active_mode !== 'parcel') warnings.push({ text: s.inClosedArea, tone: 'warn' });
   if (locating && !(readiness?.ready)) warnings.push({ text: s.gpsLocating, tone: 'info' });
   // The live feed only accepts approved drivers: a driver still in review is not "disconnected".
