@@ -283,7 +283,7 @@ export class QuebecReports {
       this.range(p));
     let n = 0; let dues = 0; let gst = 0; let qst = 0;
     for (const { q } of rows) {
-      const f = (q.fees ?? []).find((x: { code: string }) => x.code === 'QC_REDEVANCE');
+      const f = (q?.fees ?? []).find((x: { code: string }) => x.code === 'QC_REDEVANCE');
       if (!f) continue;
       n += 1; dues += f.amount_cents;
       // GST/QST apply to the redevance (Revenu Québec), at the statutory rates.

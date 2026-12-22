@@ -186,3 +186,5 @@ export { CodeInput, Checkbox, TextLink, formatPhone, phoneComplete, displayPhone
 export { ContactSettings, type ContactSettingsProps } from './contact-settings';
 export { MyRating, RatingPrompt, RatingBadge, ratingText, type RatingPromptProps } from './rating';
 export { CancelReasonPicker, type CancelReasonPickerProps } from './cancel-reasons';
+export { ReportProblem, type ReportProblemProps } from './report';
+export { PersonPhoto } from './person-photo';

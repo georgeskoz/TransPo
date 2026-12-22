@@ -47,7 +47,8 @@ Disputed card payments do **not** block deletion: the payment records are kept a
 - Rider's parcels: recipient name, phone, pickup and drop-off instructions, the public tracking link
   and the proof-of-delivery photo (the parcel still records that a photo was the proof).
 - GPS trails (`trip_locations`) of all their trips.
-- Drivers: document photos (deleted from the bucket), the data read from them, review notes, GST/HST
+- What they wrote when reporting a ride (`trip_reports.message`; the category, status and staff note stay).
+- Drivers: their profile photo, document photos (deleted from the bucket), the data read from them, review notes, GST/HST
   and QST numbers, and the link to their Stripe payout account. The driver row is set offline and
   suspended so it can never be dispatched again. Live sockets are closed.
 

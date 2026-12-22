@@ -4,7 +4,8 @@ import { Linking, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View, 
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Banner, Button, Card, Label, RatingPrompt, Screen, Segmented, colors } from '@transpo/ui';
 import { ApiError, errorText, money, nextStep, type DriverMode, type DriverReadiness, type InspectionForm } from '@transpo/client';
-import { inspectionStatusText } from '@/src/inspection-status';
+import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
+import { inspectionStatusText, needsInspection } from '@/src/inspection-status';
 import { useDriver } from '@/src/driver-context';
 import { useLiveDispatch } from '@/src/use-live-dispatch';
 import { inClosedArea, useTaxiClosedAreas } from '@/src/closed-areas';
@@ -15,8 +16,13 @@ import { DriverMap, focusOf, useFocusRoutes } from '@/src/driver-map';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function HomeScreen() {
-  const { s, api, driver, setDriver, locale, pushState, workMode: picked, setWorkMode } = useDriver();
+  const { s, api, driver, setDriver, locale, pushState, workMode: picked, setWorkMode, goOnlineAs, setGoOnlineAs, keepAwake } = useDriver();
   const [notice, setNotice] = useState<string>();
+  useEffect(() => {
+    if (!notice) return;
+    const t = setTimeout(() => setNotice(undefined), 12_000);
+    return () => clearTimeout(t);
+  }, [notice]);
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState(false);
   const [sheetH, setSheetH] = useState(0);
@@ -39,6 +45,20 @@ export default function HomeScreen() {
 
   // "Can I get rides?": each condition dispatch needs, checked by the API every 30 s while online.
   const online = !!driver && driver.active_mode !== 'offline';
+  // The screen stays on while online or on a trip (offers, navigation, meter), unless switched off in Preferences.
+  const awake = keepAwake && (online || live.trips.length > 0 || live.toPay.length > 0);
+  useEffect(() => {
+    if (!awake) return;
+    activateKeepAwakeAsync('driver-online').catch(() => undefined);
+    return () => { deactivateKeepAwake('driver-online').catch(() => undefined); };
+  }, [awake]);
+  // Back from the inspection "GO" opened: go online now.
+  useEffect(() => {
+    if (!goOnlineAs || !driver) return;
+    setGoOnlineAs(undefined);
+    void choose(goOnlineAs, true);
+  }, [goOnlineAs]); // eslint-disable-line react-hooks/exhaustive-deps
+  const switching = useRef(false);
   // Every 30 s when ready, every 5 s while something is missing; a missing GPS position first sends a
   // fresh one. onlineAt: the first seconds after going online show "Finding your GPS position…", not a red alert.
   const [readiness, setReadiness] = useState<DriverReadiness>();
@@ -54,14 +74,20 @@ export default function HomeScreen() {
       const r = await api.readiness().catch(() => undefined);
       if (gone) return;
       if (r) setReadiness(r);
+      // The server ended taxi mode (inspection ran out, staff change): show the mode it has.
+      if (r && (!r.checks.online || !r.checks.inspection) && !switching.current) {
+        const d = await api.getDriver().catch(() => undefined);
+        if (gone) return;
+        if (d && !switching.current) setDriver(d);
+      }
       if (r && !r.ready && !r.checks.gps) void refreshPosition().catch(() => undefined);
       t = setTimeout(() => { void load(false); }, r && r.ready ? 30_000 : 5_000);
     };
     t = setTimeout(() => { void load(true); }, 1500);
     return () => { gone = true; clearTimeout(t); };
-  }, [online, api, live.connected, inspection?.status, recheck, refreshPosition]);
+  }, [online, api, live.connected, inspection?.status, recheck, refreshPosition, setDriver]);
 
-  // Today's earnings on the map while online (refreshed when a trip ends).
+  // Today's earnings, shown on the map for a few seconds when a ride is closed (the rest is in Earnings).
   const [today, setToday] = useState<number>();
   const tripCount = live.trips.length;
   useEffect(() => {
@@ -69,7 +95,17 @@ export default function HomeScreen() {
     api.payments.earnings()
       .then((e) => setToday(e.services.reduce((a, x) => a + x.today.card_cents + x.today.cash_cents, 0)))
       .catch(() => undefined);
-  }, [online, api, tripCount, live.toRate.length]);
+  }, [online, api, tripCount, live.toRate.length, live.toPay.length]);
+  const [showToday, setShowToday] = useState(false);
+  const closing = live.toRate.length + live.toPay.length;
+  const wasClosing = useRef(0);
+  useEffect(() => {
+    if (closing === wasClosing.current) return;
+    wasClosing.current = closing;
+    setShowToday(true);
+    const t = setTimeout(() => setShowToday(false), 10_000);
+    return () => clearTimeout(t);
+  }, [closing]);
 
   // In-app navigation: opens by itself when a ride is accepted and when the passenger is aboard.
   const [navId, setNavId] = useState<string>();
@@ -118,8 +154,12 @@ export default function HomeScreen() {
   const workMode: DriverMode = picked && (picked === 'parcel' ? driver.can_deliver_parcel : !taxiLocked && (picked === 'taxi' || driver.can_deliver_parcel)) ? picked : allowed;
   const lockReason = driver.driver_class === 'delivery_only' ? s.taxiLockedDelivery : s.taxiLockedPending;
 
-  async function choose(mode: DriverMode) {
+  async function choose(mode: DriverMode, inspected = false) {
     if (!driver) return;
+    // Daily inspection due: it opens first, and signing it goes online.
+    const openInspection = () => { setMenu(false); router.push(`/inspection?go=${mode}`); };
+    if (!inspected && inspNeeded && (mode === 'taxi' || mode === 'both')) { openInspection(); return; }
+    switching.current = true;
     // The switch moves at once; the server confirms (or refuses, and it moves back).
     const before = driver.active_mode;
     setDriver({ ...driver, active_mode: mode });
@@ -138,10 +178,12 @@ export default function HomeScreen() {
       // (account not approved yet, Quebec car not verified yet) say what is missing.
       const locked = e instanceof ApiError && (e.code === 'taxi_not_permitted' || e.code === 'taxi_not_approved');
       setDriver({ ...driver, active_mode: before });
-      setNotice(locked ? `${s.taxiLocked}. ${lockReason}` : errorText(e, locale));
-    } finally { setBusy(false); }
+      if (!inspected && needsInspection(e)) openInspection();
+      else setNotice(locked ? `${s.taxiLocked}. ${lockReason}` : errorText(e, locale));
+    } finally { setBusy(false); switching.current = false; }
   }
 
+  const dayTotal = online && showToday ? today : undefined;
   const statusTone = driver.status === 'approved' ? colors.parcel : driver.status === 'suspended' ? colors.danger : colors.taxi;
   const modeText = driver.active_mode === 'taxi' ? s.taxi : driver.active_mode === 'parcel' ? s.parcel : s.both;
   const insp = inspection ? inspectionStatusText(inspection, s, locale) : null;
@@ -159,13 +201,15 @@ export default function HomeScreen() {
   const warnings: { text: string; tone: 'info' | 'warn' | 'danger'; onPress?: () => void }[] = [];
   if (api.demo) warnings.push({ text: s.demoMode, tone: 'info' });
   if (notice) warnings.push({ text: notice, tone: 'warn', onPress: () => setNotice(undefined) });
-  if (inspNeeded) warnings.push({ text: `${insp!.text} ${inspection!.status === 'missing' ? s.insp.cta : s.insp.redo} ›`, tone: insp!.tone === 'danger' ? 'danger' : 'warn', onPress: () => router.push('/inspection') });
+  // Due while offline or on deliveries: GO opens it, so no banner sits on the map.
+  if (inspNeeded && (inspection!.status === 'defect' || driver.active_mode === 'taxi' || driver.active_mode === 'both')) warnings.push({ text: `${insp!.text} ${inspection!.status === 'missing' ? s.insp.cta : s.insp.redo} ›`, tone: insp!.tone === 'danger' ? 'danger' : 'warn', onPress: () => router.push('/inspection') });
   if (notReady) warnings.push({ text: `${s.notReadyTitle} ${missing.map((k) => s.readiness[k]).join(', ')}`, tone: 'danger', onPress: () => setMenu(true) });
   if (inClosed && online && driver.active_mode !== 'parcel') warnings.push({ text: s.inClosedArea, tone: 'warn' });
   if (locating && !(readiness?.ready)) warnings.push({ text: s.gpsLocating, tone: 'info' });
   // The live feed only accepts approved drivers: a driver still in review is not "disconnected".
   if (!api.demo && driver.status === 'approved' && !live.connected && online && !locating) warnings.push({ text: s.liveOffline, tone: 'warn' });
-  if (live.notice) warnings.push({ text: s[live.notice], tone: 'warn' });
+  if (live.notice === 'offerExpired') warnings.push({ text: `${s.rides.missedNotice} ›`, tone: 'warn', onPress: () => { live.clearNotice(); router.push('/rides?tab=missed'); } });
+  else if (live.notice) warnings.push({ text: s[live.notice], tone: 'warn', onPress: live.clearNotice });
   if (live.gps === 'foreground_only' || live.gps === 'denied') warnings.push({ text: `${live.gps === 'denied' ? s.locationDenied : s.bgLocationNeeded} ${s.openSettings} ›`, tone: 'warn', onPress: () => { void Linking.openSettings(); } });
   if (pushState === 'denied' && online) warnings.push({ text: `${s.notificationsOffDriver} ${s.openSettings} ›`, tone: 'warn', onPress: () => { void Linking.openSettings(); } });
   if (driver.status !== 'approved') warnings.push({ text: `${s.status}: ${s[driver.status]}`, tone: driver.status === 'suspended' ? 'danger' : 'info', onPress: () => setMenu(true) });
@@ -179,13 +223,13 @@ export default function HomeScreen() {
       {/* Top: options, status, readiness. */}
       <View style={[st.topRow, { top: insets.top + 8 }]} pointerEvents="box-none">
         <RoundButton icon="options" label={s.driverOptions} onPress={() => setMenu(true)} />
-        {/* Online: today's earnings (opens Earnings), like a taxi meter's day total. Offline: the status. */}
-        <Pressable onPress={() => (online && today != null ? router.push('/earnings') : setMenu(true))} accessibilityRole="button"
-          accessibilityLabel={online && today != null ? `${s.earningsToday} ${money(today, locale)}` : `${online ? s.online : s.offline}. ${s.driverOptions}`}
+        {/* The status; just after a ride, today's earnings for a few seconds (opens Earnings). */}
+        <Pressable onPress={() => (dayTotal != null ? router.push('/earnings') : setMenu(true))} accessibilityRole="button"
+          accessibilityLabel={dayTotal != null ? `${s.earningsToday} ${money(dayTotal, locale)}` : `${online ? s.online : s.offline}. ${s.driverOptions}`}
           style={[st.pill, { backgroundColor: online ? colors.ink : '#fff' }]}>
           <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: online ? colors.parcel : colors.muted }} />
           <Text style={{ fontSize: 17, fontWeight: '800', color: online ? '#fff' : colors.ink }}>
-            {online ? (today != null ? money(today, locale) : `${s.online} · ${modeText}`) : s.offline}
+            {dayTotal != null ? `${s.earningsToday} · ${money(dayTotal, locale)}` : online ? `${s.online} · ${modeText}` : s.offline}
           </Text>
         </Pressable>
         <RoundButton icon={notReady || inspNeeded ? 'alert' : 'checkmark'} tint={notReady || inspNeeded ? colors.danger : online ? colors.parcel : colors.muted}

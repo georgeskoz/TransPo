@@ -2,7 +2,7 @@ import { Pressable, Text, View } from 'react-native';
 import { router, type Href } from 'expo-router';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { driverNumber } from '@transpo/client';
-import { Screen, colors } from '@transpo/ui';
+import { PersonPhoto, Screen, colors } from '@transpo/ui';
 import { useDriver } from '@/src/driver-context';
 
 type IconName = React.ComponentProps<typeof Ionicons>['name'];
@@ -10,10 +10,11 @@ interface Item { icon: IconName; title: string; hint?: string; href: Href }
 
 /** Menu tab: everything that isn't driving or earnings, in three groups, one tap each. */
 export default function MenuScreen() {
-  const { s, account, driver, signOut } = useDriver();
+  const { s, api, account, driver, signOut } = useDriver();
   const taxi = driver?.driver_class === 'taxi_and_delivery';
   const groups: { title: string; items: Item[] }[] = [
     { title: s.menuWork, items: [
+      { icon: 'time', title: s.rides.title, hint: s.rides.menuHint, href: '/rides' as Href },
       { icon: 'options', title: s.prefsTitle, hint: [s.prefsServices, s.prefsFilters].join(' · '), href: '/preferences' },
       ...(driver?.can_drive_taxi ? [{ icon: 'clipboard' as IconName, title: s.menuInspection, href: '/inspection' as Href }] : []),
     ] },
@@ -31,9 +32,12 @@ export default function MenuScreen() {
   ];
   return (
     <Screen>
-      <View style={{ gap: 2 }}>
-        <Text style={{ fontSize: 26, fontWeight: '800', color: colors.ink }}>{account?.full_name ?? s.menuTab}</Text>
-        {driver?.fleet_number != null ? <Text style={{ color: colors.muted }}>{s.driverId} #{driverNumber(driver.fleet_number)}</Text> : null}
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 14 }}>
+        <PersonPhoto uri={api.mediaUrl(driver?.photo_url)} name={account?.full_name} size={64} />
+        <View style={{ gap: 2, flex: 1 }}>
+          <Text style={{ fontSize: 26, fontWeight: '800', color: colors.ink }}>{account?.full_name ?? s.menuTab}</Text>
+          {driver?.fleet_number != null ? <Text style={{ color: colors.muted }}>{s.driverId} #{driverNumber(driver.fleet_number)}</Text> : null}
+        </View>
       </View>
       {groups.map((g) => (
         <View key={g.title} style={{ gap: 4 }}>

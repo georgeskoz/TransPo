@@ -16,7 +16,7 @@ const fr = {
   nav: {
     admin: 'TransPo · Admin', home: 'Tableau de bord', tariffs: 'Tarifs', trips: 'Courses', people: 'Clients', drivers: 'Chauffeurs',
     permits: 'Permis à vérifier', payments: 'Paiements', quebec: 'Québec', fees: 'Frais plateforme', settings: 'Paramètres',
-    signOut: 'Déconnexion', switchTo: 'English', switchLabel: 'Langue / Language', deliveries: 'Livraisons', staff: 'Personnel', live: 'Carte en direct', payouts: 'Versements', password: 'Mon mot de passe', accounting: 'Comptabilité', ratings: 'Évaluations', inspections: 'Inspections véhicules', scheduled: 'Courses réservées', business: 'Comptes entreprise', promos: 'Codes promo',
+    signOut: 'Déconnexion', switchTo: 'English', switchLabel: 'Langue / Language', deliveries: 'Livraisons', staff: 'Personnel', live: 'Carte en direct', payouts: 'Versements', password: 'Mon mot de passe', accounting: 'Comptabilité', ratings: 'Évaluations', reports: 'Signalements', inspections: 'Inspections véhicules', scheduled: 'Courses réservées', business: 'Comptes entreprise', promos: 'Codes promo',
   },
   promos: {
     intro: 'Codes que les clients entrent à la réservation. Le rabais est payé par TransPo à même ses frais : il ne dépasse jamais les frais TransPo (25 %) de la course et la paie du chauffeur ne change pas. Il s’applique aux courses payées dans l’app (pas en comptant ni facturées à une entreprise).',
@@ -102,6 +102,15 @@ const fr = {
     permitsHint: 'Documents des chauffeurs à approuver. Le taxi se déverrouille quand tout est vérifié.',
     systemStatus: 'État du système',
   },
+  reports: {
+    intro: 'Ce que les clients et les chauffeurs signalent après une course. L’autre personne n’est pas avisée et rien n’est bloqué automatiquement : appelez, notez ce qui a été fait, puis réglez.',
+    filters: { active: 'À traiter', resolved: 'Réglés', all: 'Tous' }, none: 'Aucun signalement.',
+    categories: { behaviour: 'Comportement', safety: 'Sécurité', fare: 'Prix ou paiement', lost_item: 'Objet oublié', damage: 'Dommage au véhicule', other: 'Autre' } as Record<string, string>,
+    status: { open: 'Nouveau', in_review: 'En examen', resolved: 'Réglé' },
+    byRider: 'Le client signale le chauffeur', byDriver: 'Le chauffeur signale le client', noMessage: 'Sans message.',
+    sent: 'Envoyé', driver: 'Chauffeur', rider: 'Client', trip: 'Course', handled: 'Dernier suivi', streetHail: 'Client pris dans la rue',
+    note: 'Note interne (ce qui a été fait)', take: 'Prendre en charge', resolve: 'Marquer réglé', reopen: 'Rouvrir', saveNote: 'Enregistrer la note',
+  },
   ratings: {
     intro: 'Les chauffeurs et les clients dont la moyenne des 50 dernières évaluations est sous 4,0 (à partir de 5 évaluations), et les notes de 1 ou 2 étoiles des 30 derniers jours. Rien n’est bloqué automatiquement : appelez, ajoutez une note ou suspendez au besoin.',
     drivers: 'Chauffeurs à surveiller', riders: 'Clients à surveiller', recent: 'Notes basses récentes (30 j)',
@@ -143,6 +152,15 @@ const fr = {
     tax: 'Taxes', gst: 'No TPS', qst: 'No TVQ', licence: 'No de dossier (permis)', none: 'aucun',
     account: 'Compte', contact: 'Contact', theirTrips: 'Voir ses courses',
     tabs: { overview: 'Aperçu', trips: 'Courses', money: 'Argent', documents: 'Documents', inspection: 'Inspection', history: 'Historique' },
+    photo: {
+      hint: 'Les clients voient cette photo quand le chauffeur accepte.', missing: 'Pas de photo : les clients voient les initiales du chauffeur.',
+      add: 'Ajouter une photo', change: 'Changer la photo', remove: 'Retirer', confirmRemove: 'Retirer la photo de ce chauffeur ?',
+      saved: 'Photo enregistrée.', removed: 'Photo retirée.', unreadable: 'Image illisible. Choisissez un fichier JPEG ou PNG.',
+    },
+    missed: {
+      title: 'Courses manquées', hint: 'Offertes à ce chauffeur et pas prises, 30 derniers jours.', answer: 'Réponse', estimate: 'Prix estimé',
+      timeout: 'Sans réponse', declined: 'Refusée', none: 'Aucune course manquée.',
+    },
     kpi2: { rating: 'Note des clients', acceptance: 'Offres acceptées (30 j)', cancellation: 'Courses annulées (30 j)', hours: 'Heures en ligne (7 j)' },
     ratingHint: (n: number, n30: number) => `${n} évaluation${n > 1 ? 's' : ''} · ${n30} en 30 j`,
     noRating: 'aucune', noOffers: 'aucune offre',
@@ -207,7 +225,7 @@ const fr = {
       carHint: 'Le NIV (17 caractères), le propriétaire et la motorisation sont exigés pour le registre CTQ.',
       make: 'Marque', model: 'Modèle', colour: 'Couleur',
       fields: {
-        fleet_number: 'no de chauffeur', full_name: 'nom', locale: 'langue', home_jurisdiction: 'territoire', driver_class: 'type de chauffeur', vehicle_type: 'véhicule déclaré',
+        fleet_number: 'no de chauffeur', full_name: 'nom', photo: 'photo', locale: 'langue', home_jurisdiction: 'territoire', driver_class: 'type de chauffeur', vehicle_type: 'véhicule déclaré',
         taxi_approved: 'taxi autorisé', in_register: 'registre CTQ', conditions_checked: 'conditions vérifiées', licence_file_number: 'no de dossier',
         gst_hst_number: 'no TPS', qst_number: 'no TVQ', owner_name: 'propriétaire', owner_contact: 'contact du propriétaire',
         owner_identifier: 'NEQ / no client SAAQ', registration_record_number: 'no d’immatriculation', plate: 'plaque', vin: 'NIV', make: 'marque',
@@ -683,7 +701,7 @@ const en: PortalStrings = {
   nav: {
     admin: 'TransPo · Admin', home: 'Dashboard', tariffs: 'Tariffs', trips: 'Trips', people: 'Customers', drivers: 'Drivers',
     permits: 'Permits to review', payments: 'Payments', quebec: 'Quebec', fees: 'Platform fees', settings: 'Settings',
-    signOut: 'Sign out', switchTo: 'Français', switchLabel: 'Langue / Language', deliveries: 'Deliveries', staff: 'Staff', live: 'Live map', payouts: 'Payouts', password: 'My password', accounting: 'Accounting', ratings: 'Ratings', inspections: 'Vehicle inspections', scheduled: 'Booked rides', business: 'Business accounts', promos: 'Promo codes',
+    signOut: 'Sign out', switchTo: 'Français', switchLabel: 'Langue / Language', deliveries: 'Deliveries', staff: 'Staff', live: 'Live map', payouts: 'Payouts', password: 'My password', accounting: 'Accounting', ratings: 'Ratings', reports: 'Reports', inspections: 'Vehicle inspections', scheduled: 'Booked rides', business: 'Business accounts', promos: 'Promo codes',
   },
   promos: {
     intro: 'Codes riders type when booking. TransPo pays the discount out of its fee: it is never more than TransPo’s fee (25 %) on the ride and the driver’s pay doesn’t change. It applies to rides paid in the app (not cash or company-account rides).',
@@ -769,6 +787,15 @@ const en: PortalStrings = {
     permitsHint: 'Driver documents to approve. Taxi unlocks when everything is verified.',
     systemStatus: 'System status',
   },
+  reports: {
+    intro: 'What riders and drivers report after a ride. The other person is not told and nothing is blocked automatically: call, note what was done, then resolve.',
+    filters: { active: 'To handle', resolved: 'Resolved', all: 'All' }, none: 'No reports.',
+    categories: { behaviour: 'Behaviour', safety: 'Safety', fare: 'Fare or payment', lost_item: 'Lost item', damage: 'Damage to the car', other: 'Other' },
+    status: { open: 'New', in_review: 'Under review', resolved: 'Resolved' },
+    byRider: 'The rider reports the driver', byDriver: 'The driver reports the rider', noMessage: 'No message.',
+    sent: 'Sent', driver: 'Driver', rider: 'Rider', trip: 'Trip', handled: 'Last follow-up', streetHail: 'Street hail passenger',
+    note: 'Internal note (what was done)', take: 'Take it', resolve: 'Mark resolved', reopen: 'Reopen', saveNote: 'Save the note',
+  },
   ratings: {
     intro: 'Drivers and riders whose average over their last 50 ratings is under 4.0 (from 5 ratings), and the 1 or 2 star ratings of the last 30 days. Nothing is blocked automatically: call, add a note or suspend if needed.',
     drivers: 'Drivers to watch', riders: 'Riders to watch', recent: 'Recent low ratings (30 d)',
@@ -810,6 +837,15 @@ const en: PortalStrings = {
     tax: 'Taxes', gst: 'GST no.', qst: 'QST no.', licence: 'Licence file no.', none: 'none',
     account: 'Account', contact: 'Contact', theirTrips: 'See their trips',
     tabs: { overview: 'Overview', trips: 'Trips', money: 'Money', documents: 'Documents', inspection: 'Inspection', history: 'History' },
+    photo: {
+      hint: 'Riders see this photo when the driver accepts.', missing: 'No photo: riders see the driver’s initials.',
+      add: 'Add a photo', change: 'Change the photo', remove: 'Remove', confirmRemove: 'Remove this driver’s photo?',
+      saved: 'Photo saved.', removed: 'Photo removed.', unreadable: 'Unreadable image. Choose a JPEG or PNG file.',
+    },
+    missed: {
+      title: 'Missed rides', hint: 'Offered to this driver and not taken, last 30 days.', answer: 'Answer', estimate: 'Estimated fare',
+      timeout: 'No answer', declined: 'Declined', none: 'No missed rides.',
+    },
     kpi2: { rating: 'Rider rating', acceptance: 'Offers accepted (30 d)', cancellation: 'Trips cancelled (30 d)', hours: 'Hours online (7 d)' },
     ratingHint: (n, n30) => `${n} rating${n === 1 ? '' : 's'} · ${n30} in 30 d`,
     noRating: 'none', noOffers: 'no offers',
@@ -874,7 +910,7 @@ const en: PortalStrings = {
       carHint: 'The VIN (17 characters), owner and engine are required for the CTQ register.',
       make: 'Make', model: 'Model', colour: 'Colour',
       fields: {
-        fleet_number: 'driver ID', full_name: 'name', locale: 'language', home_jurisdiction: 'area', driver_class: 'driver type', vehicle_type: 'declared vehicle',
+        fleet_number: 'driver ID', full_name: 'name', photo: 'photo', locale: 'language', home_jurisdiction: 'area', driver_class: 'driver type', vehicle_type: 'declared vehicle',
         taxi_approved: 'taxi allowed', in_register: 'CTQ register', conditions_checked: 'conditions checked', licence_file_number: 'licence file no.',
         gst_hst_number: 'GST no.', qst_number: 'QST no.', owner_name: 'owner', owner_contact: 'owner contact',
         owner_identifier: 'NEQ / SAAQ client no.', registration_record_number: 'registration no.', plate: 'plate', vin: 'VIN', make: 'make',

@@ -1,5 +1,7 @@
 import { logDriverEvent } from './driver-events';
 import { driverRatingSql, registerRatings, summary as ratingSummary } from './ratings';
+import { registerRideRecords } from './ride-records';
+import { DriverPhotos, registerDriverPhoto } from './driver-photo';
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
 import pg from 'pg';
@@ -427,7 +429,8 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   }
   const release = (id: string) => { payments?.releaseTrip(id).catch((e) => app.log.error(e)); };
   const texts = opts.texts ?? textSenderFromEnv(process.env, (m) => app.log.info(m));
-  const live = registerLive(app, { db: opts.db, repo, store, options: { eta, ...opts.live, licensing: taxiLicensing, kv, prefix: livePrefix, onUnfulfilled: release }, notifier, payments, texts });
+  const photos = new DriverPhotos(store);
+  const live = registerLive(app, { db: opts.db, repo, store, options: { eta, photos, ...opts.live, licensing: taxiLicensing, kv, prefix: livePrefix, onUnfulfilled: release }, notifier, payments, texts });
   app.addHook('onClose', async () => { await live.hub.close(); if (!opts.live?.kv) await kv.close(); });
   const bookingPrice = async (b: unknown) => {
     const body = QuoteBody.parse(b);
@@ -439,7 +442,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     return p;
   };
   const v2 = registerV2(app, {
-    db: opts.db, repo, store, texts, payments, onTripCreated: (id) => live.dispatcher.start(id),
+    db: opts.db, repo, store, photos, texts, payments, onTripCreated: (id) => live.dispatcher.start(id),
     requireRiderEmail: opts.requireRiderEmail ?? (process.env.NODE_ENV !== 'test' && process.env.REQUIRE_RIDER_EMAIL !== 'off'),
     price: bookingPrice,
   });
@@ -493,7 +496,9 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
 
   registerDocuments(app, { db: opts.db, store });
   registerSupport(app, { db: opts.db });
-  registerAdminPeople(app, { db: opts.db, onDriverChanged: async (id) => { await live.dispatcher.refreshDriver(id); } });
+  registerDriverPhoto(app, { db: opts.db, store, photos });
+  registerRideRecords(app, { db: opts.db });
+  registerAdminPeople(app, { db: opts.db, photos, onDriverChanged: async (id) => { await live.dispatcher.refreshDriver(id); } });
   registerRatings(app, { db: opts.db });
   registerAdminLive(app, { db: opts.db, hub: live.hub });
   registerPayoutsReport(app, { db: opts.db, accounts: () => payments?.accountInfo() ?? [] });
@@ -572,17 +577,21 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
 
   // ---------------------------------------------------------------- daily vehicle inspection
   const inspections = new Inspections(opts.db);
-  registerInspections(app, { db: opts.db, inspections, onChanged: async (id) => { await live.dispatcher.refreshDriver(id); } });
   // A certification that runs out during a shift: taxi offers stop and the driver leaves taxi mode
   // (taxi -> offline, both -> parcel) once no taxi trip is under way. Every 5 minutes.
-  const expire = () => expireInspections(opts.db, async (id, next) => {
+  const expire = (driverId?: string) => expireInspections(opts.db, async (id, next) => {
     if (next === 'offline') await qcBilling.shiftChanged(id, false);
     await live.dispatcher.refreshDriver(id);
     app.log.info({ driver: id, mode: next }, 'vehicle inspection no longer valid: left taxi mode');
+  }, driverId);
+  registerInspections(app, {
+    db: opts.db, inspections,
+    // A defect signed while online ends taxi mode at once.
+    onChanged: async (id) => { await expire(id); await live.dispatcher.refreshDriver(id); },
   });
   if (process.env.NODE_ENV !== 'test') {
     const inspTimer = setInterval(() => {
-      once('inspection-expiry', 5 * 60_000, expire).catch((e) => app.log.error(e, 'inspection expiry'));
+      once('inspection-expiry', 5 * 60_000, () => expire()).catch((e) => app.log.error(e, 'inspection expiry'));
     }, 5 * 60_000);
     inspTimer.unref();
     app.addHook('onClose', async () => clearInterval(inspTimer));

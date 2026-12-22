@@ -79,7 +79,9 @@ const SubmissionBody = z.object({
 });
 
 /** Trips, driver profile, onboarding submissions and admin endpoints used by the apps. */
-export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; store: ObjectStore; price: (body: unknown) => Promise<Priced>; onTripCreated?: (tripId: string) => void; payments?: PaymentsService | null; texts?: TextSender; requireRiderEmail?: boolean }) {
+import type { DriverPhotos } from './driver-photo';
+
+export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; store: ObjectStore; photos: DriverPhotos; price: (body: unknown) => Promise<Priced>; onTripCreated?: (tripId: string) => void; payments?: PaymentsService | null; texts?: TextSender; requireRiderEmail?: boolean }) {
   const { db, repo } = deps;
 
   async function schemaFor(lat: number, lng: number, cls: string): Promise<OnboardingSchema | null> {
@@ -306,9 +308,12 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     if (!me) return reply;
     const id = me.driverId;
     const { rows } = await db.query(
-      `SELECT id, fleet_number, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type, passenger_seats, accept_cash, min_rider_rating::float AS min_rider_rating
+      `SELECT id, fleet_number, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type, passenger_seats, accept_cash, min_rider_rating::float AS min_rider_rating,
+              photo_storage_key
          FROM drivers WHERE id = $1`, [id]);
-    return rows[0] ?? reply.status(404).send({ error: 'driver_not_found' });
+    if (!rows[0]) return reply.status(404).send({ error: 'driver_not_found' });
+    const { photo_storage_key, ...driver } = rows[0];
+    return { ...driver, photo_url: await deps.photos.url(photo_storage_key).catch(() => null) };
   });
 
   /**

@@ -6,9 +6,9 @@
  *   admin        everything except staff
  *   reviewer     reads everything; reviews driver documents and cars (the routes' own checks apply)
  *   finance      accountant: reads trips, riders, drivers, payments and reports; refunds, payout and
- *                Revenu Québec retries, driver tax settings, notes on drivers. Never driver documents, dispatch or settings.
+ *                Revenu Québec retries, driver tax settings, notes on drivers, ride reports. Never driver documents, dispatch or settings.
  *   dispatcher   répartition: reads trips, riders, drivers, the live map; assigns, re-dispatches and
- *                cancels trips; notes on drivers; follows up vehicle defect reports. Never money reports, driver earnings, documents or settings.
+ *                cancels trips; notes on drivers; follows up vehicle defect reports and ride reports. Never money reports, driver earnings, documents or settings.
  */
 import type { StaffRole } from './auth';
 
@@ -27,6 +27,7 @@ const LIMITED: Partial<Record<StaffRole, { deniedReads: Rule[]; writes: Rule[] }
       r('POST', '/v1/admin/quebec/billing/retry'),
       r('PUT', '/v1/admin/drivers/:id/tax-remitter'),
       r('POST', '/v1/admin/drivers/:id/notes'),
+      r('PATCH', '/v1/admin/trip-reports/:id'),
     ],
   },
   dispatcher: {
@@ -40,7 +41,7 @@ const LIMITED: Partial<Record<StaffRole, { deniedReads: Rule[]; writes: Rule[] }
     ],
     writes: [
       r('POST', '/v1/admin/trips/:id/assign'), r('POST', '/v1/admin/trips/:id/redispatch'), r('POST', '/v1/admin/trips/:id/cancel'),
-      r('POST', '/v1/admin/drivers/:id/notes'), r('POST', '/v1/admin/inspections/:id/review'),
+      r('POST', '/v1/admin/drivers/:id/notes'), r('POST', '/v1/admin/inspections/:id/review'), r('PATCH', '/v1/admin/trip-reports/:id'),
       // Booked rides: book for a rider, change the time, pick the driver ahead, dispatch now.
       r('POST', '/v1/admin/scheduled'), r('PATCH', '/v1/admin/scheduled/:id'),
       r('POST', '/v1/admin/scheduled/:id/preassign'), r('POST', '/v1/admin/scheduled/:id/dispatch-now'),

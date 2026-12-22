@@ -12,8 +12,8 @@ const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 5_000, duration_s: 600 }; } };
 const RIDEAU_CENTRE = { lat: 45.4255, lng: -75.6925 };
 const LANSDOWNE = { lat: 45.4019, lng: -75.6835 };
-const DRIVER_USER = '10000000-0000-0000-0000-0000000000f2';
-const DRIVER = '20000000-0000-0000-0000-0000000000f1';
+const DRIVER_USER = '10000000-0000-0000-0000-0000000009d2';
+const DRIVER = '20000000-0000-0000-0000-0000000009d1';
 const PHONE = '+16135550702';
 
 describe('meter pause (pricing)', () => {
@@ -143,6 +143,14 @@ describe.skipIf(!url)('street hails (PostGIS + fake Stripe)', () => {
     expect(r.headers.location).toContain('sent=1');
     expect(sent.at(-1)).toMatchObject({ to: '+16135550199' });
     expect(sent.at(-1)!.body).toContain(`/pay/${row.pay_token}`);
+    // The driver sends it from the app, by text or email.
+    expect(view.receipt_channels).toEqual({ email: true, sms: true });
+    const path = `/v1/trips/${trip.id}/street-hail/receipt`;
+    expect((await post(path, { contact: '819 555 0188', lang: 'en' })).json()).toEqual({ sent: true });
+    expect(sent.at(-1)).toMatchObject({ to: '+18195550188' });
+    expect((await post(path, { contact: 'cash@example.com', lang: 'en' })).json()).toEqual({ sent: true });
+    expect(emails.at(-1)!.text).toContain(`/pay/${row.pay_token}?lang=en`);
+    expect((await post(path, { contact: 'nobody', lang: 'en' })).json().error).toBe('receipt_contact_invalid');
   });
 
   it('pays by card on the pay page with a 15 % tip: receipt has the tip, driver gets share + tip', async () => {

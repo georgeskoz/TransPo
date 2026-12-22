@@ -311,6 +311,8 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
   async function profile(userId: string) {
     const { rows } = await db.query(
       `SELECT u.id, u.phone_e164 AS phone, u.email, u.full_name, u.locale, s.staff_role, s.username, s.must_change_password, d.id AS driver_id,
+              -- Drivers can't change their name: riders see it (staff correct it in the portal).
+              (d.id IS NOT NULL AND d.deleted_at IS NULL AND btrim(coalesce(u.full_name, '')) <> '') AS name_locked,
               (u.phone_verified_at IS NOT NULL) AS phone_verified, (u.email_verified_at IS NOT NULL) AS email_verified
          FROM users u LEFT JOIN staff_members s ON s.user_id = u.id LEFT JOIN drivers d ON d.user_id = u.id
         WHERE u.id = $1`, [userId]);
@@ -616,6 +618,10 @@ export function registerAuth(app: FastifyInstance, db: pg.Pool, opts: AuthOption
     const a = requireAuth(req, reply);
     if (!a) return reply;
     const b = ProfileBody.parse(req.body);
+    if (b.full_name !== undefined) {
+      const p = await profile(a.userId);
+      if (p.name_locked && p.full_name.trim() !== b.full_name) return reply.status(403).send({ error: 'name_locked' });
+    }
     await db.query(`UPDATE users SET full_name = coalesce($2, full_name), locale = coalesce($3, locale) WHERE id = $1`,
       [a.userId, b.full_name ?? null, b.locale ?? null]);
     return { role: a.role, user: await profile(a.userId) };

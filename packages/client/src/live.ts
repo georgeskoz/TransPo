@@ -83,8 +83,15 @@ export interface LiveTrip {
   /** Rider, once completed: what was charged (taxi: the meter), and whether an in-app tip can be added (fare paid by card, no tip yet). */
   final_cents?: number | null;
   tip_allowed?: boolean;
-  /** Rider, once a driver is assigned: their first name and car (plate, make, model, colour). */
-  driver?: { first_name: string | null; vehicle: { make: string; model: string; colour: string | null; plate: string } | null };
+  /** Rider, once a driver is assigned: their name, photo and car (plate, make, model, colour). */
+  driver?: {
+    first_name: string | null;
+    /** First name and last initial, e.g. "Marc T.". */
+    name?: string | null;
+    /** Signed link to the driver's photo (a path on the API with the local file store). */
+    photo_url?: string | null;
+    vehicle: { make: string; model: string; colour: string | null; plate: string } | null;
+  };
   /** Rider, while the driver is on the way: seconds to the pickup (updated by driver_location messages). */
   eta_sec?: number | null;
   /** Status unfulfilled: why nobody took it. */

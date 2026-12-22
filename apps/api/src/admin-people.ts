@@ -6,6 +6,8 @@ import { isAdminStaff, isSuperAdmin, normalizeUsername, requireRole, STAFF_ROLES
 import { hashPassword, passwordProblem, temporaryPassword } from './staff-password';
 import { lowEmission, VehicleBody, vehicleView } from './quebec/routes';
 import { driverRatingSql, summary } from './ratings';
+import type { DriverPhotos } from './driver-photo';
+import { missedOffers } from './ride-records';
 
 /**
  * Staff tools about people (behind the /v1/admin/ staff check in routes.ts):
@@ -74,7 +76,7 @@ const StaffVehicleBody = VehicleBody.omit({ licence_file_number: true }).extend(
   reason: z.string().trim().max(500).optional(),
 });
 
-export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool; onDriverChanged?: (driverId: string) => Promise<void> }) {
+export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool; photos: DriverPhotos; onDriverChanged?: (driverId: string) => Promise<void> }) {
   const { db } = deps;
 
   app.get('/v1/admin/drivers/:id', async (req, reply) => {
@@ -83,7 +85,7 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool; o
       `SELECT d.id, d.user_id, u.full_name, u.phone_e164 AS phone, u.email, u.locale, u.disabled_at, u.created_at AS user_created_at,
               d.fleet_number, d.driver_class, d.vehicle_type, d.passenger_seats, d.status, d.taxi_approved, d.test_driver, d.can_deliver_parcel, d.active_mode, d.created_at, d.tax_remitter,
               d.gst_hst_number, d.qst_number, d.licence_file_number, d.registered_at, d.struck_off_at, d.conditions_verified_at,
-              d.current_vehicle_id, j.code AS home_jurisdiction,
+              d.current_vehicle_id, d.photo_storage_key, j.code AS home_jurisdiction,
               (SELECT max(last_used_at) FROM auth_sessions a WHERE a.user_id = d.user_id AND a.app_role = 'driver') AS last_seen_at
          FROM drivers d JOIN users u ON u.id = d.user_id LEFT JOIN jurisdictions j ON j.id = d.home_jurisdiction_id
         WHERE d.id = $1 AND d.deleted_at IS NULL`, [id])).rows[0];
@@ -92,7 +94,7 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool; o
     const seesDocuments = !['finance', 'dispatcher'].includes(req.auth?.staffRole ?? '');
     const seesMoney = req.auth?.staffRole !== 'dispatcher';
 
-    const [docs, car, stats, money, offers, rating, hours, trips, months, transfers, account, events, cancels] = await Promise.all([
+    const [docs, car, stats, money, offers, rating, hours, trips, months, transfers, account, events, cancels, missed] = await Promise.all([
       seesDocuments ? db.query(
         `SELECT p.id, j.code AS jurisdiction_code, p.permit_type, p.verified_status AS status,
                 to_char(p.issued_at, 'YYYY-MM-DD') AS issued_at, to_char(p.expires_at, 'YYYY-MM-DD') AS expires_at,
@@ -192,8 +194,10 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool; o
            (SELECT coalesce(jsonb_agg(c ORDER BY c.created_at DESC), '[]') FROM (
               SELECT trip_id, cancelled_by, reason, note, trip_status, outcome, created_at FROM trip_cancellations
                WHERE driver_id = $1 ORDER BY created_at DESC LIMIT 15) c) AS recent`, [id]),
+      missedOffers(db, id, 25),
     ]);
-    const { current_vehicle_id: _v, ...driver } = d;
+    const { current_vehicle_id: _v, photo_storage_key, ...rest } = d;
+    const driver = { ...rest, photo_url: await deps.photos.url(photo_storage_key).catch(() => null) };
     const o = offers.rows[0];
     const s = stats.rows[0];
     const cx = cancels.rows[0];
@@ -216,7 +220,7 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool; o
         cancellation_rate: ended ? (s.cancelled_30d + cx.redispatched_30d) / ended : null,
       },
       cancellations: { by_driver_30d: cx.by_driver_30d, by_rider_30d: cx.by_rider_30d, by_driver_all: cx.by_driver_all, recent: cx.recent },
-      offers: { ...o, acceptance_rate: o.offered ? o.accepted / o.offered : null },
+      offers: { ...o, acceptance_rate: o.offered ? o.accepted / o.offered : null, recent_missed: missed },
       // low: flagged for staff (average of the last 50 ratings under 4.0, with 5 or more). Nobody is blocked automatically.
       rating: (({ recent, ...r }) => ({ ...r, average_recent: summary(recent).average, low: summary(recent).low }))(rating.rows[0]),
       online: hours.rows[0],

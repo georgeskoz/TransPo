@@ -31,6 +31,7 @@ const DISPATCH_LEASE_MS = 20 * 60_000;
 const TEST_DRIVER_MARKETS = [['CA-QC', 'CA'], ['CA-ON-OTTAWA', 'CA-ON', 'CA']];
 import type { LiveTrip } from './protocol';
 import { driverRatingSql, publicRating, riderRatingSql } from '../ratings';
+import { shortNameSql } from '../ride-records';
 
 /** What the rider is told when nobody took the request. */
 export type UnfulfilledReason = 'area_closed' | 'no_drivers_online' | 'no_drivers_nearby' | 'drivers_busy' | 'no_answer';
@@ -57,6 +58,8 @@ export interface DispatcherOptions {
   retryDelayMs?: number;
   /** Called when nobody took the trip (e.g. to release the rider's card hold). */
   onUnfulfilled?: (tripId: string) => void;
+  /** Signed links to driver photos, for the rider. */
+  photos?: { url(key: string | null | undefined): Promise<string | null> };
   /** Which sides allow booked return pickups by cross-border taxis. Default: TAXI_RETURN_PICKUP. */
   licensing?: TaxiLicensingConfig;
 }
@@ -98,6 +101,9 @@ export interface TripRow {
   unfulfilled_reason?: UnfulfilledReason | null;
   /** The assigned driver as the rider sees them: first name and car. */
   driver_first_name?: string | null;
+  /** First name and last initial ("Marc T."), and the stored photo. */
+  driver_name?: string | null;
+  driver_photo_key?: string | null;
   vehicle_make?: string | null; vehicle_model?: string | null; vehicle_colour?: string | null; vehicle_plate?: string | null;
   /** Booked ride: pickup time, arrival asked for, and whether dispatch has started. */
   scheduled_for?: Date | null;
@@ -149,6 +155,8 @@ const TRIP_SQL = `
          (SELECT fleet_number FROM drivers WHERE id = t.driver_id) AS driver_number,
          t.unfulfilled_reason,
          (SELECT split_part(btrim(u.full_name), ' ', 1) FROM drivers d JOIN users u ON u.id = d.user_id WHERE d.id = t.driver_id) AS driver_first_name,
+         (SELECT ${shortNameSql('u.full_name')} FROM drivers d JOIN users u ON u.id = d.user_id WHERE d.id = t.driver_id) AS driver_name,
+         (SELECT photo_storage_key FROM drivers WHERE id = t.driver_id) AS driver_photo_key,
          v.make AS vehicle_make, v.model AS vehicle_model, v.colour AS vehicle_colour, v.plate AS vehicle_plate,
          (t.service_type = 'taxi' AND t.status = 'matched' AND EXISTS (
             SELECT 1 FROM trips o WHERE o.driver_id = t.driver_id AND o.id <> t.id AND o.service_type = 'taxi' AND o.status = 'in_progress')) AS queued
@@ -215,7 +223,7 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
   // Who is coming: first name and the car, so the rider spots the right one.
   if (audience === 'rider' && r.driver_id && ['matched', 'arrived', 'in_progress', 'picked_up', 'completed'].includes(r.status)) {
     t.driver = {
-      first_name: r.driver_first_name || null,
+      first_name: r.driver_first_name || null, name: r.driver_name || null, photo_url: null,
       vehicle: r.vehicle_plate ? { make: r.vehicle_make ?? '', model: r.vehicle_model ?? '', colour: r.vehicle_colour ?? null, plate: r.vehicle_plate } : null,
     };
   }
@@ -251,6 +259,7 @@ export class Dispatcher {
   /** A trip as its rider sees it, with the driver's live position. */
   async riderTrip(r: TripRow, etaSec?: number | null): Promise<LiveTrip> {
     const t = toLiveTrip(r, 'rider', r.driver_id ? await this.hub.location(r.driver_id) : undefined);
+    if (t.driver && this.opts.photos) t.driver.photo_url = await this.opts.photos.url(r.driver_photo_key).catch(() => null);
     // Minutes to the pickup from the first message on (not only once the car moves).
     if (r.driver_id && (r.status === 'matched' || r.status === 'arrived')) {
       t.eta_sec = etaSec !== undefined ? etaSec : r.status === 'matched' ? await this.hub.pickupEta(r.driver_id, r.id, { lat: r.pickup_lat, lng: r.pickup_lng }).catch(() => null) : 0;

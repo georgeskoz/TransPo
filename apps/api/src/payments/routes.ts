@@ -135,10 +135,15 @@ export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; paym
     const trips = (await db.query(
       `SELECT tr.id, tr.service_type, tr.status, COALESCE(tr.completed_at, tr.cancelled_at, tr.requested_at) AS ended_at,
               tr.pickup_address, tr.dropoff_address, tr.distance_m, tr.tip_cents, tr.payment_method,
+              tr.cancelled_by, tr.street_hail, split_part(btrim(cu.full_name), ' ', 1) AS rider_first_name,
+              CASE WHEN tr.status = 'completed' THEN COALESCE(tr.charged_cents, tr.cash_collected_cents, tr.total_cents) ELSE tr.charged_cents END AS fare_cents,
+              CASE WHEN tr.status = 'cancelled' THEN (SELECT c.reason FROM trip_cancellations c WHERE c.trip_id = tr.id ORDER BY c.created_at DESC LIMIT 1) END AS cancel_reason,
+              (SELECT jsonb_build_object('category', r.category, 'status', r.status, 'created_at', r.created_at) FROM trip_reports r
+                WHERE r.trip_id = tr.id AND r.reported_by = 'driver' ORDER BY r.created_at DESC LIMIT 1) AS report,
               CASE WHEN tr.payment_method = 'cash' THEN COALESCE(tr.cash_collected_cents, 0) ELSE 0 END::int AS cash_cents,
               (SELECT COALESCE(sum(x.amount_cents - x.reversed_cents), 0) FROM driver_transfers x
                 WHERE x.trip_id = tr.id AND x.driver_id = $1 AND x.status <> 'failed')::int AS card_cents
-         FROM trips tr
+         FROM trips tr LEFT JOIN users cu ON cu.id = tr.customer_id
         WHERE tr.driver_id = $1 AND tr.status IN ('completed', 'cancelled')
           AND ($3::timestamptz IS NULL OR COALESCE(tr.completed_at, tr.cancelled_at, tr.requested_at) < $3)
         ORDER BY COALESCE(tr.completed_at, tr.cancelled_at, tr.requested_at) DESC

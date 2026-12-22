@@ -9,6 +9,8 @@
  *   GET  /v1/trips/:id/street-hail              driver: how it is paid, the pay link and its QR code
  *   POST /v1/trips/:id/street-hail/cash         driver: the passenger paid cash after all
  *
+ *   POST /v1/trips/:id/street-hail/receipt      driver: sends the receipt by email or text, once paid (cash too)
+ *
  * The drop-off is the usual POST /v1/trips/:id/status (completed) with the meter reading: with
  * payment.method 'cash' the trip ends paid in cash; otherwise the fare waits on the pay page.
  *
@@ -125,6 +127,7 @@ export function registerStreetHail(app: FastifyInstance, deps: {
     const t = (await db.query(
       `SELECT t.id, t.status, t.street_hail, t.pay_token, t.payment_method, t.charged_cents, t.tip_cents, t.cash_collected_cents, t.market_setting_id,
               ST_Y(t.pickup_point::geometry) AS pickup_lat, ST_X(t.pickup_point::geometry) AS pickup_lng,
+              (SELECT brand->>'name' FROM market_settings WHERE id = t.market_setting_id) AS brand_name,
               (SELECT pickup_rules FROM market_settings WHERE id = t.market_setting_id) AS pickup_rules
          FROM trips t WHERE t.id = $1 AND t.driver_id = $2`, [id, driverId])).rows[0];
     if (!t?.street_hail) { reply.status(404).send({ error: 'trip_not_found' }); return null; }
@@ -174,6 +177,8 @@ export function registerStreetHail(app: FastifyInstance, deps: {
       pay_url: url,
       qr_png: await QRCode.toDataURL(url, { margin: 1, width: 360, errorCorrectionLevel: 'M' }),
       ...(paid ? { receipt_url: url } : {}),
+      // What this server can send itself; the app falls back to the phone's own mail and messages.
+      receipt_channels: { email: !!deps.email, sms: !!deps.texts && !deps.texts.logOnly },
       ...(sync && 'status' in sync && sync.status === 'failed' ? { last_attempt: 'declined' } : {}),
     };
   }
@@ -205,6 +210,43 @@ export function registerStreetHail(app: FastifyInstance, deps: {
     }
     return hailView(t);
   });
+
+  app.post('/v1/trips/:id/street-hail/receipt', async (req, reply) => {
+    const me = await requireDriver(req, reply, db);
+    if (!me) return reply;
+    const { id } = z.object({ id: uuid }).parse(req.params);
+    const body = z.object({ contact: z.string().trim().min(3).max(200), lang: z.enum(['fr', 'en']).default('fr') }).safeParse(req.body);
+    if (!body.success) return reply.status(400).send({ error: 'receipt_contact_invalid' });
+    const t = await ownHail(id, me.driverId, reply);
+    if (!t) return reply;
+    if (!t.payment_method) return reply.status(409).send({ error: 'trip_not_paid' });
+    const error = await sendReceipt({ id, pay_token: t.pay_token, brand_name: t.brand_name }, body.data.contact, body.data.lang);
+    if (error) return reply.status(error === 'contact' ? 400 : 502).send({ error: error === 'contact' ? 'receipt_contact_invalid' : 'receipt_not_sent' });
+    return { sent: true };
+  });
+
+  /** Sends the receipt link to an email address or a phone number; null when sent. */
+  async function sendReceipt(t: { id: string; pay_token: string; brand_name: string | null }, to: string, l: 'fr' | 'en'): Promise<'contact' | 'send' | null> {
+    const url = `${base()}/${t.pay_token}${l === 'en' ? '?lang=en' : ''}`;
+    const text = l === 'en' ? `Your ${t.brand_name ?? 'TransPo'} taxi receipt: ${url}` : `Votre reçu de taxi ${t.brand_name ?? 'TransPo'} : ${url}`;
+    try {
+      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to) && to.length <= 200) {
+        if (!deps.email) throw new Error('email not configured');
+        await deps.email.send(to, l === 'en' ? 'Your taxi receipt' : 'Votre reçu de taxi', text);
+        await db.query(`UPDATE trips SET receipt_contact = $2 WHERE id = $1`, [t.id, { email: to }]);
+      } else {
+        const phone = toE164(to);
+        if (!/^\+\d{10,15}$/.test(phone)) return 'contact';
+        if (!deps.texts) throw new Error('texts not configured');
+        await deps.texts.send({ to: phone, body: text });
+        await db.query(`UPDATE trips SET receipt_contact = $2 WHERE id = $1`, [t.id, { phone }]);
+      }
+    } catch (e) {
+      app.log.warn(e, 'street hail receipt not sent');
+      return 'send';
+    }
+    return null;
+  }
 
   // ------------------------------------------------------------------ the pay page (public)
   async function byToken(token: string) {
@@ -300,26 +342,9 @@ export function registerStreetHail(app: FastifyInstance, deps: {
     const l = b.lang === 'en' ? 'en' : 'fr';
     const t = await byToken(token);
     if (!t || !t.payment_method) return reply.redirect(`/pay/${token}?lang=${l}`, 303);
-    const to = (b.contact ?? '').trim();
-    const url = `${base()}/${token}${l === 'en' ? '?lang=en' : ''}`;
     const back = `/pay/${token}?lang=${l}`;
-    const text = l === 'en' ? `Your ${t.brand_name ?? 'TransPo'} taxi receipt: ${url}` : `Votre reçu de taxi ${t.brand_name ?? 'TransPo'} : ${url}`;
-    try {
-      if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to) && to.length <= 200) {
-        if (!deps.email) throw new Error('email not configured');
-        await deps.email.send(to, l === 'en' ? 'Your taxi receipt' : 'Votre reçu de taxi', text);
-        await db.query(`UPDATE trips SET receipt_contact = $2 WHERE id = $1`, [t.id, { email: to }]);
-      } else {
-        const phone = toE164(to);
-        if (!phone) return reply.redirect(`${back}&error=contact`, 303);
-        if (!deps.texts) throw new Error('texts not configured');
-        await deps.texts.send({ to: phone, body: text });
-        await db.query(`UPDATE trips SET receipt_contact = $2 WHERE id = $1`, [t.id, { phone }]);
-      }
-    } catch (e) {
-      app.log.warn(e, 'street hail receipt not sent');
-      return reply.redirect(`${back}&error=send`, 303);
-    }
+    const error = await sendReceipt(t, (b.contact ?? '').trim(), l);
+    if (error) return reply.redirect(`${back}&error=${error}`, 303);
     return reply.redirect(`${back}&sent=1`, 303);
   });
 }
