@@ -40,6 +40,7 @@ function Gate() {
         <Stack.Screen name="inspection" options={{ gestureEnabled: true }} />
         {/* Pages opened from the Menu tab (Preferences also from Home), with a header and back button. */}
         <Stack.Screen name="preferences" options={page(s.prefsTitle)} />
+        <Stack.Screen name="rides" options={page(s.rides.title)} />
         <Stack.Screen name="vehicle" options={page(s.menuVehicle)} />
         <Stack.Screen name="documents" options={page(s.menuDocuments)} />
         <Stack.Screen name="payouts" options={page(s.menuPayouts)} />

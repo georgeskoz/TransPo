@@ -15,7 +15,10 @@ before launch; any change to the text or items must bump `INSPECTION_TEXT_VERSIO
 - It must be for the car currently on file (`drivers.current_vehicle_id`); a new car needs a new inspection.
 - Taxi only: parcel mode is never blocked.
 - A defect report blocks taxi until the driver certifies again without defects. Staff see it in the portal.
-- A driver must be offline or in parcel mode to sign (`go_offline_first`).
+- A driver can sign online or offline, but not during a taxi ride (`finish_ride_first`). A defect signed while online
+  ends taxi mode at once.
+- The driver app does not open the inspection by itself: GO (or switching to taxi) opens it when it is due, and
+  signing it goes online.
 - If a certification runs out during a shift, a job every 5 minutes moves the driver out of taxi mode
   (taxi → offline, both → parcel) once no taxi trip is under way. Dispatch stops offering taxi trips at once.
 

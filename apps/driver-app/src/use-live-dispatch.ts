@@ -10,6 +10,9 @@ import { clearTripMeter, feedTripMeter, setMeterRelay, startTripMeter, tripMeter
 /** chained: the driver has a passenger aboard; this ride comes right after that drop-off. */
 export interface LiveOffer { trip: LiveTrip; eta_sec: number; expires_at: number; timeout_sec: number; chained?: boolean }
 
+/** How long "The customer cancelled" and the like stay on the map. */
+const NOTICE_MS = 10_000;
+
 /**
  * Driver side of live dispatch: keeps the socket open, streams GPS while online or on a trip
  * (also in the background, see background-location.ts), and exposes the current offer and active trips.
@@ -19,6 +22,14 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
   const [trips, setTrips] = useState<LiveTrip[]>([]);
   const [connected, setConnected] = useState(false);
   const [notice, setNotice] = useState<'offerExpired' | 'offerCancelled' | 'offerTaken' | 'driverCancelledEnded' | 'driverCancelledRedispatched'>();
+  // News about an offer or a cancel, not a state: it goes away by itself (or on tap, or when going offline).
+  useEffect(() => {
+    if (!notice) return;
+    if (!online) { setNotice(undefined); return; }
+    const t = setTimeout(() => setNotice(undefined), NOTICE_MS);
+    return () => clearTimeout(t);
+  }, [notice, online]);
+  const clearNotice = useCallback(() => setNotice(undefined), []);
   // Trips just finished, waiting for the driver to rate the customer (or skip).
   const [toRate, setToRate] = useState<LiveTrip[]>([]);
   // Street hails just finished: the payment screen (QR code for card, Apple Pay, Google Pay; or cash).
@@ -180,5 +191,5 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
   const rated = useCallback((tripId: string) => setToRate((l) => l.filter((x) => x.id !== tripId)), []);
   const paid = useCallback((tripId: string) => setToPay((l) => l.filter((x) => x.id !== tripId)), []);
 
-  return { offer, trips, connected, notice, respond, advance, cancel, gps, toRate, rated, toPay, paid, position, refreshPosition };
+  return { offer, trips, connected, notice, clearNotice, respond, advance, cancel, gps, toRate, rated, toPay, paid, position, refreshPosition };
 }

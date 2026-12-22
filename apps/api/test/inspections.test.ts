@@ -152,11 +152,12 @@ describe.skipIf(!url)('daily vehicle inspection (PostGIS)', () => {
     expect((await form()).status).toBe('valid');
     expect((await post('/v1/drivers/me/mode', { mode: 'both' }, h.driver)).statusCode).toBe(200);
     expect((await get('/v1/admin/inspections', h.staff)).json().blocked.some((d: any) => d.driver_id === DRIVER)).toBe(false);
-    // Online for taxi: go offline (or parcel only) before the next inspection.
-    expect((await certifyInspection((o) => app.inject(o), h.driver)).json().error).toBe('go_offline_first');
+    // Online for taxi: renewing early is fine, and keeps the driver online for 24 more hours.
+    expect((await certifyInspection((o) => app.inject(o), h.driver)).statusCode).toBe(201);
+    expect((await db.query(`SELECT active_mode FROM drivers WHERE id = $1`, [DRIVER])).rows[0].active_mode).toBe('both');
     const history = (await get(`/v1/admin/drivers/${DRIVER}/inspections`, h.staff)).json();
     expect(history).toMatchObject({ required: true, status: 'valid' });
-    expect(history.history.map((x: any) => x.result)).toEqual(['passed', 'defects']);
+    expect(history.history.map((x: any) => x.result)).toEqual(['passed', 'passed', 'defects']);
   });
 
   it('keeps every record exactly as signed', async () => {

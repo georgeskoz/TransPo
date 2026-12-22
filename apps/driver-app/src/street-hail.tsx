@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Image, Keyboard, Pressable, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Image, Keyboard, Linking, Platform, Pressable, Text, TextInput, View } from 'react-native';
 import { Banner, Button, Field, colors } from '@transpo/ui';
 import { errorText, money, type LiveTrip, type Locale, type StreetHailPayment, type Strings, type TransPoClient } from '@transpo/client';
 import type { GeoPlace, LatLng, Suggestion } from '@transpo/geo';
@@ -9,8 +9,8 @@ import { parseCents } from './money-input';
 /**
  * After a street hail ends (the passenger has no TransPo account): the QR code of the pay page,
  * where they pick a tip and pay by card, Apple Pay or Google Pay; the screen turns to "Paid" by
- * itself. "They pay cash instead" closes the card page and records cash. After payment the same
- * code opens the receipt (they can have it sent by email or text).
+ * itself. "They pay cash instead" closes the card page and records cash. After payment, cash or
+ * card, the driver sends the receipt by email or text; the QR code is one tap away, not in the way.
  */
 export function StreetHailPay({ trip, api, s, locale, onDone }: { trip: LiveTrip; api: TransPoClient; s: Strings; locale: Locale; onDone: () => void }) {
   const [v, setV] = useState<StreetHailPayment>();
@@ -55,8 +55,7 @@ export function StreetHailPay({ trip, api, s, locale, onDone }: { trip: LiveTrip
             ✓ {v.status === 'paid_card' ? s.paidAmount(money(v.charged_cents ?? 0, locale)) : s.streetHailPaidCash(money(v.cash_collected_cents ?? v.charged_cents ?? 0, locale))}
           </Text>
           {v.status === 'paid_card' && v.tip_cents ? <Text style={{ textAlign: 'center', fontSize: 16 }}>{s.tipIncluded(money(v.tip_cents, locale))}</Text> : null}
-          <Text style={{ textAlign: 'center', color: colors.muted }}>{s.receiptQr}</Text>
-          <Qr uri={v.qr_png} label={s.receiptQr} />
+          <SendReceipt trip={trip} v={v} api={api} s={s} locale={locale} />
           <Button title={s.done} onPress={onDone} />
         </>
       ) : (
@@ -85,6 +84,54 @@ export function StreetHailPay({ trip, api, s, locale, onDone }: { trip: LiveTrip
         </>
       )}
       {error ? <Banner tone="danger" text={error} /> : null}
+    </View>
+  );
+}
+
+/**
+ * The receipt of a paid street hail, typed by the driver as the passenger says it: an email or a mobile
+ * number. When the server has no email or SMS service, the phone's own Mail or Messages opens, filled in.
+ */
+function SendReceipt({ trip, v, api, s, locale }: { trip: LiveTrip; v: StreetHailPayment; api: TransPoClient; s: Strings; locale: Locale }) {
+  const [to, setTo] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState<string>();
+  const [error, setError] = useState<string>();
+  const [qr, setQr] = useState(false);
+  const contact = to.trim();
+  const email = contact.includes('@');
+  const digits = contact.replace(/[^\d+]/g, '');
+  const valid = email ? /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact) : digits.replace('+', '').length >= 10;
+
+  async function send() {
+    setBusy(true); setError(undefined); setSent(undefined);
+    try {
+      if (email ? v.receipt_channels?.email : v.receipt_channels?.sms) {
+        await api.sendStreetHailReceipt(trip.id, contact, locale);
+        setSent(s.receiptSent(contact));
+      } else {
+        const body = encodeURIComponent(s.receiptMessage(`${v.receipt_url ?? v.pay_url}${locale === 'en' ? '?lang=en' : ''}`));
+        await Linking.openURL(email ? `mailto:${contact}?subject=${encodeURIComponent(s.receiptSubject)}&body=${body}`
+          : `sms:${digits}${Platform.OS === 'ios' ? '&' : '?'}body=${body}`);
+        setSent(s.receiptOpened);
+      }
+      setTo('');
+    } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
+  }
+
+  return (
+    <View style={{ gap: 8 }}>
+      <Field label={s.receiptContact} value={to} onChangeText={(x) => { setTo(x); setSent(undefined); }} keyboardType="email-address" autoCapitalize="none" autoCorrect={false} />
+      <Button title={s.receiptSend} onPress={() => { Keyboard.dismiss(); void send(); }} loading={busy} disabled={!valid} />
+      {sent ? <Banner text={sent} /> : null}
+      {error ? <Banner tone="danger" text={error} /> : null}
+      <Button variant="secondary" title={qr ? s.receiptHideQr : s.receiptShowQr} onPress={() => setQr(!qr)} />
+      {qr ? (
+        <>
+          <Text style={{ textAlign: 'center', color: colors.muted }}>{s.receiptQr}</Text>
+          <Qr uri={v.qr_png} label={s.receiptQr} />
+        </>
+      ) : null}
     </View>
   );
 }

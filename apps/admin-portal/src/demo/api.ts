@@ -3,7 +3,7 @@
  * the network, so every page works the same way it will against the real server. Changes (approve a
  * driver, edit a fee, refund) last until the page is reloaded.
  */
-import type { AdminDriverProfile, AdminOperators, OperatorSettings, AdminTripPayments, OpsReport, PlatformFeeReport, QuebecBillingStatus, QuebecReport, QuebecReportKind, Receipt } from "@transpo/client";
+import type { AdminTripReport, AdminDriverProfile, AdminOperators, OperatorSettings, AdminTripPayments, OpsReport, PlatformFeeReport, QuebecBillingStatus, QuebecReport, QuebecReportKind, Receipt } from "@transpo/client";
 import { DEMO_STRIPE_ACCOUNTS, accountingRoute } from "./accounting";
 import { inspectionRoute } from "./inspections";
 import { changes, drivers, markets, permitPicture, permits, riders, STAFF_NAME, tariffs, trips, vehicles, type DemoTrip } from "./data";
@@ -26,6 +26,30 @@ function demoOperators(): AdminOperators {
 const ok = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const fail = (status: number, error: string, extra: Json = {}) => ok({ error, ...extra }, status);
 const later = () => new Promise((r) => setTimeout(r, 120 + Math.random() * 180));
+
+/** Driver photos added in demo mode. */
+const demoPhotos = new Map<string, string | null>();
+/** Ride reports, from the latest finished trips. */
+let reportList: AdminTripReport[] | undefined;
+function demoReports(): AdminTripReport[] {
+  const samples = [
+    { reported_by: "rider" as const, category: "behaviour" as const, status: "open" as const, message: "Le chauffeur parlait au téléphone pendant toute la course.", staff_note: null },
+    { reported_by: "driver" as const, category: "damage" as const, status: "open" as const, message: "Café renversé sur la banquette arrière.", staff_note: null },
+    { reported_by: "rider" as const, category: "lost_item" as const, status: "in_review" as const, message: "J’ai oublié un parapluie noir.", staff_note: "Chauffeur appelé, il vérifie." },
+    { reported_by: "rider" as const, category: "fare" as const, status: "resolved" as const, message: null, staff_note: "Compteur vérifié, prix exact." },
+  ];
+  reportList ??= trips.filter((t) => t.status === "completed" && t.driver_id).slice(0, samples.length).map((t, i) => {
+    const d = drivers.find((x) => x.id === t.driver_id);
+    const s = samples[i]!;
+    return {
+      id: `report-${i + 1}`, trip_id: t.id, ...s, handled_at: s.staff_note ? t.completed_at : null, handled_by_name: s.staff_note ? STAFF_NAME : null, created_at: t.completed_at ?? t.requested_at,
+      service_type: t.service_type, trip_status: t.status, requested_at: t.requested_at, pickup_address: t.pickup_address, dropoff_address: t.dropoff_address,
+      driver_id: t.driver_id, driver_number: d?.fleet_number ?? null, driver_name: t.driver_name, driver_phone: d?.phone ?? null,
+      rider_id: t.rider_id, rider_name: t.rider_name, rider_phone: riders.find((x) => x.id === t.rider_id)?.phone ?? null,
+    };
+  });
+  return reportList;
+}
 
 let staffEmail = "demo@transpo.site";
 /** Accounts disabled in this demo session (user id -> when). */
@@ -517,13 +541,16 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
     const done30 = done.length;
     const byDriverRecent = mine.filter((t) => t.status === "cancelled" && t.cancel_reason_by === "driver" && Date.parse(t.requested_at) > Date.now() - 30 * day).length;
     return ok({
-      driver: { ...base, user_id: userId, email: null, locale: n % 5 === 3 ? "en-CA" : "fr-CA", disabled_at: disabledUsers.get(userId) ?? null, gst_hst_number: d.tax_remitter === "driver" ? "765432109 RT0001" : null, qst_number: d.tax_remitter === "driver" ? "1098765432 TQ0001" : null, licence_file_number: vehicles.find((v) => v.driver_id === d.id)?.licence_file_number ?? null, registered_at: d.status === "approved" ? d.created_at : null, struck_off_at: null, home_jurisdiction: market, can_deliver_parcel: true, conditions_verified_at: d.status === "approved" ? d.created_at : null, last_seen_at: d.online ? ago(0, 0.1) : ago(1 + (n % 3), 5) },
+      driver: { ...base, photo_url: demoPhotos.get(d.id) ?? null, user_id: userId, email: null, locale: n % 5 === 3 ? "en-CA" : "fr-CA", disabled_at: disabledUsers.get(userId) ?? null, gst_hst_number: d.tax_remitter === "driver" ? "765432109 RT0001" : null, qst_number: d.tax_remitter === "driver" ? "1098765432 TQ0001" : null, licence_file_number: vehicles.find((v) => v.driver_id === d.id)?.licence_file_number ?? null, registered_at: d.status === "approved" ? d.created_at : null, struck_off_at: null, home_jurisdiction: market, can_deliver_parcel: true, conditions_verified_at: d.status === "approved" ? d.created_at : null, last_seen_at: d.online ? ago(0, 0.1) : ago(1 + (n % 3), 5) },
       documents: docs, vehicle: car ? { ...car, conditions_verified_at: car.registered_at, created_at: d.created_at } : null,
       stats: { completed: mine.filter((t) => t.status === "completed").length, completed_30d: done30, cancelled_30d: cancelledRecent, charged_30d_cents: done.reduce((a, t) => a + t.charged_cents!, 0), fee_30d_cents: done.reduce((a, t) => a + t.fee_cents, 0), last_trip_at: mine[0]?.requested_at ?? null,
         cancelled_by_rider_30d: cancelledRecent - byDriverRecent, cancelled_by_driver_30d: byDriverRecent, cancelled_by_staff_30d: 0, taxi_completed: mine.filter((t) => t.status === "completed" && t.service_type === "taxi").length, parcel_completed: mine.filter((t) => t.status === "completed" && t.service_type === "parcel").length,
         tips_30d_cents: done.reduce((a, t) => a + t.tip_cents, 0), distance_30d_m: done.reduce((a, t) => a + t.distance_m, 0), first_trip_at: mine[mine.length - 1]?.requested_at ?? null,
         cancellation_rate: done30 + cancelledRecent ? cancelledRecent / (done30 + cancelledRecent) : null },
-      offers: { offered, accepted, declined, missed: offered - accepted - declined, acceptance_rate: offered ? accepted / offered : null },
+      offers: { offered, accepted, declined, missed: offered - accepted - declined, acceptance_rate: offered ? accepted / offered : null,
+        recent_missed: trips.filter((t) => t.driver_id !== d.id).slice(0, Math.min(5, offered - accepted)).map((t, i) => ({
+          trip_id: t.id, result: i % 3 ? "timeout" as const : "declined" as const, offered_at: t.requested_at, service_type: t.service_type,
+          pickup_address: t.pickup_address, dropoff_address: t.dropoff_address, distance_m: t.distance_m, estimate_cents: t.estimate_cents })) },
       rating: { average: avg, count: rated.length, average_30d: avg, average_recent: flag.average, low: flag.low, count_30d: rated.filter((r) => Date.parse(r.t.requested_at) > Date.now() - 30 * day).length, by_stars: by,
         comments: rated.slice(0, 4).map((r, i) => ({ trip_id: r.t.id, stars: r.stars, comment: comments[(i + n) % comments.length]!, created_at: r.t.completed_at ?? r.t.requested_at })).filter((_, i) => i < 2 + (n % 2)) },
       online: d.status === "approved" ? { online_7d_s: (18 + (n % 5) * 4) * 3600 + 1500, online_30d_s: (80 + n * 3) * 3600, shifts_30d: 18 + (n % 6), last_shift_at: ago(0, 3), on_shift: d.online } : { online_7d_s: 0, online_30d_s: 0, shifts_30d: 0, last_shift_at: null, on_shift: false },
@@ -588,6 +615,23 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
       const { vehicle: _v, market: _m, online: _o, ...rest } = d;
       return { ...rest, rating: driverRating(d), taxi_trips: done(d.id, "taxi"), parcel_trips: done(d.id, "parcel") };
     }));
+  }
+  if (p === "/v1/admin/trip-reports") {
+    const want = q.get("status") ?? "active";
+    const all = demoReports();
+    return ok({ reports: all.filter((r) => want === "all" || (want === "resolved") === (r.status === "resolved")), open: all.filter((r) => r.status === "open").length });
+  }
+  if ((m = /^\/v1\/admin\/trip-reports\/([^/]+)$/.exec(p))) {
+    const r = demoReports().find((y) => y.id === m![1]); if (!r) return fail(404, "report_not_found");
+    if (body.status) r.status = body.status as typeof r.status;
+    if ("note" in body) r.staff_note = (body.note as string | null) || null;
+    r.handled_at = new Date().toISOString(); r.handled_by_name = "Démo";
+    return ok({ id: r.id, status: r.status, staff_note: r.staff_note, handled_at: r.handled_at });
+  }
+  if ((m = /^\/v1\/admin\/drivers\/([^/]+)\/photo$/.exec(p))) {
+    const url = body.image ? `data:image/jpeg;base64,${body.image as string}` : null;
+    demoPhotos.set(m[1]!, url);
+    return ok({ photo_url: url });
   }
   if (p === "/v1/admin/ratings") {
     const lowDrivers = drivers.map((d) => ({ d, r: driverRating(d) })).filter((x) => x.r.low)

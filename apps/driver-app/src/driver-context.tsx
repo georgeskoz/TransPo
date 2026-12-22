@@ -32,6 +32,12 @@ interface Ctx {
   /** Kind of work picked in Preferences (or last used): what "GO" goes online as. Kept on this phone. */
   workMode: Exclude<DriverMode, 'offline'> | undefined;
   setWorkMode: (m: Exclude<DriverMode, 'offline'>) => void;
+  /** Set when an inspection opened by "GO" was just certified: Home then goes online as this, and clears it. */
+  goOnlineAs: Exclude<DriverMode, 'offline'> | undefined;
+  setGoOnlineAs: (m: Exclude<DriverMode, 'offline'> | undefined) => void;
+  /** Preferences: the screen stays on while online (default). Kept on this phone. */
+  keepAwake: boolean;
+  setKeepAwake: (on: boolean) => void;
 }
 
 const DriverContext = createContext<Ctx | null>(null);
@@ -52,6 +58,11 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
     workStore.load().then((v) => { if (v === 'taxi' || v === 'parcel' || v === 'both') setWorkModeState((x) => x ?? v); }).catch(() => undefined);
   }, [workStore]);
   const setWorkMode = useCallback((m: Exclude<DriverMode, 'offline'>) => { setWorkModeState(m); void workStore.save(m).catch(() => undefined); }, [workStore]);
+  const [goOnlineAs, setGoOnlineAs] = useState<Exclude<DriverMode, 'offline'>>();
+  const awakeStore = useMemo(() => valueStore('transpo.driver.keepawake'), []);
+  const [keepAwake, setKeepAwakeState] = useState(true);
+  useEffect(() => { awakeStore.load().then((v) => { if (v === 'off') setKeepAwakeState(false); }).catch(() => undefined); }, [awakeStore]);
+  const setKeepAwake = useCallback((on: boolean) => { setKeepAwakeState(on); void awakeStore.save(on ? 'on' : 'off').catch(() => undefined); }, [awakeStore]);
   const geo = useMemo(() => createGeoProvider({
     provider: process.env.EXPO_PUBLIC_API_URL ? 'api' : process.env.EXPO_PUBLIC_MAP_PROVIDER,
     apiUrl: process.env.EXPO_PUBLIC_API_URL,
@@ -83,8 +94,8 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<Ctx>(() => ({
     locale, setLocale, s: t(locale), api, geo, account, setAccount, setup, driver, refresh, setDriver,
     signOut: async () => { await stopTracking(); await api.auth.signOut(); },
-    pushState, workMode, setWorkMode,
-  }), [locale, api, geo, account, setup, driver, refresh, pushState, workMode, setWorkMode]);
+    pushState, workMode, setWorkMode, goOnlineAs, setGoOnlineAs, keepAwake, setKeepAwake,
+  }), [locale, api, geo, account, setup, driver, refresh, pushState, workMode, setWorkMode, goOnlineAs, keepAwake, setKeepAwake]);
   return <DriverContext.Provider value={value}>{children}</DriverContext.Provider>;
 }
 

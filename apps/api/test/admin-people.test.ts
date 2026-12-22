@@ -286,7 +286,7 @@ describe.skipIf(!url)('admin people tools (PostGIS)', () => {
     expect((await call('DELETE', `/v1/admin/staff/${add.user_id}`, h.admin)).json()).toEqual({ ok: true });
     expect((await call('DELETE', `/v1/admin/staff/${add.user_id}`, h.admin)).statusCode).toBe(404);
     expect((await login('Typed by Georges 99')).json().error).toBe('invalid_credentials');
-  });
+  }, 20_000); // password hashing is slow on purpose
 
   it('locks a staff account after 5 wrong passwords until a super admin resets it, and limits each address', async () => {
     const add = (await call('POST', '/v1/admin/staff', h.admin, { username: 'lock.test', email: EMAIL.added, staff_role: 'reviewer' })).json();
@@ -311,7 +311,7 @@ describe.skipIf(!url)('admin people tools (PostGIS)', () => {
     await db.query(`INSERT INTO staff_login_attempts (email, ip, ok) SELECT 'x@transpo.test', '10.9.8.8', false FROM generate_series(1, 19)`);
     expect((await app.inject({ method: 'POST', url: '/v1/auth/staff/login', payload: { login: 'lock.test', password: reset.temporary_password }, remoteAddress: '10.9.8.8' })).statusCode).toBe(429);
     await db.query(`DELETE FROM staff_login_attempts WHERE ip IN ('10.9.8.7', '10.9.8.8')`);
-  });
+  }, 20_000); // password hashing is slow on purpose
 
   it('finance and dispatch staff only reach their part of the portal', async () => {
     const make = async (username: string, staff_role: string) => {

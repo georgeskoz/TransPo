@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Linking, Pressable, Text, View } from 'react-native';
-import { Banner, Button, CancelReasonPicker, Card, RatingBadge, colors } from '@transpo/ui';
+import { Banner, Button, CancelReasonPicker, Card, PersonPhoto, RatingBadge, ReportProblem, colors } from '@transpo/ui';
 import { driverNumber, errorText, km, money, riderReasonsFor, toPlace, type RiderCancelReason } from '@transpo/client';
 import { routeThrough, type LatLng } from '@transpo/geo';
 import { useApp } from './app-context';
@@ -121,13 +121,17 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
       ) : null}
       {etaMin != null && (status === 'in_progress' || status === 'picked_up') ? <Text style={{ color: colors.muted }}>{s.atDestinationIn} {etaMin} {s.minutes}</Text> : null}
       {trip?.driver_id && ON_THE_ROAD.includes(status) ? (
-        // Who is coming: name, roof-light number ("Pro Taxi #07"), car and plate.
+        // Who is coming: photo, name, driver ID (the roof-light number), car and plate.
         <View style={{ backgroundColor: colors.bg, borderRadius: 12, padding: 12, gap: 4 }}>
           <Text style={{ color: colors.muted, fontSize: 13 }}>{s.yourDriverIs}</Text>
-          <Text style={{ fontSize: 18, fontWeight: '800' }}>
-            {trip.driver?.first_name ?? ''}{trip.driver?.first_name && trip.driver_number != null && trip.service_type === 'taxi' ? ' · ' : ''}
-            {trip.driver_number != null && trip.service_type === 'taxi' ? `${brand.name} #${driverNumber(trip.driver_number)}` : ''}
-          </Text>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <PersonPhoto uri={api.mediaUrl(trip.driver?.photo_url)} name={trip.driver?.name ?? trip.driver?.first_name} size={84} />
+            <View style={{ flex: 1, gap: 2 }}>
+              <Text style={{ fontSize: 20, fontWeight: '800' }}>{trip.driver?.name ?? trip.driver?.first_name ?? ''}</Text>
+              {trip.driver_number != null ? <Text style={{ fontSize: 16, fontWeight: '700' }}>{s.driverId} #{driverNumber(trip.driver_number)}</Text> : null}
+              {trip.service_type === 'taxi' ? <Text style={{ color: colors.muted }}>{brand.name}</Text> : null}
+            </View>
+          </View>
           {car ? <Text style={{ fontSize: 15 }}>{[car.colour, car.make, car.model].filter(Boolean).join(' ')}</Text> : null}
           {car ? (
             <View style={{ alignSelf: 'flex-start', borderWidth: 2, borderColor: colors.ink, borderRadius: 6, paddingHorizontal: 10, paddingVertical: 2 }} accessibilityLabel={`${s.vehiclePlate} ${car.plate}`}>
@@ -184,6 +188,7 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
           </View>
         ) : <Text style={{ color: colors.muted }}>{s.meterRunning} · {s.estimate} {money(destEstimate ?? trip.total_cents, locale)}</Text>
       ) : null}
+      {status === 'in_progress' && trip?.driver_id ? <ReportProblem api={api} s={s} locale={locale} role="rider" tripId={id} /> : null}
       {canChangeDest && trip ? (
         <View style={{ gap: 6 }}>
           <Text style={{ color: colors.muted }}>{s.to} · {trip.dropoff_address ?? `${trip.dropoff.lat.toFixed(4)}, ${trip.dropoff.lng.toFixed(4)}`}</Text>
@@ -212,6 +217,7 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
           ) : <TripReceipt tripId={id} auto />}
           {!api.demo && trip.tip_allowed === false && trip.final_cents == null ? <Text style={{ color: colors.muted, textAlign: 'center' }}>{s.tipCashNote}</Text> : null}
           <RatePrompt tripId={id} />
+          <ReportProblem api={api} s={s} locale={locale} role="rider" tripId={id} />
           <Button variant="secondary" title={s.closeLabel} onPress={() => dismissTrip(id)} />
         </View>
       ) : null}

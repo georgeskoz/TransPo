@@ -80,7 +80,11 @@ export const TRACKING_GRACE_MS = 48 * 3600 * 1000;
 // ----------------------------------------------------------------------------- recipient texts
 
 export interface TextMessage { to: string; body: string }
-export interface TextSender { send(m: TextMessage): Promise<void> }
+export interface TextSender {
+  send(m: TextMessage): Promise<void>;
+  /** No SMS provider: messages are only written to the server log. */
+  logOnly?: boolean;
+}
 
 /** Twilio Programmable Messaging; null when not configured. */
 export function twilioTextSender(env = process.env, fetchImpl: typeof fetch = fetch): TextSender | null {
@@ -99,7 +103,7 @@ export function twilioTextSender(env = process.env, fetchImpl: typeof fetch = fe
 }
 
 export function textSenderFromEnv(env = process.env, log: (msg: string) => void = console.log): TextSender {
-  return twilioTextSender(env) ?? { async send(m) { log(`[sms] ${m.to}: ${m.body}`); } };
+  return twilioTextSender(env) ?? { logOnly: true, async send(m) { log(`[sms] ${m.to}: ${m.body}`); } };
 }
 
 /**

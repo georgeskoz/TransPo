@@ -391,6 +391,8 @@ export interface StreetHailPayment {
   /** QR code of pay_url, as a PNG data URL. */
   qr_png: string;
   receipt_url?: string;
+  /** What the server can send itself (missing from older servers). */
+  receipt_channels?: { email: boolean; sms: boolean };
   /** The passenger's last card attempt was declined. */
   last_attempt?: 'declined';
 }
@@ -712,6 +714,7 @@ export interface AdminDriverProfile {
     can_deliver_parcel?: boolean; conditions_verified_at?: string | null; last_seen_at?: string | null;
     /** Passenger seats declared (vans / 6+ seats); null = standard car. */
     passenger_seats?: number | null;
+    photo_url?: string | null;
   };
   /** null: identity documents are hidden from accounting and dispatch staff. */
   documents: { id: string; jurisdiction_code: string; permit_type: string; status: 'pending' | 'verified' | 'rejected' | 'expired' | 'superseded' | 'suspended'; issued_at?: string | null; expires_at: string | null; created_at: string; reviewed_at: string | null; review_note: string | null; has_document: boolean; reviewed_by?: string | null }[] | null;
@@ -726,7 +729,7 @@ export interface AdminDriverProfile {
   /** Cancels by reason: by this driver, and by riders on this driver's trips (30 days), plus the latest ones. */
   cancellations?: { by_driver_30d: Record<string, number>; by_rider_30d: Record<string, number>; by_driver_all: Record<string, number>; recent: TripCancellation[] };
   /** Trips offered over 30 days and the driver's answers. */
-  offers?: { offered: number; accepted: number; declined: number; missed: number; acceptance_rate: number | null };
+  offers?: { offered: number; accepted: number; declined: number; missed: number; acceptance_rate: number | null; recent_missed?: MissedOffer[] };
   /** average_recent: on the last 50 ratings; low: flagged for staff (under 4.0 with 5 or more). */
   rating?: { average: number | null; count: number; average_30d: number | null; count_30d: number; average_recent?: number | null; low?: boolean; by_stars: Record<string, number>; comments: { trip_id: string; stars: number; comment: string; created_at: string }[] };
   online?: { online_7d_s: number; online_30d_s: number; shifts_30d: number; last_shift_at: string | null; on_shift: boolean | null };
@@ -828,11 +831,53 @@ export interface EarningsTotals {
   fare_breakdown: { customer_cents: number; driver_cents: number; fee_cents: number; tax_cents: number; other_cents: number };
 }
 
+/** What a person can report about a ride. Staff read it; the other side is never told. */
+export const REPORT_CATEGORIES = {
+  rider: ['behaviour', 'safety', 'fare', 'lost_item', 'other'],
+  driver: ['behaviour', 'safety', 'fare', 'damage', 'other'],
+} as const;
+export type ReportCategory = (typeof REPORT_CATEGORIES)['rider' | 'driver'][number];
+export type ReportStatus = 'open' | 'in_review' | 'resolved';
+/** The caller's own latest report on a ride. */
+export interface TripReportState { category: ReportCategory; status: ReportStatus; created_at: string }
+
+/** GET /v1/me/trips: one past ride or delivery of the rider. */
+export interface RiderTripItem {
+  id: string; service_type: 'taxi' | 'parcel'; status: 'completed' | 'cancelled' | 'unfulfilled'; ended_at: string;
+  cancelled_by: 'rider' | 'driver' | 'staff' | 'system' | null;
+  pickup_address: string | null; dropoff_address: string | null; distance_m: number;
+  payment_method: 'card' | 'cash' | 'invoice' | null; tip_cents: number;
+  /** null = nothing charged. */
+  fare_cents: number | null;
+  driver: { name: string | null; number: number | null; vehicle: { make: string; model: string; colour: string | null; plate: string } | null } | null;
+  report: TripReportState | null;
+}
+
+/** A ride offered to the driver that they let go (timeout) or declined. */
+export interface MissedOffer {
+  trip_id: string; result: 'timeout' | 'declined'; offered_at: string; service_type: 'taxi' | 'parcel';
+  pickup_address: string | null; dropoff_address: string | null; distance_m: number; estimate_cents: number | null;
+}
+
+/** GET /v1/admin/trip-reports */
+export interface AdminTripReport {
+  id: string; trip_id: string; reported_by: 'rider' | 'driver'; category: ReportCategory; message: string | null; status: ReportStatus;
+  staff_note: string | null; handled_at: string | null; handled_by_name: string | null; created_at: string;
+  service_type: 'taxi' | 'parcel'; trip_status: TripStatusName; requested_at: string; pickup_address: string | null; dropoff_address: string | null;
+  driver_id: string | null; driver_number: number | null; driver_name: string | null; driver_phone: string | null;
+  rider_id: string | null; rider_name: string | null; rider_phone: string | null;
+}
+
 /** Driver Earnings tab: one finished trip and what it paid the driver (card = Stripe transfers, tips included). */
 export interface DriverTripItem {
   id: string; service_type: 'taxi' | 'parcel'; status: 'completed' | 'cancelled'; ended_at: string;
   pickup_address: string | null; dropoff_address: string | null; distance_m: number; tip_cents: number;
   payment_method: string | null; card_cents: number; cash_cents: number;
+  /** Below: null or missing from older servers. fare_cents = what the customer paid (null = nothing charged). */
+  fare_cents?: number | null; rider_first_name?: string | null; street_hail?: boolean;
+  cancelled_by?: 'rider' | 'driver' | 'staff' | 'system' | null; cancel_reason?: CancelReason | null;
+  /** The driver's latest report on this ride. */
+  report?: TripReportState | null;
 }
 /** Driver Earnings tab: the last 7 days (oldest first, YYYY-MM-DD local) and the latest trips. */
 export interface DriverTrips { days: { day: string; trips: number; card_cents: number; cash_cents: number }[]; trips: DriverTripItem[] }
@@ -873,6 +918,8 @@ export interface DriverProfile {
   accept_cash?: boolean;
   /** Preferences: lowest customer average this driver takes trips from (null = everyone). */
   min_rider_rating?: number | null;
+  /** The driver's photo, set by the office (see mediaUrl); null = none yet. */
+  photo_url?: string | null;
 }
 
 /** Minimum customer ratings a driver may pick in Preferences (null = everyone). */
@@ -1020,6 +1067,8 @@ export interface Account {
   /** Staff signed in with a temporary password: the portal only lets them choose their own. */
   must_change_password?: boolean | null;
   driver_id: string | null;
+  /** This person drives: only staff can change their name. */
+  name_locked?: boolean;
   /** Confirmed with a code. A confirmed email is what lets the person recover the account without their phone. */
   phone_verified?: boolean;
   email_verified?: boolean;
@@ -1409,6 +1458,32 @@ export function createClient(opts: ClientOptions = {}) {
       return demo ? Promise.resolve({ trip_id: id, stars, comment: comment ?? null, created_at: new Date().toISOString() })
         : call(`/v1/trips/${id}/rating`, { method: 'POST', body: JSON.stringify(comment ? { stars, comment } : { stars }) });
     },
+    /** Rider: past rides and deliveries, newest first (before = ISO time, to load older ones). */
+    myTrips(opts: { limit?: number; before?: string } = {}): Promise<{ trips: RiderTripItem[] }> {
+      if (demo) return Promise.resolve({ trips: [] });
+      const q = new URLSearchParams();
+      if (opts.limit) q.set('limit', String(opts.limit));
+      if (opts.before) q.set('before', opts.before);
+      return call(`/v1/me/trips?${q}`);
+    },
+    /** Driver: rides offered in the last 30 days that they didn't take. */
+    missedOffers(): Promise<{ days: number; offers: MissedOffer[] }> {
+      if (demo) {
+        return Promise.resolve({ days: 30, offers: [
+          { trip_id: 'demo-m1', result: 'timeout', offered_at: new Date(Date.now() - 5_400_000).toISOString(), service_type: 'taxi', pickup_address: '85 rue Bellehumeur, Gatineau', dropoff_address: '1 boul. du Casino, Gatineau', distance_m: 7100, estimate_cents: 2240 },
+        ] });
+      }
+      return call('/v1/drivers/me/missed-offers');
+    },
+    /** Rider: report the driver; driver: report the customer. Goes to staff only. */
+    reportTrip(id: string, category: ReportCategory, message?: string): Promise<{ id: string } & TripReportState> {
+      if (demo) return Promise.resolve({ id: `demo-report-${id}`, category, status: 'open', created_at: new Date().toISOString() });
+      return call(`/v1/trips/${id}/report`, { method: 'POST', body: JSON.stringify({ category, ...(message ? { message } : {}) }) });
+    },
+    /** A file link from the API as an absolute URL (the local file store gives paths on the API). */
+    mediaUrl(url: string | null | undefined): string | null {
+      return url ? (url.startsWith('/') ? `${base ?? ''}${url}` : url) : null;
+    },
     /** Your own average: as a customer in the rider app, as a driver in the driver app (null until 3 ratings). */
     myRating(): Promise<PublicRating> {
       return demo ? Promise.resolve({ average: 4.9, count: 27 }) : call('/v1/me/rating');
@@ -1475,6 +1550,10 @@ export function createClient(opts: ClientOptions = {}) {
     /** Driver: the passenger paid cash after all (closes the card page). */
     streetHailCash(id: string, collectedCents?: number): Promise<StreetHailPayment> {
       return call(`/v1/trips/${id}/street-hail/cash`, { method: 'POST', body: JSON.stringify(collectedCents != null ? { collected_cents: collectedCents } : {}) });
+    },
+    /** Driver: sends the paid street hail's receipt to an email address or a mobile number. */
+    sendStreetHailReceipt(id: string, contact: string, lang: 'fr' | 'en'): Promise<{ sent: true }> {
+      return call(`/v1/trips/${id}/street-hail/receipt`, { method: 'POST', body: JSON.stringify({ contact, lang }) });
     },
     /** Courier: upload the doorstep photo for a parcel being carried; pass the key to updateTripStatus. */
     async uploadProofPhoto(tripId: string, file: LocalFile): Promise<{ storage_key: string }> {
@@ -1602,7 +1681,7 @@ export function createClient(opts: ClientOptions = {}) {
     },
     /** Driver: sign the certification (or a defect report). Only while offline or in parcel mode. */
     signInspection(b: InspectionSubmission): Promise<InspectionSigned> {
-      if (demo) return Promise.resolve().then(() => demoInspection.sign(b, demoDriver.active_mode));
+      if (demo) return Promise.resolve().then(() => demoInspection.sign(b));
       return call('/v1/drivers/me/inspection', { method: 'POST', body: JSON.stringify(b) });
     },
     /** Driver: the car on the répondant's register (needed for Quebec rides) and the licence file number. */
@@ -1727,6 +1806,13 @@ export function createClient(opts: ClientOptions = {}) {
       drivers: (status?: DriverAccountStatus): Promise<AdminDriver[]> => call(`/v1/admin/drivers${status ? `?status=${status}` : ''}`),
       /** Drivers and customers with a low average, and recent 1-2 star ratings both ways. */
       ratings: () => call<AdminRatings>('/v1/admin/ratings'),
+      /** Reports about rides, from riders and drivers. active = open and in review. */
+      tripReports: (status: 'active' | 'resolved' | 'all' = 'active') => call<{ reports: AdminTripReport[]; open: number }>(`/v1/admin/trip-reports?status=${status}`),
+      updateTripReport: (id: string, patch: { status?: ReportStatus; note?: string | null }) =>
+        call<{ id: string; status: ReportStatus; staff_note: string | null; handled_at: string }>(`/v1/admin/trip-reports/${id}`, { method: 'PATCH', body: JSON.stringify(patch) }),
+      /** The driver's photo riders see (admins only): base64 JPEG, or null to remove it. */
+      setDriverPhoto: (id: string, image: string | null) =>
+        call<{ photo_url: string | null }>(`/v1/admin/drivers/${id}/photo`, image ? { method: 'PUT', body: JSON.stringify({ image }) } : { method: 'DELETE', body: '{}' }),
       /** One driver: account, documents, car, trips and money over 30 days. */
       driver: (id: string) => call<AdminDriverProfile>(`/v1/admin/drivers/${id}`),
       /** Blocks sign-in and ends every session of this person (admins only). */

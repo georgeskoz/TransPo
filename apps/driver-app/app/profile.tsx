@@ -1,34 +1,24 @@
-import { useState } from 'react';
+import { Text, View } from 'react-native';
 import { router } from 'expo-router';
 import { LegalLinks } from '@transpo/ui/src/legal';
 import { driverNumber, legalPath } from '@transpo/client';
-import { Banner, Button, Card, ContactSettings, DeleteAccount, MyRating, Field, Label, Row, Screen, Segmented } from '@transpo/ui';
+import { Button, Card, ContactSettings, DeleteAccount, MyRating, Label, PersonPhoto, Row, Screen, Segmented, colors } from '@transpo/ui';
 import { stopTracking } from '@/src/background-location';
 import { useDriver } from '@/src/driver-context';
 
+/** Profile: the name and photo are read-only (riders see them; only staff change them, in the portal). */
 export default function AccountScreen() {
   const { s, locale, setLocale, api, account, setAccount, driver, signOut } = useDriver();
-  const [name, setName] = useState(account?.full_name ?? '');
-  const [saved, setSaved] = useState(false);
-  const [busy, setBusy] = useState(false);
-
-  async function save(next: { full_name?: string; locale?: 'fr-CA' | 'en-CA' }) {
-    setBusy(true);
-    try {
-      const r = await api.auth.updateProfile(next);
-      setAccount(r.user);
-      setSaved(true);
-    } finally { setBusy(false); }
-  }
-
   return (
     <Screen>
       <Card>
+        <View style={{ alignItems: 'center', gap: 8 }}>
+          <PersonPhoto uri={api.mediaUrl(driver?.photo_url)} name={account?.full_name} size={96} />
+          <Text style={{ fontSize: 20, fontWeight: '800', color: colors.ink }}>{account?.full_name ?? '—'}</Text>
+        </View>
         {driver?.fleet_number != null ? <Row label={s.driverId} value={`#${driverNumber(driver.fleet_number)}`} /> : null}
         {driver ? <Row label={s.status} value={s[driver.status]} /> : null}
-        <Field label={s.yourName} value={name} onChangeText={(v) => { setName(v); setSaved(false); }} autoComplete="name" />
-        <Button title={s.save} onPress={() => save({ full_name: name.trim() })} loading={busy} disabled={!name.trim()} />
-        {saved ? <Banner text={s.saved} /> : null}
+        <Text style={{ color: colors.muted }}>{s.nameLocked}{driver && !driver.photo_url ? ` ${s.photoMissing}` : ''}</Text>
       </Card>
       <MyRating api={api} s={s} locale={locale} />
       {account ? <ContactSettings api={api} s={s} locale={locale === 'en' ? 'en-CA' : 'fr-CA'} account={account} onChanged={setAccount} /> : null}

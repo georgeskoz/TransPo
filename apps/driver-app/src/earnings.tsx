@@ -2,8 +2,9 @@ import { useCallback, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Banner, Button, Card, Label, Row, Segmented, colors } from '@transpo/ui';
-import { errorText, km, money, type DriverEarnings, type DriverTripItem, type DriverTrips, type EarningsTotals } from '@transpo/client';
+import { errorText, money, type DriverEarnings, type DriverTrips, type EarningsTotals } from '@transpo/client';
 import { useDriver } from './driver-context';
+import { RideLine } from './ride-line';
 
 export type Period = 'today' | 'week' | 'month';
 
@@ -94,7 +95,7 @@ export function EarningsTab() {
       <Card>
         <Label>{s.recentTrips}</Label>
         {list && !list.trips.length ? <Text style={{ color: colors.muted }}>{s.noTripsYet}</Text> : null}
-        {list?.trips.map((t) => <TripLine key={t.id} t={t} />)}
+        {list?.trips.map((t) => <RideLine key={t.id} t={t} />)}
         {list && more && list.trips.length ? <Button variant="secondary" title={s.loadMore} onPress={loadMore} loading={busy} /> : null}
       </Card>
     </>
@@ -124,28 +125,6 @@ function WeekBars({ days }: { days: DriverTrips['days'] }) {
         ))}
       </View>
     </Card>
-  );
-}
-
-function TripLine({ t }: { t: DriverTripItem }) {
-  const { s, locale } = useDriver();
-  const taxi = t.service_type === 'taxi';
-  const when = new Date(t.ended_at).toLocaleString(locale === 'fr' ? 'fr-CA' : 'en-CA', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-  const paid = t.card_cents + t.cash_cents;
-  const cancelled = t.status === 'cancelled';
-  return (
-    <View style={{ flexDirection: 'row', gap: 10, paddingVertical: 10, borderTopWidth: 1, borderTopColor: colors.line }}>
-      <View style={{ width: 4, borderRadius: 2, backgroundColor: taxi ? colors.taxi : colors.parcel }} />
-      <View style={{ flex: 1, gap: 2 }}>
-        <Text style={{ fontWeight: '700' }}>{`${taxi ? s.taxi : s.parcel} · ${when}`}</Text>
-        {t.dropoff_address ? <Text style={{ color: colors.muted }} numberOfLines={1}>{t.dropoff_address}</Text> : null}
-        <Text style={{ color: colors.muted }}>
-          {cancelled ? s.tripCancelled : [t.distance_m > 0 ? km(t.distance_m, locale) : null, t.payment_method === 'cash' ? s.paidCash : s.paidCard,
-            t.tip_cents > 0 ? s.tipIncluded(money(t.tip_cents, locale)) : null].filter(Boolean).join(' · ')}
-        </Text>
-      </View>
-      <Text style={{ fontSize: 17, fontWeight: '800', color: cancelled && !paid ? colors.muted : colors.ink }}>{money(paid, locale)}</Text>
-    </View>
   );
 }
 

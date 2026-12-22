@@ -141,6 +141,8 @@ export async function deleteAccount(
     await client.query(`UPDATE trips SET passenger_name = NULL, passenger_phone = NULL, passenger_tracking_hash = NULL WHERE customer_id = $1 AND passenger_phone IS NOT NULL`, [userId]);
     // Their notes to drivers (free text).
     await client.query(`UPDATE trips SET rider_note = NULL WHERE customer_id = $1 AND rider_note IS NOT NULL`, [userId]);
+    // What they wrote when reporting a ride. The category and outcome stay for staff.
+    await client.query(`UPDATE trip_reports SET message = NULL WHERE reporter_id = $1 AND message IS NOT NULL`, [userId]);
     // GPS trails of their trips (rider or driver). Fares and distances stay on the trip rows.
     await client.query(
       `DELETE FROM trip_locations WHERE trip_id IN (SELECT id FROM trips WHERE customer_id = $1 OR driver_id = $2)`,
@@ -148,9 +150,11 @@ export async function deleteAccount(
 
     if (driverId) {
       // Driver side: off the road, documents and the data read from them, tax numbers, payout link.
+      const photo = (await client.query(`SELECT photo_storage_key AS key FROM drivers WHERE id = $1`, [driverId])).rows[0]?.key;
+      if (photo) storageKeys.push(photo);
       // Permit rows keep only type, place, dates and review outcome (licensing audit trail).
       await client.query(
-        `UPDATE drivers SET status = 'suspended', active_mode = 'offline', gst_hst_number = NULL, qst_number = NULL, deleted_at = $2,
+        `UPDATE drivers SET status = 'suspended', active_mode = 'offline', gst_hst_number = NULL, qst_number = NULL, photo_storage_key = NULL, deleted_at = $2,
                 -- Leaves the Quebec drivers register (kept until the purge, like the trips).
                 struck_off_at = COALESCE(struck_off_at, $2)
           WHERE id = $1`, [driverId, now]);

@@ -8,10 +8,11 @@ import { canOpen } from "./access";
 import { LangPill, useLang } from "./i18n";
 import { DEMO_MODE } from "../demo/mode";
 
-type IconName = "star" | "ledger" | "bank" | "map" | "key" | "home" | "trips" | "box" | "people" | "driver" | "doc" | "card" | "percent" | "shield" | "meter" | "gear" | "calendar";
+type IconName = "flag" | "star" | "ledger" | "bank" | "map" | "key" | "home" | "trips" | "box" | "people" | "driver" | "doc" | "card" | "percent" | "shield" | "meter" | "gear" | "calendar";
 
 /** Line icons (24px grid, stroke = currentColor). */
 const PATHS: Record<IconName, string> = {
+  flag: "M5 21V4M5 4h11l-2 4 2 4H5",
   calendar: "M4 6a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v14H4zM4 10h16M8 3v4M16 3v4M12 14v3l2 1",
   ledger: "M5 3h12a2 2 0 0 1 2 2v16H7a2 2 0 0 1-2-2zM5 19a2 2 0 0 1 2-2h12M9 7h6M9 11h6",
   bank: "M3 10l9-6 9 6M5 10v8M9.5 10v8M14.5 10v8M19 10v8M3 21h18",
@@ -51,12 +52,20 @@ function useWaiting(path: string) {
   return w;
 }
 
+/** New ride reports nobody has looked at yet, shown next to "Reports". */
+function useOpenReports(path: string) {
+  const [n, setN] = useState<number>();
+  useEffect(() => { adminClient().admin.tripReports().then((r) => setN(r.open)).catch(() => setN(undefined)); }, [path]);
+  return n;
+}
+
 function Nav({ onPick }: { onPick: () => void }) {
   const { t } = useLang();
   const n = t.nav, g = t.groups;
   const path = usePathname();
   const service = useSearchParams().get("s");
   const waiting = useWaiting(path);
+  const reports = useOpenReports(path);
   const role = useStaffRole();
   const all: { title: string; items: { href: string; label: string; icon: IconName; on: boolean; count?: number }[] }[] = [
     { title: g.ops, items: [
@@ -67,6 +76,7 @@ function Nav({ onPick }: { onPick: () => void }) {
       { href: "/trips?s=parcel", label: n.deliveries, icon: "box", on: path === "/trips" && service === "parcel" },
       { href: "/people", label: n.people, icon: "people", on: path === "/people" },
       { href: "/ratings", label: n.ratings, icon: "star", on: path === "/ratings" },
+      { href: "/reports", label: n.reports, icon: "flag", on: path === "/reports", count: reports },
     ] },
     { title: g.drivers, items: [
       { href: "/drivers", label: n.drivers, icon: "driver", on: path === "/drivers" || path === "/driver", count: waiting?.drivers },

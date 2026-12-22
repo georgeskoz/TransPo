@@ -14,7 +14,7 @@ import { requireDriver, requireRole } from './auth';
  * until the driver certifies again without defects. Records never change (database trigger).
  *
  *   GET  /v1/drivers/me/inspection             rule, status, latest record, checklist and certificate preview
- *   POST /v1/drivers/me/inspection             sign a certification or a defect report (offline or parcel mode only)
+ *   POST /v1/drivers/me/inspection             sign a certification or a defect report (any time except during a taxi ride)
  *   GET  /v1/admin/inspections                 drivers who can't take taxi rides for lack of a valid inspection, and recent defect reports
  *   GET  /v1/admin/inspections/:id             one record with the exact signed text
  *   POST /v1/admin/inspections/:id/review      staff note that a defect report was seen / handled
@@ -131,10 +131,10 @@ export function registerInspections(app: FastifyInstance, deps: {
     const s = await inspections.state(me.driverId);
     if (!s.vehicle) return reply.status(409).send({ error: 'vehicle_required', detail: 'Add your car before the inspection.' });
     if (!s.driver_name?.trim()) return reply.status(409).send({ error: 'name_required' });
-    const mode = (await db.query(`SELECT active_mode FROM drivers WHERE id = $1`, [me.driverId])).rows[0]?.active_mode;
-    if (mode === 'taxi' || mode === 'both') {
-      return reply.status(409).send({ error: 'go_offline_first', detail: 'Stop taking taxi rides before the inspection.' });
-    }
+    // Online is fine (renewing before the 24 hours run out), but not with a passenger or on the way to one.
+    const riding = await db.query(
+      `SELECT 1 FROM trips WHERE driver_id = $1 AND service_type = 'taxi' AND status IN ('matched', 'arrived', 'in_progress') LIMIT 1`, [me.driverId]);
+    if (riding.rowCount) return reply.status(409).send({ error: 'finish_ride_first', detail: 'Finish the taxi ride before the inspection.' });
     const applies = applicableItems(s.vehicle).map((i) => i.code);
     const items: Partial<Record<InspectionItemCode, InspectionItemStatus>> = {};
     for (const i of INSPECTION_ITEMS) {
@@ -217,14 +217,15 @@ export function registerInspections(app: FastifyInstance, deps: {
 /**
  * Drivers in taxi mode whose inspection is no longer valid (expired, or the market now requires one) leave
  * taxi mode once no taxi trip is under way: taxi -> offline, both -> parcel. Returns how many.
+ * With `driverId`, only that driver (a defect just reported while online).
  */
-export async function expireInspections(db: pg.Pool, after: (driverId: string, mode: 'offline' | 'parcel') => Promise<void>) {
+export async function expireInspections(db: pg.Pool, after: (driverId: string, mode: 'offline' | 'parcel') => Promise<void>, driverId?: string) {
   const { rows } = await db.query(
     `UPDATE drivers d SET active_mode = CASE WHEN d.active_mode = 'both' THEN 'parcel' ELSE 'offline' END
-      WHERE d.active_mode IN ('taxi', 'both') AND NOT driver_inspection_ok(d.id)
+      WHERE d.active_mode IN ('taxi', 'both') AND ($1::uuid IS NULL OR d.id = $1) AND NOT driver_inspection_ok(d.id)
         AND NOT EXISTS (SELECT 1 FROM trips t WHERE t.driver_id = d.id AND t.service_type = 'taxi'
                          AND t.status IN ('matched', 'arrived', 'in_progress'))
-      RETURNING d.id, d.active_mode`);
+      RETURNING d.id, d.active_mode`, [driverId ?? null]);
   for (const d of rows) await after(d.id, d.active_mode);
   return rows.length;
 }

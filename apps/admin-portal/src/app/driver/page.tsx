@@ -9,6 +9,7 @@ import { tag, useLang } from "../i18n";
 import { AccountActions } from "../people/account-actions";
 import { DriverInspectionsCard } from "../inspections/driver-card";
 import { ProfileEditor, VehicleEditor } from "./edit-forms";
+import { DriverPhoto } from "./photo";
 
 type Tab = "overview" | "trips" | "money" | "documents" | "inspection" | "history";
 
@@ -152,6 +153,7 @@ function DriverProfile() {
             <div className="card">
               <div className="card-head"><h2>{x.profile}</h2>
                 {p.can_edit && editing !== "profile" ? <button className="secondary" onClick={() => setEditing("profile")}>{x.edit.edit}</button> : null}</div>
+              <DriverPhoto driverId={d.id} name={d.full_name ?? ""} url={d.photo_url} canEdit={!!p.can_edit} onDone={(msg) => { setNotice(msg); load(); }} />
               {editing === "profile" ? <ProfileEditor p={p} onDone={edited} onCancel={() => setEditing(null)} /> : (
               <dl className="kv">
                 <dt>{x.driverId}</dt><dd>{d.fleet_number != null ? `#${driverNumber(d.fleet_number)}` : "—"}</dd>
@@ -257,6 +259,28 @@ function DriverProfile() {
                 </tr>
               ))}
               {(p.trips ?? []).length === 0 ? <tr><td colSpan={9}>{x.noTrips}</td></tr> : null}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+
+      {tab === "trips" && offers?.recent_missed ? (
+        <div className="card">
+          <div className="card-head"><h2>{x.missed.title}</h2></div>
+          <p className="sub" style={{ marginTop: 0 }}>{x.missed.hint}</p>
+          <table>
+            <thead><tr><th>{x.tripCols.date}</th><th>{x.tripCols.service}</th><th>{x.tripCols.route}</th><th>{x.missed.answer}</th><th>{x.missed.estimate}</th></tr></thead>
+            <tbody>
+              {offers.recent_missed.map((o) => (
+                <tr key={o.trip_id}>
+                  <td><Link href={`/trips?id=${o.trip_id}`}>{dateTime(o.offered_at)}</Link></td>
+                  <td><span className={`pill ${o.service_type}`}>{x.services[o.service_type]}</span></td>
+                  <td>{o.pickup_address ?? "—"}<br /><span className="sub">→ {o.dropoff_address ?? "—"}</span></td>
+                  <td>{o.result === "timeout" ? x.missed.timeout : x.missed.declined}</td>
+                  <td>{$(o.estimate_cents)}</td>
+                </tr>
+              ))}
+              {offers.recent_missed.length === 0 ? <tr><td colSpan={5}>{x.missed.none}</td></tr> : null}
             </tbody>
           </table>
         </div>

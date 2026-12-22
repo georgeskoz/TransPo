@@ -25,6 +25,8 @@ export interface ObjectInfo { size: number; content_type?: string }
 export interface ObjectStore {
   signUpload(key: string, contentType: string, ttlSeconds?: number): Promise<SignedUpload>;
   signDownload(key: string, ttlSeconds?: number): Promise<{ url: string; expires_at: string }>;
+  /** Stores a small file the API received itself (driver photos). */
+  put(key: string, data: Buffer, contentType: string): Promise<void>;
   /** null when the object does not exist. */
   head(key: string): Promise<ObjectInfo | null>;
   delete(key: string): Promise<void>;
@@ -68,6 +70,10 @@ export class S3ObjectStore implements ObjectStore {
   async signDownload(key: string, ttl = VIEW_TTL) {
     const cmd = new GetObjectCommand({ Bucket: this.bucket, Key: key, ResponseContentDisposition: 'inline', ResponseCacheControl: 'private, no-store' });
     return { url: await getSignedUrl(this.s3, cmd, { expiresIn: ttl }), expires_at: expiry(ttl) };
+  }
+
+  async put(key: string, data: Buffer, contentType: string) {
+    await this.s3.send(new PutObjectCommand({ Bucket: this.bucket, Key: key, Body: data, ContentType: contentType }));
   }
 
   async head(key: string): Promise<ObjectInfo | null> {

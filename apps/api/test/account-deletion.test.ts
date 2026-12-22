@@ -26,6 +26,7 @@ class MemoryStore implements ObjectStore {
   failOnce = new Set<string>();
   async signUpload() { return { url: '', method: 'PUT' as const, headers: {}, expires_at: '' }; }
   async signDownload() { return { url: '', expires_at: '' }; }
+  async put() {}
   async head() { return null; }
   async delete(key: string) {
     if (this.failOnce.delete(key)) throw new Error('bucket down');

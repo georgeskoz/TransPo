@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import { router, useFocusEffect } from 'expo-router';
+import { router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Banner, Button, Card, Field, Label, Row, Screen, Title, colors } from '@transpo/ui';
 import { Checkbox, TextLink } from '@transpo/ui/src/auth-parts';
@@ -13,10 +13,15 @@ type Answer = 'ok' | 'defect';
 /**
  * Pro Taxi daily vehicle inspection: the driver checks each item on the car on file, marks it OK or
  * defect, reads the statement (their name, today's date, the plate) and certifies. A certification opens
- * taxi mode for 24 hours; a defect report keeps the driver out of taxi until a new clean certification.
+ * taxi mode for 24 hours from signing; a defect report keeps the driver out of taxi until a new clean certification.
+ * Opened by "GO" (?go=taxi|both) when it is due: once certified, Home goes online by itself.
  */
 export default function InspectionScreen() {
-  const { api, s, locale, driver } = useDriver();
+  const { api, s, locale, setGoOnlineAs } = useDriver();
+  const params = useLocalSearchParams<{ go?: string }>();
+  const go = params.go === 'taxi' || params.go === 'both' ? params.go : undefined;
+  // Still valid: the checklist stays folded unless the driver wants to renew early.
+  const [again, setAgain] = useState(false);
   const x = s.insp;
   const insets = useSafeAreaInsets();
   const [form, setForm] = useState<InspectionForm | null>();
@@ -46,7 +51,6 @@ export default function InspectionScreen() {
   const skipped = form.items.filter((i) => !i.applies);
   const complete = items.every((i) => answers[i.code]);
   const defects = items.some((i) => answers[i.code] === 'defect');
-  const online = driver?.active_mode === 'taxi' || driver?.active_mode === 'both';
 
   async function sign() {
     if (!form) return;
@@ -55,6 +59,8 @@ export default function InspectionScreen() {
       const r = await api.signInspection({
         items: answers, defect_note: defects && note.trim() ? note.trim() : undefined, locale, text_version: form.text_version, certify: true,
       });
+      if (r.result === 'passed' && go) { setGoOnlineAs(go); goBack(); return; }
+      setAgain(false);
       setDone(r.result === 'passed' ? 'signed' : 'reported');
       setAnswers({}); setNote(''); setCertified(false);
       load();
@@ -70,7 +76,10 @@ export default function InspectionScreen() {
       {header}
       {done ? <Banner tone={done === 'signed' ? 'info' : 'warn'} text={x[done]} /> : null}
       {status ? <Banner tone={status.tone} text={status.text} /> : null}
-      {!form.vehicle ? null : (
+      {go && form.status !== 'valid' ? <Banner text={x.thenOnline} /> : null}
+      {form.status === 'valid' && !again ? (
+        <Button variant="secondary" title={x.again} onPress={() => { setDone(undefined); setAgain(true); }} />
+      ) : !form.vehicle ? null : (
         <>
           <Card>
             <Row label={x.driver} value={form.driver_name ?? '—'} />
@@ -78,8 +87,6 @@ export default function InspectionScreen() {
             <Row label={x.plate} value={form.vehicle.plate} strong />
             <Row label={x.vehicle} value={[form.vehicle.make, form.vehicle.model, form.vehicle.model_year].filter(Boolean).join(' ')} />
           </Card>
-
-          {online ? <Banner tone="warn" text={x.goOffline} /> : null}
 
           <Label>{x.checklist}</Label>
           <Card>
@@ -116,7 +123,7 @@ export default function InspectionScreen() {
           <Button
             title={defects ? x.signDefect : x.sign}
             variant={defects ? 'danger' : 'primary'}
-            disabled={!complete || !certified || online}
+            disabled={!complete || !certified}
             loading={busy}
             onPress={sign}
           />

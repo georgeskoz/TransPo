@@ -1,8 +1,10 @@
 import { useState } from 'react';
+import { router } from 'expo-router';
 import { Switch, Text, View } from 'react-native';
 import { Banner, Button, Card, Label, Screen, Segmented, colors } from '@transpo/ui';
 import { ApiError, MIN_RIDER_RATING_CHOICES, errorText, type DriverMode, type DriverPreferences } from '@transpo/client';
 import { useDriver } from '@/src/driver-context';
+import { needsInspection } from '@/src/inspection-status';
 
 type Work = Exclude<DriverMode, 'offline'>;
 const DEFAULT_MIN = 4.5;
@@ -12,7 +14,7 @@ const DEFAULT_MIN = 4.5;
  * online as; changed at once when online), accept cash, and a minimum customer rating that dispatch honours.
  */
 export default function PreferencesScreen() {
-  const { s, api, locale, driver, setDriver, workMode, setWorkMode } = useDriver();
+  const { s, api, locale, driver, setDriver, workMode, setWorkMode, keepAwake, setKeepAwake } = useDriver();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   if (!driver) return <Screen><Text>…</Text></Screen>;
@@ -34,6 +36,8 @@ export default function PreferencesScreen() {
       setDriver({ ...driver!, active_mode: r.active_mode });
       if (r.active_mode !== 'offline') setWorkMode(r.active_mode);
     } catch (e) {
+      // Inspection due: do it now, then the switch happens by itself.
+      if (needsInspection(e)) { router.push(`/inspection?go=${m}`); return; }
       setError(e instanceof ApiError && (e.code === 'taxi_not_permitted' || e.code === 'taxi_not_approved') ? s.prefsLockedTaxi : errorText(e, locale));
     } finally { setBusy(false); }
   }
@@ -83,6 +87,11 @@ export default function PreferencesScreen() {
             options={MIN_RIDER_RATING_CHOICES.map((n) => ({ value: n.toFixed(1), label: `${n.toLocaleString(locale === 'fr' ? 'fr-CA' : 'en-CA', { minimumFractionDigits: 1 })} ★` }))}
           />
         ) : null}
+      </Card>
+
+      <Card>
+        <Label>{s.prefsScreen}</Label>
+        <PrefSwitch title={s.prefsKeepAwake} hint={s.prefsKeepAwakeHint} value={keepAwake} onChange={setKeepAwake} />
       </Card>
 
       {error ? <Banner tone="danger" text={error} /> : null}

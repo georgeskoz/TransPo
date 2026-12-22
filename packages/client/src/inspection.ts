@@ -111,8 +111,7 @@ export class DemoInspection {
     };
   }
 
-  sign(b: InspectionSubmission, mode: string): InspectionSigned {
-    if (mode === 'taxi' || mode === 'both') throw this.fail(409, 'go_offline_first');
+  sign(b: InspectionSubmission): InspectionSigned {
     const applies = applicableItems(this.vehicle).map((i) => i.code);
     const items = {} as Record<InspectionItemCode, InspectionItemStatus>;
     for (const i of INSPECTION_ITEMS) {
