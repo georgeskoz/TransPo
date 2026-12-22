@@ -14,6 +14,11 @@ on:
         type: choice
         options: [both, rider, driver]
         default: both
+      mac:
+        description: Which GitHub Mac (pick Intel when no Apple silicon Mac is free; slower)
+        type: choice
+        options: [macos-latest, macos-26-intel]
+        default: macos-latest
 
 concurrency:
   group: ios-testflight-${{ github.ref }}-${{ inputs.app }}
@@ -22,8 +27,8 @@ concurrency:
 jobs:
   build:
     name: ${{ matrix.app }}
-    runs-on: macos-latest
-    timeout-minutes: 90
+    runs-on: ${{ inputs.mac }}
+    timeout-minutes: 120
     strategy:
       fail-fast: false
       matrix:
