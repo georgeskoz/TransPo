@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { applyTripMessage, createClient, demoBrand, mergeTrail, t, type Account, type Brand, type LiveTrip, type Locale, type RiderCancelReason, type Strings, type Trip, type TransPoClient } from '@transpo/client';
+import { applyTripMessage, createClient, demoBrand, isActive, mergeTrail, t, type Account, type Brand, type LiveTrip, type Locale, type RiderCancelReason, type Strings, type Trip, type TransPoClient } from '@transpo/client';
 import { router } from 'expo-router';
 import { AppState } from 'react-native';
 import { deviceStore, localeStore } from './session-store';
@@ -100,6 +100,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => { reloadAccount().catch(() => setAccount(null)); }, [reloadAccount]);
   const setup = useAccountSetup(api, account, 'rider', MARKET);
 
+  // Read each open trip again: the socket may have missed the end of the ride (or a status change).
+  // `known`: trips the server just sent, no need to ask for them.
+  const liveRef = React.useRef(live);
+  liveRef.current = live;
+  const refreshOpenTrips = useCallback((known: string[] = []) => {
+    if (api.demo) return;
+    for (const t of Object.values(liveRef.current)) {
+      if (known.includes(t.id) || !isActive(t)) continue;
+      api.getTrip(t.id).then((tr) => {
+        setLive((prev) => ({ ...prev, [t.id]: { ...prev[t.id], ...tr } }));
+        setTrips((prev) => prev.map((x) => (x.id === t.id ? { ...x, status: tr.status } : x)));
+      }).catch(() => undefined);
+    }
+  }, [api]);
+
   // Live trip status while signed in (simulated in demo mode).
   const signedIn = !!account || api.demo;
   useEffect(() => {
@@ -113,30 +128,26 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           if (m.type === 'driver_location' && next[m.trip_id]) next[m.trip_id] = { ...next[m.trip_id]!, eta_sec: m.eta_sec };
           return next;
         });
+        // A trip that ended while we were disconnected is not in the hello: ask what became of it.
+        if (m.type === 'hello') refreshOpenTrips(m.trips.map((x) => x.id));
         if (m.type === 'trip') setTrips((prev) => prev.map((x) => (x.id === m.trip.id ? { ...x, status: m.trip.status } : x)));
       },
     });
     return () => conn.close();
-  }, [api, signedIn]);
+  }, [api, signedIn, refreshOpenTrips]);
 
-  // Back from the background: the socket may have missed the end of the ride (or a status change),
-  // so read each open trip again.
-  const liveRef = React.useRef(live);
-  liveRef.current = live;
+  // Back from the background, the socket may have been cut without the phone noticing.
   useEffect(() => {
-    if (api.demo) return;
-    const sub = AppState.addEventListener('change', (next) => {
-      if (next !== 'active') return;
-      for (const t of Object.values(liveRef.current)) {
-        if (!['requested', 'matched', 'arrived', 'in_progress', 'picked_up'].includes(t.status)) continue;
-        api.getTrip(t.id).then((tr) => {
-          setLive((prev) => ({ ...prev, [t.id]: { ...prev[t.id], ...tr } }));
-          setTrips((prev) => prev.map((x) => (x.id === t.id ? { ...x, status: tr.status } : x)));
-        }).catch(() => undefined);
-      }
-    });
+    const sub = AppState.addEventListener('change', (next) => { if (next === 'active') refreshOpenTrips(); });
     return () => sub.remove();
-  }, [api]);
+  }, [refreshOpenTrips]);
+  // Same while looking for a driver on a weak signal: check now and then, so "Finding a driver" never sticks.
+  const searching = Object.values(live).some((t) => t.status === 'requested' && !t.booked);
+  useEffect(() => {
+    if (!searching) return;
+    const timer = setInterval(() => refreshOpenTrips(), 20_000);
+    return () => clearInterval(timer);
+  }, [searching, refreshOpenTrips]);
   const [dismissed, setDismissed] = useState<string[]>([]);
   const dismissTrip = useCallback((id: string) => setDismissed((d) => (d.includes(id) ? d : [...d, id])), []);
 
@@ -150,10 +161,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   }, [api]);
 
   const cancelTrip = useCallback(async (id: string, reason: RiderCancelReason, note?: string) => {
-    const tr = await api.cancelTrip(id, reason, note);
+    const tr = await api.cancelTrip(id, reason, note).catch((e: unknown) => {
+      refreshOpenTrips(); // refused: the trip moved on, show where it is now
+      throw e;
+    });
     setLive((prev) => ({ ...prev, [id]: { ...prev[id], ...tr } }));
     setTrips((prev) => prev.map((x) => (x.id === id ? { ...x, status: tr.status } : x)));
-  }, [api]);
+  }, [api, refreshOpenTrips]);
 
   const newDriver = useCallback(async (id: string) => {
     const tr = await api.newDriver(id);

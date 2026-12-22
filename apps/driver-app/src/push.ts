@@ -4,6 +4,7 @@ import Constants from 'expo-constants';
 import * as Device from 'expo-device';
 import * as Notifications from 'expo-notifications';
 import type { Strings, TransPoClient } from '@transpo/client';
+import { isOfferRinging } from './offer-ring';
 
 /** What the API puts in `data` (see apps/api/src/push.ts). */
 export type PushData =
@@ -12,11 +13,12 @@ export type PushData =
 
 // While the app is open the live socket already shows offers and trip changes on screen, so most
 // pushes that arrive in the foreground stay silent. An offer push still rings and shows: the server
-// only sends one when it thinks the app is not on screen, so the socket may not have shown it.
+// only sends one when it thinks the app is not on screen, so the socket may not have shown it. No sound
+// when the app is already ringing for it.
 Notifications.setNotificationHandler({
   handleNotification: async (n) => {
     const offer = (n.request.content.data as { type?: string } | undefined)?.type === 'offer';
-    return { shouldShowBanner: offer, shouldShowList: offer, shouldPlaySound: offer, shouldSetBadge: false };
+    return { shouldShowBanner: offer, shouldShowList: offer, shouldPlaySound: offer && !isOfferRinging(), shouldSetBadge: false };
   },
 });
 

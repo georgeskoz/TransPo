@@ -25,7 +25,7 @@ export function OfferCard({ offer, s, locale, onRespond, routes, position }: {
   }, [offer.expires_at]);
   const trip = offer.trip;
   const taxi = trip.service_type === 'taxi';
-  const total = Math.max(1, offer.timeout_sec || 20);
+  const total = Math.max(1, offer.timeout_sec || 40);
   const toPickupM = routes?.approach?.distance_m ?? (position ? haversineM(position, trip.pickup) : null);
   const approach = `${Math.max(1, Math.round(offer.eta_sec / 60))} ${s.minutes}${toPickupM != null ? ` (${km(toPickupM, locale)})` : ''}`;
   const ride = routes?.trip ? `${Math.max(1, Math.round(routes.trip.duration_s / 60))} ${s.minutes} (${km(routes.trip.distance_m, locale)})` : null;
