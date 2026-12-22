@@ -1,5 +1,5 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { ApiError, createClient, t, type Account, type DriverMode, type DriverProfile, type Locale, type Strings, type TransPoClient } from '@transpo/client';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { ApiError, createClient, createGoOffline, t, type Account, type DriverMode, type DriverProfile, type GoOffline, type Locale, type Strings, type TransPoClient } from '@transpo/client';
 import { router } from 'expo-router';
 import { deviceStore, localeStore, valueStore } from './session-store';
 import { usePush, type PushState } from './push';
@@ -38,19 +38,35 @@ interface Ctx {
   /** Preferences: the screen stays on while online (default). Kept on this phone. */
   keepAwake: boolean;
   setKeepAwake: (on: boolean) => void;
+  /** "Go offline": offline on this phone at once, sent again until the server has it. */
+  offline: GoOffline;
+  /** Offline here, but the server hasn't confirmed yet (it can't be reached). */
+  offlinePending: boolean;
 }
 
 const DriverContext = createContext<Ctx | null>(null);
 
 export function DriverProvider({ children }: { children: React.ReactNode }) {
   const [account, setAccount] = useState<Account | null>();
-  const [driver, setDriver] = useState<DriverProfile | null>();
+  const [profile, setDriver] = useState<DriverProfile | null>();
+  const [offlinePending, setOfflinePending] = useState(false);
+  const offlineRef = useRef<GoOffline | null>(null);
   const api = useMemo(() => createClient({
     baseUrl: process.env.EXPO_PUBLIC_API_URL,
     role: 'driver',
     store: deviceStore('transpo.driver.session'),
-    onSignedOut: () => { setAccount(null); setDriver(undefined); },
+    onSignedOut: () => { void offlineRef.current?.cancel(); setAccount(null); setDriver(undefined); },
   }), []);
+  const offline = useMemo(() => {
+    const store = valueStore('transpo.driver.go-offline');
+    return createGoOffline({
+      send: async () => { await api.setMode('offline'); setDriver((d) => (d ? { ...d, active_mode: 'offline' } : d)); },
+      load: store.load, save: store.save, onPending: setOfflinePending,
+    });
+  }, [api]);
+  offlineRef.current = offline;
+  // The driver asked to go offline: that is what every screen shows, whatever the server still has.
+  const driver = useMemo(() => (profile && offlinePending ? { ...profile, active_mode: 'offline' as const } : profile), [profile, offlinePending]);
   const langStore = useMemo(() => localeStore('transpo.driver.lang'), []);
   const workStore = useMemo(() => valueStore('transpo.driver.work'), []);
   const [workMode, setWorkModeState] = useState<Exclude<DriverMode, 'offline'>>();
@@ -77,13 +93,14 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
     if (!session) return;
     const user = await syncAccount(session.user); // the language picked on this phone wins
     if (user) setAccount(user);
+    await offline.resume();
     try {
       setDriver(await api.getDriver());
     } catch (e) {
       if (e instanceof ApiError && e.code === 'driver_not_found') setDriver(null);
       else throw e;
     }
-  }, [api, syncAccount]);
+  }, [api, syncAccount, offline]);
   useEffect(() => { refresh().catch(() => undefined); }, [refresh]);
   const setup = useAccountSetup(api, account, 'driver', MARKET);
 
@@ -94,8 +111,8 @@ export function DriverProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<Ctx>(() => ({
     locale, setLocale, s: t(locale), api, geo, account, setAccount, setup, driver, refresh, setDriver,
     signOut: async () => { await stopTracking(); await api.auth.signOut(); },
-    pushState, workMode, setWorkMode, goOnlineAs, setGoOnlineAs, keepAwake, setKeepAwake,
-  }), [locale, api, geo, account, setup, driver, refresh, pushState, workMode, setWorkMode, goOnlineAs, keepAwake, setKeepAwake]);
+    pushState, workMode, setWorkMode, goOnlineAs, setGoOnlineAs, keepAwake, setKeepAwake, offline, offlinePending,
+  }), [locale, api, geo, account, setup, driver, refresh, pushState, workMode, setWorkMode, goOnlineAs, keepAwake, setKeepAwake, offline, offlinePending]);
   return <DriverContext.Provider value={value}>{children}</DriverContext.Provider>;
 }
 

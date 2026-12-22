@@ -16,7 +16,7 @@ import { DriverMap, focusOf, useFocusRoutes } from '@/src/driver-map';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 export default function HomeScreen() {
-  const { s, api, driver, setDriver, locale, pushState, workMode: picked, setWorkMode, goOnlineAs, setGoOnlineAs, keepAwake } = useDriver();
+  const { s, api, driver, setDriver, locale, pushState, workMode: picked, setWorkMode, goOnlineAs, setGoOnlineAs, keepAwake, offline, offlinePending } = useDriver();
   const [notice, setNotice] = useState<string>();
   useEffect(() => {
     if (!notice) return;
@@ -59,6 +59,8 @@ export default function HomeScreen() {
     void choose(goOnlineAs, true);
   }, [goOnlineAs]); // eslint-disable-line react-hooks/exhaustive-deps
   const switching = useRef(false);
+  // Connection back: tell the server about a "Go offline" it never got.
+  useEffect(() => { if (live.connected && offlinePending) offline.retryNow(); }, [live.connected, offlinePending, offline]);
   // Every 30 s when ready, every 5 s while something is missing; a missing GPS position first sends a
   // fresh one. onlineAt: the first seconds after going online show "Finding your GPS position…", not a red alert.
   const [readiness, setReadiness] = useState<DriverReadiness>();
@@ -162,9 +164,17 @@ export default function HomeScreen() {
     switching.current = true;
     // The switch moves at once; the server confirms (or refuses, and it moves back).
     const before = driver.active_mode;
+    const wasPending = offlinePending;
     setDriver({ ...driver, active_mode: mode });
     setBusy(true); setNotice(undefined);
     try {
+      if (mode === 'offline') {
+        // Never back to online by itself: without an answer it stays offline here and is sent again.
+        await offline.goOffline();
+        if (canTaxi) api.inspection().then(setInspection).catch(() => undefined);
+        return;
+      }
+      await offline.cancel();
       const r = await api.setMode(mode);
       setDriver({ ...driver, active_mode: r.active_mode });
       if (r.active_mode !== 'offline') {
@@ -178,6 +188,8 @@ export default function HomeScreen() {
       // (account not approved yet, Quebec car not verified yet) say what is missing.
       const locked = e instanceof ApiError && (e.code === 'taxi_not_permitted' || e.code === 'taxi_not_approved');
       setDriver({ ...driver, active_mode: before });
+      // Still offline, and the server still hasn't heard about it: keep telling it.
+      if (wasPending && mode !== 'offline') void offline.goOffline().catch(() => undefined);
       if (!inspected && needsInspection(e)) openInspection();
       else setNotice(locked ? `${s.taxiLocked}. ${lockReason}` : errorText(e, locale));
     } finally { setBusy(false); switching.current = false; }
@@ -285,7 +297,8 @@ export default function HomeScreen() {
               <RoundButton icon="options" label={s.driverOptions} onPress={() => setMenu(true)} flat />
               <View style={{ flex: 1, alignItems: 'center' }}>
                 <Text style={{ fontSize: 20, fontWeight: '800', color: colors.ink }}>{online ? s.homeOnline : s.homeOffline}</Text>
-                {online ? <Text style={{ color: colors.muted }}>{s.homeLooking} · {modeText}</Text> : null}
+                {online ? <Text style={{ color: colors.muted }}>{s.homeLooking} · {modeText}</Text>
+                  : offlinePending && !busy ? <Text style={{ color: colors.muted, textAlign: 'center' }}>{s.offlinePending}</Text> : null}
               </View>
               {online ? (
                 <Pressable onPress={() => { void choose('offline'); }} disabled={busy} accessibilityRole="button" style={st.offBtn}>

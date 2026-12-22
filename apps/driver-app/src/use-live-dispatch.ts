@@ -43,12 +43,6 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
     else stopOfferRing();
   };
   useEffect(() => () => stopOfferRing(), []);
-  // "The customer cancelled" and the like are news, not a state: they go away by themselves.
-  useEffect(() => {
-    if (!notice) return;
-    const t = setTimeout(() => setNotice(undefined), 10_000);
-    return () => clearTimeout(t);
-  }, [notice]);
 
   useEffect(() => {
     const c = api.live('driver', {
