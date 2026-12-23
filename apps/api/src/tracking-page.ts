@@ -122,7 +122,7 @@ export const TRACKING_PAGE_JS = String.raw`(function () {
       expired: 'Ce lien de suivi a expiré.', offline: 'Connexion perdue, nouvel essai…',
       courier: 'Livreur', dropoff: 'Arrivée', loading: 'Chargement…', updated: 'Mis à jour à',
       status: { finding_courier: 'Recherche d’un livreur', courier_assigned: 'Livreur en route vers la collecte', on_the_way: 'Colis en route', delivered: 'Colis livré', cancelled: 'Envoi annulé', not_delivered: 'Aucun livreur disponible' },
-      express: 'Express',
+      express: 'Express', estimate: 'Estimation seulement, l’heure n’est pas garantie.', stop1: 'Le livreur fait 1 autre arrêt avant le vôtre.', stops: 'Le livreur fait {n} autres arrêts avant le vôtre.',
       taxi: { title: 'Votre taxi', from: 'Commandé par', for: 'Pour', pickup: 'Départ', to: 'Destination', driver: 'Chauffeur', car: 'Voiture', plate: 'Plaque',
         pickedUp: 'Monté à bord', deliveredAt: 'Arrivé', taxiPin: 'Taxi', notFound: 'Lien de suivi introuvable. Demandez un nouveau lien à la personne qui a commandé le taxi.',
         status: { finding_courier: 'Recherche d’un chauffeur', courier_assigned: 'Chauffeur en route vers vous', driver_here: 'Votre taxi est arrivé', on_the_way: 'En route vers la destination', delivered: 'Course terminée', cancelled: 'Course annulée', not_delivered: 'Aucun taxi disponible' } }
@@ -136,7 +136,7 @@ export const TRACKING_PAGE_JS = String.raw`(function () {
       expired: 'This tracking link has expired.', offline: 'Connection lost, retrying…',
       courier: 'Courier', dropoff: 'Drop-off', loading: 'Loading…', updated: 'Updated at',
       status: { finding_courier: 'Finding a courier', courier_assigned: 'Courier heading to pickup', on_the_way: 'On its way', delivered: 'Delivered', cancelled: 'Cancelled', not_delivered: 'No courier available' },
-      express: 'Express',
+      express: 'Express', estimate: 'Estimate only, the time is not guaranteed.', stop1: 'The courier makes 1 other stop before yours.', stops: 'The courier makes {n} other stops before yours.',
       taxi: { title: 'Your taxi', from: 'Ordered by', for: 'For', pickup: 'Pickup', to: 'Destination', driver: 'Driver', car: 'Car', plate: 'Plate',
         pickedUp: 'On board', deliveredAt: 'Arrived', taxiPin: 'Taxi', notFound: 'Tracking link not found. Ask the person who ordered the taxi for a new link.',
         status: { finding_courier: 'Finding a driver', courier_assigned: 'Driver on the way to you', driver_here: 'Your taxi is here', on_the_way: 'On the way to the destination', delivered: 'Ride complete', cancelled: 'Ride cancelled', not_delivered: 'No taxi available' } }
@@ -236,7 +236,8 @@ export const TRACKING_PAGE_JS = String.raw`(function () {
       var tone = st === 'delivered' ? 'var(--ok)' : ENDED.indexOf(st) >= 0 ? 'var(--bad)' : 'var(--brand)';
       var card = h('section', { class: 'card status', style: { borderColor: tone } }, [
         h('div', { class: 'status-line', style: { color: tone } }, [h('span', { class: 'dot' }), h('span', { style: { color: 'var(--ink)' } }, [s.status[st] || st])]),
-        view.eta_sec != null ? h('div', { class: 'eta' }, [s.eta + ' ' + Math.max(1, Math.round(view.eta_sec / 60)) + ' ' + s.min]) : null
+        view.eta_sec != null ? h('div', { class: 'eta' }, [s.eta + ' ' + Math.max(1, Math.round(view.eta_sec / 60)) + ' ' + s.min]) : null,
+        !taxi && (st === 'courier_assigned' || st === 'on_the_way') ? h('div', { class: 'muted' }, [(view.stops_before ? (view.stops_before === 1 ? s.stop1 : s.stops.replace('{n}', view.stops_before)) + ' ' : '') + s.estimate]) : null
       ]);
       var details = h('div', { style: { marginTop: '8px' } }, [
         view.recipient_first_name ? row(s.for, view.recipient_first_name) : null,

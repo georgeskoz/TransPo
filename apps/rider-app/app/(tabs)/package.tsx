@@ -2,10 +2,11 @@ import { useEffect, useState } from 'react';
 import { Linking, Pressable, Share, Switch, Text, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Banner, Button, Card, Chip, Field, Label, Screen, colors } from '@transpo/ui';
-import { errorText, money, type ParcelSize, type Place, type PromoInfo, type ProofRequired, type QuoteResponse, type Trip } from '@transpo/client';
+import { errorText, maxBoxes, money, type ParcelSize, type Place, type PromoInfo, type ProofRequired, type QuoteResponse, type Trip } from '@transpo/client';
 import { CourierHome, type CourierStart } from '@/src/courier-home';
 import { useApp } from '@/src/app-context';
 import { bookTrip } from '@/src/book';
+import { BoxLabels } from '@/src/box-labels';
 import { TripTracker } from '@/src/trip-tracker';
 import { TripPlanner } from '@/src/trip-planner';
 import { QuoteSummary } from '@/src/components';
@@ -21,6 +22,7 @@ export default function PackageScreen() {
   const [from, setFrom] = useState<Place>();
   const [to, setTo] = useState<Place>();
   const [size, setSize] = useState<ParcelSize>('small');
+  const [boxes, setBoxes] = useState(1);
   const [weight, setWeight] = useState('1');
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
@@ -40,6 +42,7 @@ export default function PackageScreen() {
   // Price depends on route, size, weight and express; a change needs a new quote.
   // The brand follows the pickup's market (Pro Taxi in Gatineau, TransPo in Ottawa).
   useEffect(() => { if (from) brandAt(from); }, [from, brandAt]);
+  useEffect(() => { setBoxes((n) => Math.min(n, maxBoxes(size))); }, [size]);
   useEffect(() => { setQuote(undefined); setBooked(undefined); }, [from, to, size, weightKg, express]);
 
   const weightOk = weightKg > 0 && weightKg <= MAX_KG;
@@ -50,7 +53,7 @@ export default function PackageScreen() {
   /** From the courier home: an empty form, with what the choice already tells us filled in. */
   function start(x: CourierStart) {
     setFrom(undefined); setTo(undefined); setError(undefined); setPromo(undefined); setTrackingUrl(undefined);
-    setSize(x.size ?? 'small'); setWeight(x.size === 'medium' ? '5' : '1'); setExpress(false); setProof('pin');
+    setSize(x.size ?? 'small'); setBoxes(1); setWeight(x.size === 'medium' ? '5' : '1'); setExpress(false); setProof('pin');
     setPickupNotes(x.note ?? ''); setDropoffNotes('');
     // Receiving: the parcel comes to the person ordering.
     setName(x.kind === 'receive' ? account?.full_name ?? '' : ''); setPhone(x.kind === 'receive' ? account?.phone ?? '' : '');
@@ -72,7 +75,7 @@ export default function PackageScreen() {
         service_type: 'parcel', pickup: from, dropoff: to, pickup_address: from.label, dropoff_address: to.label,
         ...(promo ? { promo_code: promo.code } : {}),
         parcel: {
-          size, weight_kg: weightKg, recipient_name: name.trim(), recipient_phone: phone.trim(), is_express: express, proof_required: proof,
+          size, boxes, weight_kg: weightKg, recipient_name: name.trim(), recipient_phone: phone.trim(), is_express: express, proof_required: proof,
           pickup_instructions: pickupNotes.trim() || undefined, dropoff_instructions: dropoffNotes.trim() || undefined,
         },
       });
@@ -133,7 +136,17 @@ export default function PackageScreen() {
         <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
           {sizes.map((x) => <View key={x.v} style={{ width: '31.5%' }}><Chip label={x.label} hint={x.hint} selected={size === x.v} onPress={() => setSize(x.v)} /></View>)}
         </View>
-        <Field label={s.weight} value={weight} onChangeText={setWeight} keyboardType="decimal-pad"
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 15 }}>{s.label.boxes}</Text>
+            <Text style={{ fontSize: 13, color: colors.muted }}>{s.label.boxesHint(maxBoxes(size))}</Text>
+          </View>
+          {/* Once booked, the count is on the labels: no change here. */}
+          <Stepper icon="remove" label={`${s.label.boxes} −`} disabled={!!booked || boxes <= 1} onPress={() => setBoxes(boxes - 1)} />
+          <Text style={{ fontSize: 20, fontWeight: '800', minWidth: 24, textAlign: 'center' }}>{boxes}</Text>
+          <Stepper icon="add" label={`${s.label.boxes} +`} disabled={!!booked || boxes >= maxBoxes(size)} onPress={() => setBoxes(boxes + 1)} />
+        </View>
+        <Field label={boxes > 1 ? s.label.totalWeight : s.weight} value={weight} onChangeText={setWeight} keyboardType="decimal-pad"
           error={weight && !weightOk ? `${s.errors.pattern} (≤ ${MAX_KG} kg)` : undefined} />
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
           <View style={{ flex: 1, paddingRight: 12 }}>
@@ -160,11 +173,14 @@ export default function PackageScreen() {
       {tier?.upgraded ? <Banner tone="warn" text={`${s.tierBy} ${tierLabel(tier.tier)}${tier.heavy ? ` · ${s.heavy}` : ''}`} /> : null}
       {surge > 1 ? <Banner tone="warn" text={`${s.busyPricing}${surge.toFixed(1)}`} /> : null}
       {quote ? <QuoteSummary q={quote} /> : null}
+      {quote && !booked ? <Banner text={`🕑 ${express ? s.timing.express : s.timing.standard}`} /> : null}
       {from && to && !booked ? <PromoField service="parcel" quote={quote} promo={promo} onChange={setPromo} /> : null}
 
       {booked ? (
         <Card>
           <Text style={{ fontSize: 16, fontWeight: '700' }}>{s.requested} · {money(booked.total_cents, locale)}</Text>
+          <Text style={{ color: colors.muted }}>{express ? s.timing.express : s.timing.standard}</Text>
+          {booked.parcel?.label_code ? <BoxLabels code={booked.parcel.label_code} boxes={booked.parcel.boxes ?? 1} other={kind === 'receive'} /> : null}
           {booked.delivery_pin ? (
             <View>
               <Text style={{ color: colors.muted }}>{s.pinHint}</Text>
@@ -192,5 +208,14 @@ export default function PackageScreen() {
         <Button variant="secondary" title={s.courier.another} onPress={() => setKind(undefined)} />
       )}
     </Screen>
+  );
+}
+
+function Stepper({ icon, label, disabled, onPress }: { icon: 'add' | 'remove'; label: string; disabled: boolean; onPress: () => void }) {
+  return (
+    <Pressable onPress={onPress} disabled={disabled} accessibilityRole="button" accessibilityLabel={label} hitSlop={6}
+      style={{ width: 44, height: 44, borderRadius: 22, borderWidth: 1, borderColor: colors.line, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', opacity: disabled ? 0.4 : 1 }}>
+      <Ionicons name={icon} size={22} color={colors.ink} />
+    </Pressable>
   );
 }

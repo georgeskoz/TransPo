@@ -1,6 +1,7 @@
 export * from './types';
 export * from './dispatch';
 export * from './batching';
+export * from './run';
 export * from './memory-store';
 export * from './border';
 export * from './offers';

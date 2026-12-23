@@ -7,6 +7,7 @@ import { haversineM, type LatLng, type RoutePreview } from '@transpo/geo';
 import { ApiError, driverCancelEndsTrip, driverReasonsFor, errorText, km, money, nextStep, type DriverCancelReason, type DropoffPayment, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
 import { TaxiMeter } from './taxi-meter';
 import { routeChangeText, useNextStop, useRouteChange } from './navigation';
+import { BoxCheck, LabelCheck, LabelCode } from './run-list';
 import type { LiveOffer } from './use-live-dispatch';
 
 /**
@@ -59,6 +60,7 @@ export function OfferCard({ offer, s, locale, onRespond, routes, position }: {
         {trip.group ? <Chip icon="car" text={s.groupTaxi(trip.group.seq, trip.group.size)} /> : null}
         {trip.dispatch_charge_cents ? <Chip icon="add-circle" text={`${s.outOfCityCharge} + ${money(trip.dispatch_charge_cents, locale)}`} /> : null}
       </View>
+      {offer.batched ? <Banner tone="info" text={s.run.onTheWay} /> : null}
       {offer.chained ? <Banner tone="info" text={s.chainedOffer} /> : null}
 
       <View style={sheet.divider} />
@@ -141,7 +143,7 @@ function ParcelBadges({ p, s }: { p: NonNullable<LiveTrip['parcel']>; s: Strings
   const proof = p.proof_required === 'photo' ? s.proofPhoto : p.proof_required === 'pin_or_photo' ? s.proofEither : s.proofPin;
   return (
     <Text style={{ color: colors.muted }}>
-      {size}{p.heavy ? ` · ${s.heavy}` : ''}{p.is_express ? ' · Express' : ''} · {proof}
+      {p.boxes && p.boxes > 1 ? `${s.label.count(p.boxes)} · ` : ''}{size}{p.heavy ? ` · ${s.heavy}` : ''}{p.is_express ? ' · Express' : ''} · {proof}
     </Text>
   );
 }
@@ -163,8 +165,10 @@ export function stepLabel(trip: LiveTrip, s: Strings): string {
   return step === 'completed' ? (taxi ? s.stepCompleteTaxi : s.stepDeliver) : step ? s[STEP_LABEL[step]] : '';
 }
 
-export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNavigate, acceptCash = true }: {
+export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNavigate, acceptCash = true, aboard = [] }: {
   trip: LiveTrip; s: Strings; locale: Locale; api: TransPoClient;
+  /** Every parcel in the car, this one included: with several, the box's code is checked at the drop-off. */
+  aboard?: LiveTrip[];
   /** Preferences: false = the driver doesn't take cash, so no "Paid in cash" at drop-off. */
   acceptCash?: boolean;
   /** Open in-app turn-by-turn navigation to the pickup (or the destination). */
@@ -186,6 +190,13 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
   const collecting = !taxi && step === 'picked_up';
   const photoNeeded = (collecting || delivering) && !trip.queued;
   const hasProof = !!photo && (!delivering || rule !== 'pin' || pin.length === 4);
+  // Label codes: on every box at the pickup; the right box at the drop-off when others are in the car.
+  const code = trip.parcel?.label_code;
+  const others = aboard.filter((t) => t.parcel?.label_code);
+  const checkBox = delivering && !!code && others.length > 1;
+  const [labelSeen, setLabelSeen] = useState(false);
+  const [boxOk, setBoxOk] = useState(false);
+  const labelDone = collecting && code ? labelSeen : !checkBox || boxOk;
   const hail = !!trip.street_hail;
   // Taxi under way: the meter panel (meter, Pause / Navigate / Destination, end of ride) comes first.
   const taxiLive = taxi && trip.status === 'in_progress';
@@ -256,6 +267,13 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
       {hail ? <Banner tone="info" text={`🙋 ${s.streetHail}`} /> : null}
       {collecting ? <Steps items={s.handover.pickupSteps} /> : null}
       {delivering ? <Steps items={[s.handover.compare, rule === 'pin' ? s.handover.askPin : rule === 'photo' ? s.handover.leave : s.handover.askPinOr, s.handover.dropoffPhotoStep]} /> : null}
+      {code && !collecting ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <LabelCode code={code} size={delivering ? 28 : 18} />
+          <Text style={{ flex: 1, fontSize: 16, fontWeight: '700' }}>{delivering ? s.run.take(trip.parcel?.boxes ?? 1) : s.label.count(trip.parcel?.boxes ?? 1)}</Text>
+        </View>
+      ) : null}
+      {checkBox ? <BoxCheck trip={trip} aboard={others} onResult={setBoxOk} s={s} /> : null}
       {delivering ? <PickupPhoto tripId={trip.id} api={api} s={s} /> : null}
       {taxiLive ? (
         <TaxiMeter trip={trip} api={api} s={s} locale={locale}
@@ -291,6 +309,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
       {stop && !taxiLive ? <Button variant="secondary" title={s.stopDone} onPress={nextStop.done} /> : null}
       {!taxiLive && onNavigate && !trip.queued && !(hail && !trip.dropoff_address) ? <Button variant="secondary" title={`🧭 ${s.startNavigation}`} onPress={onNavigate} /> : null}
       {pinAllowed ? <Field label={s.deliveryPin} hint={rule === 'pin_or_photo' ? s.proofEitherHint : undefined} value={pin} onChangeText={setPin} keyboardType="number-pad" maxLength={4} /> : null}
+      {collecting && code ? <LabelCheck trip={trip} checked={labelSeen} onChange={setLabelSeen} s={s} /> : null}
       {photoNeeded ? (
         <View style={{ gap: 8 }}>
           {photo ? (
@@ -319,7 +338,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
           {error && !taxiLive ? <Banner tone="danger" text={error} /> : null}
           {trip.dispatch_charge_cents ? <Row label={s.outOfCityCharge} value={`+ ${money(trip.dispatch_charge_cents, locale)}`} /> : null}
           {trip.queued ? <Banner tone="info" text={s.queuedTrip} /> : null}
-          {step && !trip.queued && !taxiLive ? <Button title={label} onPress={go} loading={busy} disabled={photoNeeded && !hasProof} /> : null}
+          {step && !trip.queued && !taxiLive ? <Button title={label} onPress={go} loading={busy} disabled={(photoNeeded && !hasProof) || !labelDone} /> : null}
           {trip.status === 'arrived' && noShowLeft != null && noShowLeft > 0 ? (
             <View style={{ gap: 4 }}>
               <Text style={{ color: colors.muted }}>{s.noShowHint}</Text>

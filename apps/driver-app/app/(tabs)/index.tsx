@@ -3,13 +3,14 @@ import { router, useFocusEffect } from 'expo-router';
 import { Animated, Easing, Linking, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Banner, Button, Card, Label, RatingPrompt, Screen, Segmented, colors } from '@transpo/ui';
-import { ApiError, errorText, money, nextStep, type DriverMode, type DriverReadiness, type InspectionForm, type LiveTrip } from '@transpo/client';
+import { ApiError, errorText, money, nextStep, runStops, type DriverMode, type DriverReadiness, type InspectionForm, type LiveTrip } from '@transpo/client';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { inspectionStatusText, needsInspection } from '@/src/inspection-status';
 import { useDriver } from '@/src/driver-context';
 import { useLiveDispatch } from '@/src/use-live-dispatch';
 import { inClosedArea, useTaxiClosedAreas } from '@/src/closed-areas';
 import { ActiveTripCard, OfferCard, stepLabel } from '@/src/live-cards';
+import { RunList } from '@/src/run-list';
 import { StreetHailPay } from '@/src/street-hail';
 import { NavigationView, headingTo } from '@/src/navigation';
 import { navigationUrl, useDeviceSettings, useNightMap } from '@/src/device-settings';
@@ -131,11 +132,26 @@ export default function HomeScreen() {
       const now = `${t.status}:${t.street_hail && t.dropoff_address ? 'dest' : ''}`;
       const before = seen.current[t.id];
       seen.current[t.id] = now;
+      if (t.service_type === 'parcel') continue; // parcels follow the run's order, below
       // A street hail with no destination yet has nowhere to navigate to.
-      if (before !== now && !t.queued && !(t.street_hail && !t.dropoff_address) && (t.status === 'matched' || t.status === 'in_progress' || t.status === 'picked_up') && navApp === 'transpo' && autoNav) setNavId(t.id);
+      if (before !== now && !t.queued && !(t.street_hail && !t.dropoff_address) && (t.status === 'matched' || t.status === 'in_progress') && navApp === 'transpo' && autoNav) setNavId(t.id);
     }
     if (navId && !live.trips.some((t) => t.id === navId)) setNavId(undefined);
   }, [live.trips, navId, navApp, autoNav]);
+  // Parcels: the run's stops in order (one or several), and navigation to whichever is next.
+  const run = runStops(live.trips, live.route);
+  const next = run[0];
+  const nextKey = next ? `${next.trip_id}:${next.kind}` : '';
+  const [openStop, setOpenStop] = useState<string>();
+  useEffect(() => {
+    setOpenStop(undefined); // the next stop's card
+    if (next && next.trip.status !== 'arrived' && navApp === 'transpo' && autoNav) setNavId(next.trip_id);
+  }, [nextKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const parcels = live.trips.filter((t) => t.service_type === 'parcel');
+  const openParcel = parcels.find((t) => t.id === openStop) ?? next?.trip;
+  const aboard = parcels.filter((t) => t.status === 'picked_up');
+  // With several parcels, only the open stop's card shows under the list.
+  const cards = parcels.length > 1 && openParcel ? [...live.trips.filter((t) => t.service_type !== 'parcel'), openParcel] : live.trips;
   // "Navigation" on the trip card: the app picked in Settings (in-app by default, or if the other one can't open).
   const navigate = (t: LiveTrip) => {
     if (navApp === 'transpo') setNavId(t.id);
@@ -163,7 +179,7 @@ export default function HomeScreen() {
   } : undefined;
 
   // The map frames the offer, else the trip under way (the ride being driven, not a queued one).
-  const shownTrip = live.trips.find((t) => !t.queued) ?? live.trips[0];
+  const shownTrip = openParcel ?? live.trips.find((t) => !t.queued) ?? live.trips[0];
   const focus = live.offer ? focusOf(live.offer.trip, `offer:${live.offer.trip.id}`)
     : shownTrip ? focusOf(shownTrip, `${shownTrip.id}:${shownTrip.status === 'matched' || shownTrip.status === 'arrived' ? 'a' : 'b'}`) : undefined;
   const routes = useFocusRoutes(focus, live.position);
@@ -301,8 +317,10 @@ export default function HomeScreen() {
         ) : sheetUp ? (
           <ScrollView style={[st.sheet, { maxHeight: height * 0.62 }]} contentContainerStyle={{ padding: 12, gap: 12 }} keyboardShouldPersistTaps="handled">
             <View style={st.grip} />
-            {live.trips.length > 1 ? <Label>{s.activeTrips}</Label> : null}
-            {live.trips.map((t) => <ActiveTripCard key={t.id} trip={t} acceptCash={driver.accept_cash !== false} api={api} s={s} locale={locale} onAdvance={live.advance} onCancel={live.cancel} onNavigate={() => navigate(t)} />)}
+            {parcels.length > 1 ? <RunList stops={run} openId={openParcel?.id} onOpen={setOpenStop} s={s} /> : null}
+            {parcels.length > 1 && openParcel && next && openParcel.id !== next.trip_id ? <Banner tone="warn" text={s.run.notNext} /> : null}
+            {cards.length > 1 ? <Label>{s.activeTrips}</Label> : null}
+            {cards.map((t) => <ActiveTripCard key={t.id} trip={t} aboard={aboard} acceptCash={driver.accept_cash !== false} api={api} s={s} locale={locale} onAdvance={live.advance} onCancel={live.cancel} onNavigate={() => navigate(t)} />)}
             {/* Street hail just ended: QR code to pay by card / Apple Pay / Google Pay, or cash. */}
             {live.toPay.map((t) => (
               <Card key={`pay-${t.id}`}><StreetHailPay trip={t} api={api} s={s} locale={locale} onDone={() => live.paid(t.id)} /></Card>
@@ -399,7 +417,8 @@ export default function HomeScreen() {
         </Screen>
       </Modal>
 
-      <Modal visible={!!navTrip} animationType="slide" presentationStyle="fullScreen" onRequestClose={() => setNavId(undefined)}>
+      {/* An offer during a trip shows over the map: navigation steps aside, and comes back once it is answered. */}
+      <Modal visible={!!navTrip && !live.offer} animationType="slide" presentationStyle="fullScreen" onRequestClose={() => setNavId(undefined)}>
         {navTrip ? (
           <SafeAreaView style={{ flex: 1, backgroundColor: colors.brand }} edges={['top']}>
             <NavigationView trip={navTrip} position={live.position} api={api} s={s} locale={locale}

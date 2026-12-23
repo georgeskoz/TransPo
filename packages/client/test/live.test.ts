@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { appendTrail, applyTripMessage, connectLive, mergeTrail, createClient, nextStep, type LiveServerMessage, type LiveTrip } from '../src/index';
+import { appendTrail, runStops, applyTripMessage, connectLive, mergeTrail, createClient, nextStep, type LiveServerMessage, type LiveTrip } from '../src/index';
 
 const trip = (over: Partial<LiveTrip> = {}): LiveTrip => ({
   id: 't1', service_type: 'taxi', status: 'requested', driver_id: null, pickup: { lat: 45.42, lng: -75.7 }, dropoff: { lat: 45.4, lng: -75.68 },
@@ -189,5 +189,20 @@ describe('demo live feed', () => {
     expect(await api.deliveryProof(trip.id)).toMatchObject({ method: 'photo' });
     await expect(api.track('nope')).rejects.toMatchObject({ status: 404 });
     vi.useRealTimers();
+  });
+});
+
+describe('runStops', () => {
+  const p = (id: string, status: LiveTrip['status'], service_type: 'taxi' | 'parcel' = 'parcel') =>
+    ({ id, service_type, status, driver_id: 'd', pickup: { lat: 0, lng: 0 }, dropoff: { lat: 0, lng: 0 }, pickup_address: null, dropoff_address: null, total_cents: 0 }) as LiveTrip;
+  const show = (l: { trip_id: string; kind: string }[]) => l.map((x) => `${x.kind}:${x.trip_id}`);
+
+  it('follows the server order, drops finished stops and leaves taxis out', () => {
+    const route = [{ trip_id: 'x', kind: 'dropoff' as const }, { trip_id: 'a', kind: 'pickup' as const }, { trip_id: 'b', kind: 'dropoff' as const }, { trip_id: 'a', kind: 'dropoff' as const }];
+    expect(show(runStops([p('a', 'picked_up'), p('b', 'picked_up'), p('x', 'completed'), p('t', 'matched', 'taxi')], route))).toEqual(['dropoff:b', 'dropoff:a']);
+  });
+  it('works without an order (older server): pickup before drop-off, new parcels last', () => {
+    expect(show(runStops([p('a', 'arrived')]))).toEqual(['pickup:a', 'dropoff:a']);
+    expect(show(runStops([p('n', 'matched'), p('b', 'picked_up')], [{ trip_id: 'b', kind: 'dropoff' }]))).toEqual(['dropoff:b', 'pickup:n', 'dropoff:n']);
   });
 });

@@ -5,6 +5,8 @@ export type ActiveMode = 'offline' | 'taxi' | 'parcel' | 'both';
 export interface Stop extends LatLng {
   kind: 'pickup' | 'dropoff';
   parcel_id: string;
+  /** Express parcel: its stops come before the others. */
+  express?: boolean;
 }
 
 /** Live driver state, kept in Redis (hash `driver:state:{id}`, TTL ~30 s). */
@@ -146,8 +148,10 @@ export const DEFAULT_CONFIG: DispatchConfig = {
   offer_timeout_sec: 40, // Mr. Kozah 2026-12-21: 40 s per driver, then the next closest
   acceptance_weight_sec: 10,
   max_offers: 5,
-  max_batch_detour_sec: 480,
-  max_existing_stop_delay_sec: 600,
+  // Several pickups per run (Mr. Kozah 2026-12-23): delivery time is not guaranteed to customers, so a pickup
+  // on the way may add up to 15 min of driving and push another parcel's stop back by up to 30 min.
+  max_batch_detour_sec: 900,
+  max_existing_stop_delay_sec: 1800,
   batch_bonus_sec: 30,
   alternative_permit_penalty_sec: 600,
   chain_enabled: true,

@@ -2,10 +2,11 @@ import type { TextSender } from '../parcels';
 import { randomUUID } from 'node:crypto';
 import type { WebSocket } from 'ws';
 import {
-  OfferBroker, StraightLineEta, haversineM,
+  OfferBroker, StraightLineEta, haversineM, planRun,
   type DriverState, type EtaProvider, type OfferChannel, type Stop,
 } from '@transpo/dispatch';
-import type { LiveTrip, ServerMessage } from './protocol';
+import { SIZE_UNITS } from '@transpo/pricing';
+import type { LiveTrip, RouteStop, ServerMessage } from './protocol';
 import type { Notifier } from '../push';
 import { MemoryKV, type LiveKV } from './kv';
 import { KvDriverStore } from './driver-store';
@@ -14,10 +15,12 @@ import { KvDriverStore } from './driver-store';
 export type DriverProfileState = Pick<DriverState,
   'driver_id' | 'can_drive_taxi' | 'can_deliver_parcel' | 'active_mode' | 'permits' | 'capacity_units' | 'acceptance_rate' | 'passenger_seats'>;
 
-export const SIZE_UNITS = { small: 1, medium: 2, large: 4 } as const;
+export { SIZE_UNITS };
 export const VEHICLE_CAPACITY: Record<string, number> = { car: 6, suv_van: 10, ebike_scooter: 2, bicycle: 2 };
 
-export interface ActiveTrip { trip_id: string; customer_id: string; service_type: 'taxi' | 'parcel'; units: number; pickup: Stop; dropoff: Stop; picked_up: boolean; attached_at: number }
+export interface ActiveTrip { trip_id: string; customer_id: string; service_type: 'taxi' | 'parcel'; units: number; pickup: Stop; dropoff: Stop; picked_up: boolean; attached_at: number;
+  /** Parcels: at the pickup's door; express. Both decide what comes first on the run. */
+  arrived?: boolean; express?: boolean }
 
 /** Every live key starts with this, so Redis can be shared with other uses. */
 export const LIVE_PREFIX = 'tp:live:';
@@ -334,7 +337,11 @@ export class LiveHub {
     if (!p) return [];
     const active = await this.activeTrips(driverId);
     if (p.active_mode === 'offline' && active.length === 0) return [];
-    if (!(await this.store.patch(driverId, { lat, lng }))) await this.store.upsert(liveState(p, lat, lng, active));
+    if (!(await this.store.patch(driverId, { lat, lng }))) {
+      await this.store.upsert(liveState(p, lat, lng, active));
+      // A run put in order before the position was known is ordered again from here.
+      if (active.length) await this.syncLoad(driverId, !!(await this.getJson<StoredRun>(`run:${driverId}`))?.unplaced);
+    }
     return active;
   }
 
@@ -384,10 +391,35 @@ export class LiveHub {
    * itself, then the straight-line estimate from there to the pickup.
    */
   async pickupEta(driverId: string, tripId: string, pickup: { lat: number; lng: number }): Promise<number | null> {
+    const run = await this.runEta(driverId, tripId);
+    if (run) return run.eta_sec;
     const ahead = await this.chainedBehind(driverId, tripId);
     if (!ahead) return this.etaTo(driverId, pickup);
     const toDrop = await this.etaTo(driverId, ahead.dropoff);
     return toDrop == null ? null : toDrop + CHAIN_DROPOFF_SEC + straightSec(ahead.dropoff, pickup);
+  }
+
+  /**
+   * A parcel on a run of several: seconds until the courier is at its next stop (its pickup, or its
+   * drop-off once aboard), counting the stops that come before it, and how many those are. Road time to
+   * the courier's next stop, then straight-line estimates. null when the trip is not on a parcel run.
+   */
+  async runEta(driverId: string, tripId: string): Promise<{ eta_sec: number | null; stops_before: number } | null> {
+    const d = await this.store.get(driverId);
+    if (!d || d.active_trip_type !== 'parcel') return null;
+    const i = d.waypoints.findIndex((w) => w.parcel_id === tripId);
+    if (i < 0) return null;
+    let sec = await this.etaTo(driverId, d.waypoints[0]!);
+    for (let k = 1; k <= i && sec != null; k++) sec += RUN_STOP_SEC + straightSec(d.waypoints[k - 1]!, d.waypoints[k]!);
+    return { eta_sec: sec, stops_before: i };
+  }
+
+  /** The courier's stops in the order to do them (parcels only; empty for taxis). */
+  async route(driverId: string): Promise<RouteStop[]> {
+    const list = await this.activeTrips(driverId);
+    if (!list.length || list.some((t) => t.service_type !== 'parcel')) return [];
+    const run = await this.getJson<StoredRun>(`run:${driverId}`);
+    return routeStops(orderStops(list, run?.order).stops);
   }
 
   /** The taxi ride still aboard when this (not yet picked up) trip was chained behind it, if any. */
@@ -399,12 +431,13 @@ export class LiveHub {
   }
 
   /** Called once a trip is matched (or restored after a restart). */
-  async attachTrip(driverId: string, t: { id: string; customer_id: string; service_type: 'taxi' | 'parcel'; status: string; pickup: { lat: number; lng: number }; dropoff: { lat: number; lng: number }; parcel_size?: keyof typeof SIZE_UNITS | null }, attachedAt = Date.now()) {
-    const units = t.service_type === 'parcel' ? SIZE_UNITS[t.parcel_size ?? 'small'] : 0;
+  async attachTrip(driverId: string, t: { id: string; customer_id: string; service_type: 'taxi' | 'parcel'; status: string; pickup: { lat: number; lng: number }; dropoff: { lat: number; lng: number }; parcel_size?: keyof typeof SIZE_UNITS | null; parcel_units?: number; is_express?: boolean | null }, attachedAt = Date.now()) {
+    const units = t.service_type === 'parcel' ? t.parcel_units ?? SIZE_UNITS[t.parcel_size ?? 'small'] : 0;
     const trip: ActiveTrip = {
       trip_id: t.id, customer_id: t.customer_id, service_type: t.service_type, units, attached_at: attachedAt,
       pickup: { ...t.pickup, kind: 'pickup', parcel_id: t.id }, dropoff: { ...t.dropoff, kind: 'dropoff', parcel_id: t.id },
       picked_up: t.status === 'picked_up' || t.status === 'in_progress',
+      ...(t.status === 'arrived' ? { arrived: true } : {}), ...(t.is_express ? { express: true } : {}),
     };
     await this.kv.hset(this.k(`trips:${driverId}`), { [t.id]: JSON.stringify(trip) });
     await this.syncLoad(driverId);
@@ -416,11 +449,17 @@ export class LiveHub {
     await this.syncLoad(driverId);
   }
 
-  async markPickedUp(driverId: string, tripId: string) {
+  async markPickedUp(driverId: string, tripId: string) { await this.markTrip(driverId, tripId, { picked_up: true }); }
+  /** Courier at a parcel's pickup: that stop is finished first. */
+  async markArrived(driverId: string, tripId: string) { await this.markTrip(driverId, tripId, { arrived: true }); }
+
+  private async markTrip(driverId: string, tripId: string, change: Partial<ActiveTrip>) {
     const raw = (await this.kv.hgetall(this.k(`trips:${driverId}`)))[tripId];
     if (!raw) return;
-    await this.kv.hset(this.k(`trips:${driverId}`), { [tripId]: JSON.stringify({ ...JSON.parse(raw), picked_up: true }) });
-    await this.syncLoad(driverId);
+    await this.kv.hset(this.k(`trips:${driverId}`), { [tripId]: JSON.stringify({ ...JSON.parse(raw), ...change }) });
+    // Arrived somewhere other than the next stop: the rest is put in order again from there.
+    const first = change.arrived ? (await this.route(driverId))[0] : undefined;
+    await this.syncLoad(driverId, !!first && first.trip_id !== tripId);
   }
 
   async detachTrip(driverId: string, tripId: string) {
@@ -437,8 +476,31 @@ export class LiveHub {
       .sort((a, b) => a.attached_at - b.attached_at);
   }
 
-  private async syncLoad(driverId: string) {
-    await this.store.patch(driverId, loadOf(await this.activeTrips(driverId)));
+  /**
+   * Writes the driver's load. A courier's parcels keep the order worked out when the last one was added
+   * (finished stops just drop out, so the next stop never changes under the courier); a new parcel, or
+   * `replan`, works the order out again (planRun). The courier's app gets the order each time.
+   */
+  private async syncLoad(driverId: string, replan = false) {
+    const list = await this.activeTrips(driverId);
+    let run: StoredRun | null = null;
+    const parcels = list.length > 0 && list.every((t) => t.service_type === 'parcel');
+    if (parcels) {
+      run = await this.getJson<StoredRun>(`run:${driverId}`);
+      if (replan || !run || !orderStops(list, run.order).complete) {
+        const at = await this.location(driverId);
+        const items = list.map((t) => ({ id: t.trip_id, pickup: t.pickup, dropoff: t.dropoff, picked_up: t.picked_up, arrived: t.arrived, express: t.express }));
+        const stops = await planRun(at, items, this.eta).catch((e) => {
+          this.log('courier run: road times failed, using straight line', e);
+          return planRun(at, items, new StraightLineEta(30));
+        });
+        run = { order: stops.map(stopKey), ...(at ? {} : { unplaced: true }) };
+        await this.kv.set(this.k(`run:${driverId}`), JSON.stringify(run), { px: DAY_MS });
+      }
+    }
+    const load = loadOf(list, run?.order);
+    await this.store.patch(driverId, load);
+    if (parcels) await this.toDriver(driverId, { type: 'route', stops: routeStops(load.waypoints) });
   }
 }
 
@@ -463,12 +525,28 @@ function scaleEta(c: RoadEta, at: { lat: number; lng: number }, to: { lat: numbe
   return Math.max(0, Math.round(c.sec * Math.min(1.5, straightNow / then)));
 }
 
-/** Remaining stops in the order the trips were accepted. Good enough for the insertion heuristic. */
-function loadOf(list: ActiveTrip[]): Pick<DriverState, 'active_trip_type' | 'load_units' | 'waypoints'> {
+/** Time at a parcel stop (find the door, photo, PIN), in the ETAs of the stops after it. */
+const RUN_STOP_SEC = 180;
+/** The order of a courier's run, as stop keys; may still name stops already done. unplaced: made without a GPS position. */
+interface StoredRun { order: string[]; unplaced?: boolean }
+const stopKey = (s: Stop) => `${s.parcel_id}:${s.kind}`;
+const routeStops = (stops: Stop[]): RouteStop[] => stops.map((s) => ({ trip_id: s.parcel_id, kind: s.kind }));
+
+/** Remaining stops, in the run's order. complete: the run knows every one of them. */
+function orderStops(list: ActiveTrip[], order: string[] = []): { stops: Stop[]; complete: boolean } {
+  const left = list.flatMap((t) => (t.picked_up ? [t.dropoff] : [t.pickup, t.dropoff]).map((s): Stop => (t.express ? { ...s, express: true } : s)));
+  const rank = new Map(order.map((k, i) => [k, i]));
+  const pos = (s: Stop) => rank.get(stopKey(s)) ?? Infinity;
+  const known = left.filter((s) => pos(s) !== Infinity).sort((a, b) => pos(a) - pos(b));
+  return { stops: [...known, ...left.filter((s) => pos(s) === Infinity)], complete: known.length === left.length };
+}
+
+/** What a driver carries and the stops left: taxis in the order accepted, parcels in the run's order. */
+function loadOf(list: ActiveTrip[], order?: string[]): Pick<DriverState, 'active_trip_type' | 'load_units' | 'waypoints'> {
   return {
     active_trip_type: list.some((t) => t.service_type === 'taxi') ? 'taxi' : list.length ? 'parcel' : 'none',
     load_units: list.reduce((a, t) => a + t.units, 0),
-    waypoints: list.flatMap((t) => (t.picked_up ? [t.dropoff] : [t.pickup, t.dropoff])),
+    waypoints: orderStops(list, order).stops,
   };
 }
 

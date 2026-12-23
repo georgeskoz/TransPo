@@ -1,4 +1,5 @@
 import type { DispatchConfig, DriverState, EtaProvider, LatLng, ParcelRequest } from './types';
+import { canCarry } from './run';
 
 export interface ParcelScore {
   driver_id: string;
@@ -32,14 +33,16 @@ function arrivals(order: number[], m: number[][]): number[] {
  * Fixes vs the spec: capacity is in size units (not parcel count); every already-assigned
  * stop is protected by a max-delay guard; the cost blends detour and the new parcel's
  * own pickup wait so a "cheap" insertion at the end of a long route doesn't win.
+ *
+ * Express parcels are collected and dropped off before the courier's other stops, whatever that delays;
+ * a courier carries one express parcel at a time, and nothing is inserted ahead of it.
  */
 export async function scoreParcelCandidate(
   d: DriverState, req: ParcelRequest, eta: EtaProvider, cfg: DispatchConfig,
 ): Promise<ParcelScore | null> {
   if (d.active_trip_type === 'taxi') return null; // never batch onto a taxi passenger
-  if (d.load_units + req.size_units > d.capacity_units) return null;
+  if (!canCarry(d, req.size_units, req.is_express)) return null;
   const idle = d.waypoints.length === 0;
-  if (!idle && req.is_express) return null; // express parcels are single-trip
 
   // points: 0 = driver, 1..n = existing stops, n+1 = new pickup, n+2 = new dropoff
   const points: LatLng[] = [d, ...d.waypoints, req.pickup, req.dropoff];
@@ -58,8 +61,19 @@ export async function scoreParcelCandidate(
   const baseArr = arrivals(baseOrder, m);
   const baseTotal = baseArr[baseArr.length - 1] ?? 0;
 
+  if (req.is_express) {
+    const order = [P, D, ...baseOrder];
+    const arr = arrivals(order, m);
+    const pickupEta = arr[0] ?? Infinity;
+    const delay = (arr[arr.length - 1] ?? Infinity) - baseTotal;
+    if (!Number.isFinite(delay)) return null;
+    // The wait it causes the others counts a little, so a free courier about as close goes first.
+    return { driver_id: d.driver_id, cost_sec: pickupEta + 0.25 * Math.max(0, delay), pickup_eta_sec: pickupEta, batched: true, detour_sec: delay, route: order.map((x) => x - 1) };
+  }
+
   let best: ParcelScore | null = null;
-  for (let i = 0; i <= n; i++) {
+  const first = d.waypoints.map((w) => !!w.express).lastIndexOf(true) + 1;
+  for (let i = first; i <= n; i++) {
     for (let j = i; j <= n; j++) {
       // insert pickup before existing stop i, dropoff before existing stop j (after pickup)
       const order = [...baseOrder.slice(0, i), P, ...baseOrder.slice(i, j), D, ...baseOrder.slice(j)];

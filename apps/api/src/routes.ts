@@ -10,9 +10,9 @@ import { requireDriver, requireRole } from './auth';
 import { staffMay } from './staff-access';
 import { DocumentError, persistDocuments } from './documents';
 import type { ObjectStore } from './storage';
-import { operatorFor, parcelTier } from '@transpo/pricing';
+import { maxBoxes, operatorFor, parcelTier } from '@transpo/pricing';
 import { MAX_SEATS, MAX_TAXIS_LIMIT, maxTaxis, dispatchAt, scheduleError, schedulingRules, suggestPickup } from '@transpo/dispatch';
-import { ParcelBody, needsPin, newTrackingToken, recipientText, toE164, trackingUrl, type TextSender } from './parcels';
+import { ParcelBody, needsPin, newLabelCode, newTrackingToken, recipientText, toE164, trackingUrl, type TextSender } from './parcels';
 import { passengerBookedText } from './passenger-texts';
 import { randomUUID } from 'node:crypto';
 import type { PaymentsService } from './payments/service';
@@ -115,6 +115,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
   async function createTrip(userId: string, raw: unknown, staffBy: string | null): Promise<{ status: number; body: Record<string, any> }> {
     const body = TripBody.parse(raw);
     if (body.service_type === 'parcel' && !body.parcel) return { status: 400, body: { error: 'parcel_details_required' } };
+    if (body.parcel && body.parcel.boxes > maxBoxes(body.parcel.size)) return { status: 400, body: { error: 'too_many_boxes', max_boxes: maxBoxes(body.parcel.size) } };
     if ((body.scheduled_for || body.arrive_by) && body.service_type !== 'taxi') return { status: 400, body: { error: 'scheduled_taxi_only' } };
     if ((body.taxis > 1 || body.passenger_contacts.some(Boolean)) && body.service_type !== 'taxi') return { status: 400, body: { error: 'group_taxi_only' } };
     if (body.passenger_contacts.length > body.taxis) return { status: 400, body: { error: 'too_many_passenger_contacts' } };
@@ -218,18 +219,19 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
         const tier = parcelTier(parcel);
         const pin = needsPin(parcel.proof_required) ? String(Math.floor(1000 + Math.random() * 9000)) : null;
         const tracking = newTrackingToken();
+        const label = newLabelCode();
         await client.query(
           `INSERT INTO parcels (trip_id, size, weight_kg, is_express, recipient_name, recipient_phone, instructions, pickup_instructions,
-                                otp_hash, tier, is_heavy, proof_required, tracking_token_hash)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9::text IS NULL THEN NULL ELSE crypt($9, gen_salt('bf')) END, $10, $11, $12, $13)`,
+                                otp_hash, tier, is_heavy, proof_required, tracking_token_hash, boxes, label_code)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9::text IS NULL THEN NULL ELSE crypt($9, gen_salt('bf')) END, $10, $11, $12, $13, $14, $15)`,
           [trip.id, parcel.size, parcel.weight_kg, parcel.is_express, parcel.recipient_name, parcel.recipient_phone,
             parcel.dropoff_instructions ?? parcel.instructions ?? null, parcel.pickup_instructions ?? null,
-            pin, tier.tier, tier.heavy, parcel.proof_required, tracking.hash],
+            pin, tier.tier, tier.heavy, parcel.proof_required, tracking.hash, parcel.boxes, label],
         );
         if (pin) trip.delivery_pin = pin; // shown once to the sender; also texted to the recipient
         trip.tracking_token = tracking.token;
         trip.tracking_url = trackingUrl(tracking.token);
-        trip.parcel = { size: parcel.size, tier: tier.tier, heavy: tier.heavy, upgraded: tier.upgraded, proof_required: parcel.proof_required };
+        trip.parcel = { size: parcel.size, tier: tier.tier, heavy: tier.heavy, upgraded: tier.upgraded, proof_required: parcel.proof_required, boxes: parcel.boxes, label_code: label };
         if (parcel.notify_recipient && deps.texts) {
           const sender = (await client.query(`SELECT full_name FROM users WHERE id = $1`, [userId])).rows[0]?.full_name ?? null;
           const texts = deps.texts;

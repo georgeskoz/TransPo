@@ -114,9 +114,14 @@ describe('parcel dispatch and batching', () => {
     expect(out).toMatchObject({ status: 'matched', driver_id: 'busy', batched: true });
   });
 
-  it('keeps express parcels single-trip', async () => {
+  it('puts an express parcel ahead of the stops a courier already has, one express at a time', async () => {
     const busy = driver('busy', PARLIAMENT, { load_units: 1, waypoints: [{ kind: 'dropoff', parcel_id: 'old', ...LANSDOWNE }] });
-    expect(await scoreParcelCandidate(busy, { ...parcel, is_express: true }, eta, DEFAULT_CONFIG)).toBeNull();
+    expect(await scoreParcelCandidate(busy, { ...parcel, is_express: true }, eta, DEFAULT_CONFIG)).toMatchObject({ batched: true, route: [1, 2, 0] });
+    const withExpress = driver('e', PARLIAMENT, { load_units: 1, waypoints: [{ kind: 'dropoff', parcel_id: 'old', express: true, ...LANSDOWNE }] });
+    expect(await scoreParcelCandidate(withExpress, { ...parcel, is_express: true }, eta, DEFAULT_CONFIG)).toBeNull();
+    // A standard parcel may join, but only after the express drop-off.
+    const joined = await scoreParcelCandidate(withExpress, parcel, eta, { ...DEFAULT_CONFIG, max_batch_detour_sec: 5000 });
+    expect(joined!.route![0]).toBe(0);
   });
 
   it('respects capacity in size units', async () => {

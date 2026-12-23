@@ -66,6 +66,7 @@ export default function TrackScreen() {
               <Text style={{ fontSize: 20, fontWeight: '800' }}>{s.trackStatus[view.status]}</Text>
             </View>
             {view.eta_sec != null ? <Text style={{ fontSize: 16 }}>{s.etaMinutes} {Math.max(1, Math.round(view.eta_sec / 60))} {s.minutes}</Text> : null}
+            {['courier_assigned', 'on_the_way'].includes(view.status) ? <Text style={{ color: colors.muted }}>{view.stops_before ? `${s.timing.stopsBefore(view.stops_before)} ` : ''}{s.timing.estimate}</Text> : null}
             {view.recipient_first_name ? <Row label={s.trackFor} value={view.recipient_first_name} /> : null}
             {view.dropoff_address ? <Row label={s.to} value={view.dropoff_address} /> : null}
             {view.proof_method ? <Text style={{ color: colors.parcel, fontWeight: '700' }}>✓ {s.deliveredBy} {view.proof_method === 'photo' ? s.podPhoto : s.podPin}</Text> : null}

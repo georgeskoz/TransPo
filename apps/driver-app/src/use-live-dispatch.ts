@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState, type AppStateStatus } from 'react-native';
 import * as Location from 'expo-location';
-import { applyTripMessage, isActive, type DriverCancelReason, type DropoffPayment, type LiveConnection, type LiveServerMessage, type LiveTrip, type LocationFix, type Strings, type TransPoClient } from '@transpo/client';
+import { applyTripMessage, isActive, type DriverCancelReason, type DropoffPayment, type LiveConnection, type LiveServerMessage, type LiveTrip, type LocationFix, type RouteStop, type Strings, type TransPoClient } from '@transpo/client';
 import { colors } from '@transpo/ui';
 import { setForegroundSink, startTracking, stopTracking, toFix, type TrackingState } from './background-location';
 import { startOfferRing, stopOfferRing } from './offer-ring';
 import { clearTripMeter, feedTripMeter, setMeterRelay, startTripMeter, tripMeterPauses, tripMeterReading } from './trip-meter';
 
 /** chained: the driver has a passenger aboard; this ride comes right after that drop-off. */
-export interface LiveOffer { trip: LiveTrip; eta_sec: number; expires_at: number; timeout_sec: number; chained?: boolean }
+export interface LiveOffer { trip: LiveTrip; eta_sec: number; expires_at: number; timeout_sec: number; chained?: boolean; /** Parcel picked up on the way, with others already aboard or accepted. */ batched?: boolean }
 
 /** How long "The customer cancelled" and the like stay on the map. */
 const NOTICE_MS = 10_000;
@@ -20,6 +20,8 @@ const NOTICE_MS = 10_000;
 export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings) {
   const [offer, setOffer] = useState<LiveOffer>();
   const [trips, setTrips] = useState<LiveTrip[]>([]);
+  // Courier with several parcels: the stops in the server's order (see runStops).
+  const [route, setRoute] = useState<RouteStop[]>([]);
   const [connected, setConnected] = useState(false);
   const [notice, setNotice] = useState<'offerExpired' | 'offerCancelled' | 'offerTaken' | 'driverCancelledEnded' | 'driverCancelledRedispatched'>();
   // News about an offer or a cancel, not a state: it goes away by itself (or on tap, or when going offline).
@@ -52,12 +54,16 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
         if (up && AppState.currentState !== 'active') conn.current?.send({ type: 'app_state', state: 'background' });
       },
       onMessage: (m: LiveServerMessage) => {
-        if (m.type === 'offer') { setNotice(undefined); show({ trip: m.trip, eta_sec: m.eta_sec, expires_at: m.expires_in_ms != null ? Date.now() + m.expires_in_ms : m.expires_at, timeout_sec: m.timeout_sec, chained: !!m.chained }); }
+        if (m.type === 'offer') { setNotice(undefined); show({ trip: m.trip, eta_sec: m.eta_sec, expires_at: m.expires_in_ms != null ? Date.now() + m.expires_in_ms : m.expires_at, timeout_sec: m.timeout_sec, chained: !!m.chained, batched: !!m.batched }); }
         else if (m.type === 'offer_withdrawn') {
           if (current.current?.trip.id !== m.trip_id) return;
           setNotice(m.reason === 'trip_cancelled' ? 'offerCancelled' : m.reason === 'taken' ? 'offerTaken' : 'offerExpired');
           show(undefined);
-        } else setTrips((list) => applyTripMessage(list, m).filter(isActive));
+        } else if (m.type === 'route') setRoute(m.stops);
+        else {
+          if (m.type === 'hello') setRoute(m.route ?? []);
+          setTrips((list) => applyTripMessage(list, m).filter(isActive));
+        }
       },
     });
     conn.current = c;
@@ -191,5 +197,5 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
   const rated = useCallback((tripId: string) => setToRate((l) => l.filter((x) => x.id !== tripId)), []);
   const paid = useCallback((tripId: string) => setToPay((l) => l.filter((x) => x.id !== tripId)), []);
 
-  return { offer, trips, connected, notice, clearNotice, respond, advance, cancel, gps, toRate, rated, toPay, paid, position, refreshPosition };
+  return { offer, trips, route, connected, notice, clearNotice, respond, advance, cancel, gps, toRate, rated, toPay, paid, position, refreshPosition };
 }

@@ -6,7 +6,17 @@
 import type { LiveConnection, LiveHandlers, LiveServerMessage, LiveTrip, TripStatus } from './live';
 import type { DeliveryProof, LatLng, ProofRequired, TrackingView } from './index';
 
-interface DemoParcel { proof: ProofRequired; recipient: string; dropoff_address: string | null; size: 'small' | 'medium' | 'large' }
+interface DemoParcel { proof: ProofRequired; recipient: string; dropoff_address: string | null; size: 'small' | 'medium' | 'large'; express: boolean; boxes: number; label_code: string }
+
+/** Demo couriers get these three pickups one after the other, to show a run of several parcels. */
+const DEMO_RUN = [
+  { label: 'K7P4', boxes: 2, to: 'Marie', from_address: 'Rideau Centre', address: 'Lansdowne Park', express: false, pickup: { lat: 45.4255, lng: -75.6925 }, dropoff: { lat: 45.4019, lng: -75.6835 } },
+  { label: 'M3T9', boxes: 1, to: 'Alain', from_address: 'Marché By', address: '150, rue Elgin', express: false, pickup: { lat: 45.4275, lng: -75.6922 }, dropoff: { lat: 45.4183, lng: -75.6919 } },
+  { label: 'R6W3', boxes: 1, to: 'Sophie', from_address: '240, rue Sparks', address: 'Musée canadien de la nature', express: true, pickup: { lat: 45.4215, lng: -75.7005 }, dropoff: { lat: 45.4127, lng: -75.6886 } },
+];
+
+/** Same shape as the server's label codes. */
+export const demoLabel = () => ['ACDEFHJKLMNPRTUVWXY', '34679', 'ACDEFHJKLMNPRTUVWXY', '34679'].map((set) => set[Math.floor(Math.random() * set.length)]).join('');
 
 type Listener = (m: LiveServerMessage) => void;
 
@@ -27,11 +37,23 @@ export class DemoLive {
         if (msg.type !== 'offer_response') return;
         const t = this.trips.get(msg.trip_id);
         if (!t || t.status !== 'requested') return;
-        if (msg.accept) this.set(t.id, 'matched', { driver_id: 'demo-driver' });
+        if (msg.accept) {
+          this.set(t.id, 'matched', { driver_id: 'demo-driver' });
+          if (t.parcel) { this.sendRoute(); if (this.offered < DEMO_RUN.length) this.driverOnline('parcel'); }
+        }
         else { this.trips.delete(t.id); }
       },
       close: () => { this.listeners.delete(l); },
     };
+  }
+
+  private offered = 0;
+  /** Express first, then the pickups, then the drop-offs (the server works out the real order). */
+  private sendRoute() {
+    const mine = [...this.trips.values()].filter((t) => t.service_type === 'parcel' && ['matched', 'arrived', 'picked_up'].includes(t.status));
+    const x = mine.filter((t) => t.parcel?.is_express), rest = mine.filter((t) => !t.parcel?.is_express);
+    const p = (t: LiveTrip) => ({ trip_id: t.id, kind: 'pickup' as const }), d = (t: LiveTrip) => ({ trip_id: t.id, kind: 'dropoff' as const });
+    this.emit({ type: 'route', stops: [...x.flatMap((t) => [p(t), d(t)]), ...rest.map(p), ...[...rest].reverse().map(d)] });
   }
 
   private emit(m: LiveServerMessage) { this.listeners.forEach((l) => l(m)); }
@@ -56,21 +78,22 @@ export class DemoLive {
     if (mode === 'offline') return;
     this.offerTimer = setTimeout(() => {
       const parcel = mode === 'parcel';
+      const run = DEMO_RUN[this.offered++ % DEMO_RUN.length]!;
       const id = `demo-offer-${Date.now()}`;
       const trip: LiveTrip = {
         id, service_type: parcel ? 'parcel' : 'taxi', status: 'requested', driver_id: null,
-        pickup: { lat: 45.4255, lng: -75.6925 }, dropoff: parcel ? { lat: 45.4019, lng: -75.6835 } : { lat: 45.3225, lng: -75.6692 },
-        pickup_address: 'Rideau Centre', dropoff_address: parcel ? 'Lansdowne Park' : 'Ottawa Airport (YOW)',
+        pickup: parcel ? run.pickup : { lat: 45.4255, lng: -75.6925 }, dropoff: parcel ? run.dropoff : { lat: 45.3225, lng: -75.6692 },
+        pickup_address: parcel ? run.from_address : 'Rideau Centre', dropoff_address: parcel ? run.address : 'Ottawa Airport (YOW)',
         total_cents: parcel ? 1475 : 2854, payout_cents: parcel ? 1180 : 2283, rider_rating: { average: 4.8, count: 12 },
         ...(parcel ? {} : { rider_note: 'Porte 3, côté Rideau. J’ai une grosse valise.', extra_cargo: true }),
         parcel: parcel ? {
-          size: 'small', is_express: false, proof_required: 'pin_or_photo', recipient_name: 'Marie', weight_kg: 2, contents: 'Documents', sender_confirmed_at: new Date().toISOString(),
+          size: 'small', is_express: run.express, boxes: run.boxes, label_code: run.label, proof_required: 'pin_or_photo', recipient_name: run.to, weight_kg: 2, contents: 'Documents', sender_confirmed_at: new Date().toISOString(),
           pickup_instructions: 'Comptoir du service à la clientèle, niveau 1', dropoff_instructions: 'Porte de côté, sonner deux fois',
           instructions: 'Porte de côté, sonner deux fois',
         } : undefined,
       };
       this.trips.set(id, { ...trip, pin: parcel ? '1234' : undefined });
-      this.emit({ type: 'offer', trip, eta_sec: 240, batched: false, expires_at: Date.now() + 20_000, timeout_sec: 20 });
+      this.emit({ type: 'offer', trip, eta_sec: 240, batched: parcel && [...this.trips.values()].some((x) => x.id !== id && ['matched', 'arrived', 'picked_up'].includes(x.status)), expires_at: Date.now() + 20_000, timeout_sec: 20 });
       this.offerTimer = setTimeout(() => {
         if (this.trips.get(id)?.status === 'requested') { this.trips.delete(id); this.emit({ type: 'offer_withdrawn', trip_id: id, reason: 'timeout' }); }
       }, 20_000);
@@ -142,7 +165,7 @@ export class DemoLive {
       requested_at: new Date().toISOString(), recipient: parcel?.recipient,
       ...(stops?.length ? { stops } : {}),
       ...(group ? { group } : {}),
-      parcel: parcel ? { size: parcel.size, is_express: false, proof_required: parcel.proof, recipient_name: parcel.recipient } : undefined,
+      parcel: parcel ? { size: parcel.size, is_express: parcel.express, boxes: parcel.boxes, label_code: parcel.label_code, proof_required: parcel.proof, recipient_name: parcel.recipient } : undefined,
     });
     this.emit({ type: 'trip', trip: this.public(this.trips.get(trip.id)!) });
     this.later(3000, () => this.set(trip.id, 'matched', { driver_id: 'demo-driver', driver_location: start, driver_rating: { average: 4.9, count: 214 } }));
