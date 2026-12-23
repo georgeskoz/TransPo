@@ -6,9 +6,9 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { Banner, Button, Card, Chip, Field, FieldLabel, Label, Screen, Segmented, colors } from '@transpo/ui';
 import { PROVINCES, errorText, type HomeAddress } from '@transpo/client';
 import { useDriver } from '@/src/driver-context';
-import { saveSettings, useDeviceSettings, type DeviceSettings } from '@/src/device-settings';
+import { RING_TONES, saveSettings, useDeviceSettings, type DeviceSettings } from '@/src/device-settings';
 import { PrefSwitch } from '@/src/menu-row';
-import { previewOfferRing } from '@/src/offer-ring';
+import { previewOfferRing, stopPreview } from '@/src/offer-ring';
 
 const PAGES = { address: Address, sounds: Sounds, voice: Voice, navigation: Navigation, display: Display };
 
@@ -25,19 +25,44 @@ export default function SettingsPage() {
   );
 }
 
+function Radio({ label, selected, onPress }: { label: string; selected: boolean; onPress: () => void }) {
+  return (
+    <Pressable onPress={onPress} accessibilityRole="radio" accessibilityState={{ selected }} accessibilityLabel={label}
+      style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48 }}>
+      <Ionicons name={selected ? 'radio-button-on' : 'radio-button-off'} size={24} color={selected ? colors.brand : colors.muted} />
+      <Text style={{ fontSize: 17, fontWeight: '600', color: colors.ink }}>{label}</Text>
+    </Pressable>
+  );
+}
+
 function Sounds() {
   const { s } = useDriver();
   const x = s.settings;
   const d = useDeviceSettings();
+  useEffect(() => stopPreview, []);
   return (
+    <>
+    <Card>
+      <Label>{x.tone}</Label>
+      {RING_TONES.map((tone) => (
+        <View key={tone} style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <Radio label={x.tones[tone]} selected={d.ringTone === tone} onPress={() => saveSettings({ ringTone: tone })} />
+          <Pressable onPress={() => previewOfferRing(tone)} accessibilityRole="button" accessibilityLabel={`${x.test}: ${x.tones[tone]}`} hitSlop={6}
+            style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 6, borderWidth: 1, borderColor: colors.brand, borderRadius: 999, paddingHorizontal: 14, paddingVertical: 8, opacity: pressed ? 0.6 : 1 })}>
+            <Ionicons name="play" size={14} color={colors.brand} />
+            <Text style={{ color: colors.brand, fontWeight: '700' }}>{x.listen}</Text>
+          </Pressable>
+        </View>
+      ))}
+    </Card>
     <Card>
       <Label>{x.volume}</Label>
       <Segmented<DeviceSettings['ringVolume']> value={d.ringVolume} onChange={(ringVolume) => saveSettings({ ringVolume })}
         options={[{ value: 'low', label: x.low }, { value: 'medium', label: x.medium }, { value: 'high', label: x.high }]} />
       <Text style={{ color: colors.muted }}>{x.volumeHint}</Text>
       <PrefSwitch title={x.vibrate} hint={x.vibrateHint} value={d.vibrate} onChange={(vibrate) => saveSettings({ vibrate })} />
-      <Button variant="secondary" title={x.test} onPress={previewOfferRing} />
     </Card>
+    </>
   );
 }
 
@@ -65,11 +90,7 @@ function Navigation() {
     <Card>
       <Label>{x.navApp}</Label>
       {apps.map((a) => (
-        <Pressable key={a.value} onPress={() => saveSettings({ navApp: a.value })} accessibilityRole="radio" accessibilityState={{ selected: d.navApp === a.value }} accessibilityLabel={a.label}
-          style={{ flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48 }}>
-          <Ionicons name={d.navApp === a.value ? 'radio-button-on' : 'radio-button-off'} size={24} color={d.navApp === a.value ? colors.brand : colors.muted} />
-          <Text style={{ fontSize: 17, fontWeight: '600', color: colors.ink }}>{a.label}</Text>
-        </Pressable>
+        <Radio key={a.value} label={a.label} selected={d.navApp === a.value} onPress={() => saveSettings({ navApp: a.value })} />
       ))}
       {d.navApp === 'transpo'
         ? <PrefSwitch title={x.auto} hint={x.autoHint} value={d.autoNav} onChange={(autoNav) => saveSettings({ autoNav })} />

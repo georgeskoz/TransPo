@@ -266,6 +266,22 @@ describe.skipIf(!url)('live GPS and push notifications', () => {
     expect(await app.live.hub.location(DRIVER)).toEqual(RIDEAU_CENTRE);
   });
 
+  it('rings with the tone picked on the phone', async () => {
+    const reg = await post('/v1/push-tokens', { token: DRIVER_TOKEN, platform: 'ios', offer_sound: 'offer_ring_bells' }, DRIVER_USER);
+    expect(reg.statusCode).toBe(201);
+    const driver = await connect(DRIVER_USER, RIDEAU_CENTRE);
+    driver.send({ type: 'app_state', state: 'background' });
+    await wait(50);
+    const trip = await requestTrip();
+    await driver.next((m) => m.type === 'offer');
+    await settle();
+    expect(sentTo(DRIVER_TOKEN)[0]).toMatchObject({ sound: 'offer_ring_bells.wav', channelId: 'offer_ring_bells', data: { type: 'offer', trip_id: trip.id } });
+    driver.send({ type: 'offer_response', trip_id: trip.id, accept: false });
+    await app.live.dispatcher.settle();
+    await settle();
+    expect((await post('/v1/push-tokens', { token: DRIVER_TOKEN, offer_sound: '../x' }, DRIVER_USER)).statusCode).toBe(400);
+  });
+
   it('pushes an offer to a driver whose app is in the background, and shows it again when they open the app', async () => {
     await post('/v1/push-tokens', { token: DRIVER_TOKEN, platform: 'android' }, DRIVER_USER);
     let driver = await connect(DRIVER_USER, RIDEAU_CENTRE);
