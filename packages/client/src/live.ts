@@ -3,6 +3,7 @@
  * driver positions. Reconnects with backoff; the server re-sends active trips on every connect.
  */
 import type { LatLng, ServiceType, Trip } from './index';
+import type { PetSize } from './pets';
 
 export type TripStatus = Trip['status'];
 
@@ -79,6 +80,9 @@ export interface LiveTrip {
   /** Taxi options the rider ticked. Absent = no. */
   has_pet?: boolean;
   extra_cargo?: boolean;
+  /** With has_pet: its size (absent = not given) and what it is, in the rider's words. */
+  pet_size?: PetSize;
+  pet_note?: string;
   /** Billed to a company account (monthly invoice): the driver takes no payment. reference: rider side only. */
   billed_to?: { name: string; reference?: string | null };
   /** Driver on the way and late: level 1 past the first threshold (12 min), 2 past the second (15 min). */

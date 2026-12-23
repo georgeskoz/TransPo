@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { router } from 'expo-router';
-import { Text } from 'react-native';
+import { Text, View } from 'react-native';
 import { Banner, Button, Card, Label, Screen, Segmented, colors } from '@transpo/ui';
-import { ApiError, MIN_RIDER_RATING_CHOICES, errorText, type DriverMode, type DriverPreferences } from '@transpo/client';
+import { ApiError, MIN_RIDER_RATING_CHOICES, PET_SIZES, errorText, type DriverMode, type DriverPreferences, type PetSize } from '@transpo/client';
 import { useDriver } from '@/src/driver-context';
 import { PrefSwitch } from '@/src/menu-row';
 import { needsInspection } from '@/src/inspection-status';
@@ -12,7 +12,7 @@ const DEFAULT_MIN = 4.5;
 
 /**
  * Preferences (Menu > Preferences, or Options on Home): which services the driver works (what GO goes
- * online as; changed at once when online), accept cash, and what dispatch honours: pets, extra cargo and a minimum customer rating.
+ * online as; changed at once when online), accept cash, and what dispatch honours: pets (up to a size), extra cargo and a minimum customer rating.
  */
 export default function PreferencesScreen() {
   const { s, api, locale, driver, setDriver, workMode, setWorkMode } = useDriver();
@@ -27,8 +27,9 @@ export default function PreferencesScreen() {
   const acceptCash = driver.accept_cash !== false;
   const minRating = driver.min_rider_rating ?? null;
   const pets = driver.accept_pets !== false;
+  const maxPet = driver.max_pet_size ?? 'large';
   const cargo = driver.accept_extra_cargo !== false;
-  const filtering = !acceptCash || minRating != null || (driver.can_drive_taxi && (!pets || !cargo));
+  const filtering = !acceptCash || minRating != null || (driver.can_drive_taxi && (!pets || maxPet !== 'large' || !cargo));
 
   async function pickWork(m: Work) {
     setError(undefined);
@@ -85,6 +86,14 @@ export default function PreferencesScreen() {
           <>
             <PrefSwitch title={s.prefsPets} hint={s.prefsPetsHint} value={pets} disabled={busy}
               onChange={(v) => { void save({ accept_pets: v }); }} />
+            {pets ? (
+              <View style={{ gap: 6 }}>
+                <Text style={{ fontWeight: '700', color: colors.ink }}>{s.prefsPetSize}</Text>
+                <Segmented<PetSize> compact value={maxPet} onChange={(v) => { void save({ max_pet_size: v }); }}
+                  options={PET_SIZES.map((v) => ({ value: v, label: s.petSizes[v] }))} />
+                <Text style={{ color: colors.muted }}>{s.petSizeHints[maxPet]}.{maxPet !== 'large' ? ` ${s.prefsPetSizeHint}` : ''}</Text>
+              </View>
+            ) : null}
             <PrefSwitch title={s.prefsCargo} hint={s.prefsCargoHint} value={cargo} disabled={busy}
               onChange={(v) => { void save({ accept_extra_cargo: v }); }} />
           </>
@@ -102,7 +111,7 @@ export default function PreferencesScreen() {
 
       {error ? <Banner tone="danger" text={error} /> : null}
       {filtering ? (
-        <Button variant="secondary" title={s.prefsReset} disabled={busy} onPress={() => { void save({ accept_cash: true, min_rider_rating: null, accept_pets: true, accept_extra_cargo: true }); }} />
+        <Button variant="secondary" title={s.prefsReset} disabled={busy} onPress={() => { void save({ accept_cash: true, min_rider_rating: null, accept_pets: true, accept_extra_cargo: true, max_pet_size: 'large' }); }} />
       ) : null}
     </Screen>
   );

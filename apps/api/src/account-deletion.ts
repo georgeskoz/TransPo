@@ -140,7 +140,7 @@ export async function deleteAccount(
     // Taxis they ordered for someone else: that passenger's name and phone.
     await client.query(`UPDATE trips SET passenger_name = NULL, passenger_phone = NULL, passenger_tracking_hash = NULL WHERE customer_id = $1 AND passenger_phone IS NOT NULL`, [userId]);
     // Their notes to drivers (free text).
-    await client.query(`UPDATE trips SET rider_note = NULL WHERE customer_id = $1 AND rider_note IS NOT NULL`, [userId]);
+    await client.query(`UPDATE trips SET rider_note = NULL, pet_note = NULL WHERE customer_id = $1 AND (rider_note IS NOT NULL OR pet_note IS NOT NULL)`, [userId]);
     // What they wrote when reporting a ride. The category and outcome stay for staff.
     await client.query(`UPDATE trip_reports SET message = NULL WHERE reporter_id = $1 AND message IS NOT NULL`, [userId]);
     // GPS trails of their trips (rider or driver). Fares and distances stay on the trip rows.

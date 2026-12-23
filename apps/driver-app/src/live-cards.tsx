@@ -4,7 +4,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import * as ImagePicker from 'expo-image-picker';
 import { Banner, Button, CancelReasonPicker, Field, RatingBadge, Row, colors } from '@transpo/ui';
 import { haversineM, type LatLng, type RoutePreview } from '@transpo/geo';
-import { ApiError, driverCancelEndsTrip, driverReasonsFor, errorText, km, money, nextStep, type DriverCancelReason, type DropoffPayment, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
+import { ApiError, driverCancelEndsTrip, driverReasonsFor, errorText, km, money, nextStep, petText, type DriverCancelReason, type DropoffPayment, type Locale, type LiveTrip, type Strings, type TransPoClient } from '@transpo/client';
 import { TaxiMeter } from './taxi-meter';
 import { routeChangeText, useNextStop, useRouteChange } from './navigation';
 import { BoxCheck, LabelCheck, LabelCode } from './run-list';
@@ -55,7 +55,7 @@ export function OfferCard({ offer, s, locale, onRespond, routes, position }: {
       <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6 }}>
         {trip.rider_rating ? <Chip icon="star" text={trip.rider_rating.average != null ? trip.rider_rating.average.toLocaleString(locale === 'fr' ? 'fr-CA' : 'en-CA', { minimumFractionDigits: 1 }) : s.ratingNew} /> : null}
         {trip.passengers ? <Chip icon="people" text={s.passengerCount(trip.passengers)} /> : null}
-        {trip.has_pet ? <Chip icon="paw" text={s.optionPet} /> : null}
+        {trip.has_pet ? <Chip icon="paw" text={petText(trip, s)} /> : null}
         {trip.extra_cargo ? <Chip icon="briefcase" text={s.optionCargo} /> : null}
         {trip.group ? <Chip icon="car" text={s.groupTaxi(trip.group.seq, trip.group.size)} /> : null}
         {trip.dispatch_charge_cents ? <Chip icon="add-circle" text={`${s.outOfCityCharge} + ${money(trip.dispatch_charge_cents, locale)}`} /> : null}
@@ -91,7 +91,7 @@ function Chip({ icon, text }: { icon: React.ComponentProps<typeof Ionicons>['nam
   return (
     <View style={{ flexDirection: 'row', alignItems: 'center', gap: 4, backgroundColor: '#F1F5F9', borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4 }}>
       <Ionicons name={icon} size={14} color={colors.ink} />
-      <Text style={{ fontWeight: '700', color: colors.ink }}>{text}</Text>
+      <Text style={{ fontWeight: '700', color: colors.ink, flexShrink: 1 }}>{text}</Text>
     </View>
   );
 }
@@ -289,7 +289,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
       {routeChange ? <Banner tone="warn" text={routeChangeText(routeChange, s)} /> : null}
       {trip.parcel ? <ParcelBadges p={trip.parcel} s={s} /> : null}
       {trip.passengers ? <Row strong label={s.passengers} value={s.passengerCount(trip.passengers)} /> : null}
-      {trip.has_pet || trip.extra_cargo ? <Row strong label={s.rideOptions} value={[trip.has_pet && s.optionPet, trip.extra_cargo && s.optionCargo].filter(Boolean).join(' · ')} /> : null}
+      {trip.has_pet || trip.extra_cargo ? <Row strong label={s.rideOptions} value={[trip.has_pet && petText(trip, s), trip.extra_cargo && s.optionCargo].filter(Boolean).join(' · ')} /> : null}
       {trip.group ? <Row label={s.groupTaxi(trip.group.seq, trip.group.size)} value="" /> : null}
       {trip.passenger_contact ? <PassengerContact c={trip.passenger_contact} s={s} /> : null}
       {trip.billed_to ? <Banner tone="info" text={`${s.billedTo} ${trip.billed_to.name}. ${s.billedToHint}`} /> : null}

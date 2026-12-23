@@ -43,11 +43,14 @@ export interface DriverDiagnosis {
   driver_number: number | null;
   name: string | null;
   issue: 'offered_no_answer' | 'not_approved' | 'taxi_not_approved' | 'inspection_missing' | 'parcel_not_allowed' | 'wrong_mode'
-    | 'no_permit' | 'too_few_seats' | 'rider_rating' | 'no_pets' | 'no_extra_cargo' | 'no_gps' | 'gps_stale' | 'busy' | 'too_far' | 'eligible';
+    | 'no_permit' | 'too_few_seats' | 'rider_rating' | 'no_pets' | 'pet_too_large' | 'no_extra_cargo' | 'no_gps' | 'gps_stale' | 'busy' | 'too_far' | 'eligible';
   distance_m?: number;
   /** Seconds since the last GPS fix or app keep-alive. */
   seen_sec_ago?: number;
 }
+
+/** Why a driver's Preferences keep a taxi ride away from them. */
+export type OptedOut = Extract<DriverDiagnosis['issue'], 'no_pets' | 'pet_too_large' | 'no_extra_cargo'>;
 
 export interface DispatchDiagnosis { reason: UnfulfilledReason; drivers: DriverDiagnosis[]; at: string }
 
@@ -128,6 +131,8 @@ export interface TripRow {
   /** Taxi options the rider ticked. */
   has_pet?: boolean;
   extra_cargo?: boolean;
+  pet_size?: 'small' | 'medium' | 'large' | null;
+  pet_note?: string | null;
   /** The market's brand name (texts to the passenger). */
   brand_name?: string | null;
   /** Ride billed to a company account (no card, no cash) and the company's reference. */
@@ -159,7 +164,7 @@ const TRIP_SQL = `
          p.weight_kg, p.boxes, p.size AS box_size, p.label_code, p.contents, p.sender_confirmed_at, p.picked_up_at,
          t.charged_cents, t.cancelled_by, t.dispatch_charge, t.passengers, t.delay_level, t.transit_started_at, t.arrived_at,
          t.scheduled_for, t.arrive_by, t.dispatched_at,
-         t.group_id, t.group_seq, t.passenger_name, t.passenger_phone, t.rider_note, t.has_pet, t.extra_cargo,
+         t.group_id, t.group_seq, t.passenger_name, t.passenger_phone, t.rider_note, t.has_pet, t.extra_cargo, t.pet_size, t.pet_note,
          CASE WHEN t.group_id IS NOT NULL THEN (SELECT count(*)::int FROM trips g WHERE g.group_id = t.group_id) END AS group_size,
          (SELECT brand->>'name' FROM market_settings WHERE id = t.market_setting_id) AS brand_name,
          t.business_reference, (SELECT name FROM business_accounts WHERE id = t.business_account_id) AS business_name,
@@ -215,7 +220,11 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
   if (r.passengers) t.passengers = r.passengers;
   if (r.street_hail) t.street_hail = true;
   if (r.rider_note) t.rider_note = r.rider_note;
-  if (r.has_pet) t.has_pet = true;
+  if (r.has_pet) {
+    t.has_pet = true;
+    if (r.pet_size) t.pet_size = r.pet_size;
+    if (r.pet_note) t.pet_note = r.pet_note;
+  }
   if (r.extra_cargo) t.extra_cargo = true;
   if (r.group_id && r.group_seq) t.group = { id: r.group_id, seq: r.group_seq, size: r.group_size ?? r.group_seq };
   // Ordered for someone else: the rider sees who rides; the driver gets their name and number to call.
@@ -604,7 +613,7 @@ export class Dispatcher {
    * free, within reach); drivers offered the trip who let it go count as "no answer".
    */
   async diagnose(row: TripRow, offered: Set<string>, ratingFiltered: Set<string> = new Set(),
-    optedOut: Map<string, 'no_pets' | 'no_extra_cargo'> = new Map()): Promise<DispatchDiagnosis> {
+    optedOut: Map<string, OptedOut> = new Map()): Promise<DispatchDiagnosis> {
     const taxi = row.service_type === 'taxi';
     const pickup = { lat: row.pickup_lat, lng: row.pickup_lng };
     const { rows: online } = await this.db.query(
@@ -673,15 +682,20 @@ export class Dispatcher {
   }
 
   /**
-   * Taxi rides with a pet or extra cargo: drivers who turned that off in Preferences, and which one.
+   * Taxi rides with a pet or extra cargo: drivers who turned that off in Preferences (or
+   * take only smaller pets), and which one. A pet whose size wasn't given goes to every driver who takes pets.
    * Offline drivers count too, since one may come online between rounds. Staff assigning by hand are not limited.
    */
-  async optionFiltered(row: Pick<TripRow, 'service_type' | 'has_pet' | 'extra_cargo'>): Promise<Map<string, 'no_pets' | 'no_extra_cargo'>> {
+  async optionFiltered(row: Pick<TripRow, 'service_type' | 'has_pet' | 'extra_cargo' | 'pet_size'>): Promise<Map<string, OptedOut>> {
     if (row.service_type !== 'taxi' || !(row.has_pet || row.extra_cargo)) return new Map();
     const { rows } = await this.db.query(
-      `SELECT id, ($1 AND NOT accept_pets) AS no_pets FROM drivers WHERE ($1 AND NOT accept_pets) OR ($2 AND NOT accept_extra_cargo)`,
-      [!!row.has_pet, !!row.extra_cargo]);
-    return new Map(rows.map((r) => [r.id as string, r.no_pets ? 'no_pets' as const : 'no_extra_cargo' as const]));
+      `SELECT id, issue FROM (
+         SELECT id, CASE WHEN $1 AND NOT accept_pets THEN 'no_pets'
+                         WHEN $1 AND array_position(ARRAY['small', 'medium', 'large'], $3::text) > array_position(ARRAY['small', 'medium', 'large'], max_pet_size) THEN 'pet_too_large'
+                         WHEN $2 AND NOT accept_extra_cargo THEN 'no_extra_cargo' END AS issue
+           FROM drivers) d WHERE issue IS NOT NULL`,
+      [!!row.has_pet, !!row.extra_cargo, row.pet_size ?? null]);
+    return new Map(rows.map((r) => [r.id as string, r.issue as OptedOut]));
   }
 
   /** Every online driver with a fresh GPS fix who has not had this trip yet (fleet-wide offer). */

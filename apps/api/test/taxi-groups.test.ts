@@ -41,6 +41,7 @@ describe('group and passenger helpers', () => {
     expect(toLiveTrip(row, 'driver').rider_note).toBe('Porte 3');
     expect(toLiveTrip({ ...row, has_pet: true, extra_cargo: false }, 'driver')).toMatchObject({ has_pet: true });
     expect(toLiveTrip({ ...row, has_pet: true, extra_cargo: false }, 'driver').extra_cargo).toBeUndefined();
+    expect(toLiveTrip({ ...row, has_pet: true, pet_size: 'large', pet_note: 'Labrador' }, 'driver')).toMatchObject({ pet_size: 'large', pet_note: 'Labrador' });
     expect(toLiveTrip({ ...row, rider_note: null }, 'driver').rider_note).toBeUndefined();
   });
 });
@@ -121,10 +122,10 @@ describe.skipIf(!url)('several taxis and passengers (PostGIS)', () => {
   });
 
   it('keeps the rider note for the driver on taxis only', async () => {
-    const r = await req('POST', 'rider', '/v1/trips', { ...trip(4), rider_note: '  Porte 3, grosse valise  ', has_pet: true, extra_cargo: true });
+    const r = await req('POST', 'rider', '/v1/trips', { ...trip(4), rider_note: '  Porte 3, grosse valise  ', has_pet: true, extra_cargo: true, pet_size: 'small', pet_note: ' Chat dans une cage ' });
     expect(r.statusCode).toBe(201);
-    const row = (await db.query(`SELECT rider_note, has_pet, extra_cargo FROM trips WHERE id = $1`, [r.json().id])).rows[0];
-    expect(row).toEqual({ rider_note: 'Porte 3, grosse valise', has_pet: true, extra_cargo: true });
+    const row = (await db.query(`SELECT rider_note, has_pet, extra_cargo, pet_size, pet_note FROM trips WHERE id = $1`, [r.json().id])).rows[0];
+    expect(row).toEqual({ rider_note: 'Porte 3, grosse valise', has_pet: true, extra_cargo: true, pet_size: 'small', pet_note: 'Chat dans une cage' });
     const long = await req('POST', 'rider', '/v1/trips', { ...trip(4), rider_note: 'x'.repeat(201), allow_duplicate: true });
     expect(long.statusCode).toBe(400);
   });

@@ -148,7 +148,7 @@ function TripPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
           <strong>{x.driver}</strong> {t.driver_number != null ? `#${driverNumber(t.driver_number)} ` : ""}{t.driver_name ?? "—"} {t.driver_phone ?? ""}{t.driver_id ? <> · <Link href={`/trips?driver=${t.driver_id}`}>{x.theirTrips}</Link></> : null}</p>
         {t.passenger ? <p><strong>{x.passenger}</strong> {t.passenger.name ?? "—"} {t.passenger.phone ?? ""} <span className="sub">{x.orderedForOther}</span></p> : null}
         {t.pickup_timing?.has_pet || t.pickup_timing?.extra_cargo ? (
-          <p>{x.rideOptions}: <strong>{[t.pickup_timing.has_pet && x.pet, t.pickup_timing.extra_cargo && x.extraCargo].filter(Boolean).join(" · ")}</strong></p>
+          <p>{x.rideOptions}: <strong>{[t.pickup_timing.has_pet && [x.pet, t.pickup_timing.pet_size && x.petSizes[t.pickup_timing.pet_size], t.pickup_timing.pet_note].filter(Boolean).join(", "), t.pickup_timing.extra_cargo && x.extraCargo].filter(Boolean).join(" · ")}</strong></p>
         ) : null}
         {t.group?.length ? (
           <p><strong>{x.groupTitle(t.group.length)}</strong><br />
