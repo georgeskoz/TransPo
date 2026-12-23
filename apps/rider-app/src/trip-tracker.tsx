@@ -9,7 +9,7 @@ import { MapPreview } from './map';
 import { TipPrompt } from './tip';
 import { RatePrompt } from './rate';
 import { TripReceipt } from './receipt';
-import { WhenPicker, whenText } from './when-picker';
+import { WhenSheet, whenText } from './when-picker';
 import { AddressField } from './trip-planner';
 
 const CANCELLABLE = ['requested', 'matched', 'arrived'];
@@ -28,7 +28,7 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
   onChangeTrip?: () => void;
 }) {
   const { s, api, geo, live, liveConnected, trips, cancelTrip, newDriver, reschedule, changeDestination, addStop, loadTrail, pushState, locale, brand, dismissTrip } = useApp();
-  const [moving, setMoving] = useState<Date>();
+  const [moving, setMoving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const [asking, setAsking] = useState(false);
@@ -61,10 +61,9 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
   const late = status === 'matched' ? trip?.delay : undefined;
   // Booked for later and not dispatched yet: show the time, let the rider change it.
   const booked = status === 'requested' && trip?.booked && trip.scheduled_for ? trip : undefined;
-  async function saveTime() {
-    if (!moving) return;
-    setBusy(true); setError(undefined);
-    try { await reschedule(id, moving.toISOString()); setMoving(undefined); } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
+  async function saveTime(at: Date) {
+    setMoving(false); setBusy(true); setError(undefined);
+    try { await reschedule(id, at.toISOString()); } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }
   }
   // Taxi: the rider adds a stop (the destination stays) or picks a new destination, before or during the ride; the driver's navigation reroutes.
   const canChangeRoute = trip?.service_type === 'taxi' && ['requested', 'matched', 'arrived', 'in_progress'].includes(status) && !booked;
@@ -151,13 +150,8 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
         <View style={{ gap: 8 }}>
           {booked.arrive_by ? <Text>{s.arriveByLine(whenText(booked.arrive_by, locale))}</Text> : null}
           <Text style={{ color: colors.muted }}>{s.bookedNote}</Text>
-          {moving ? (
-            <>
-              <WhenPicker value={moving} onChange={setMoving} s={s} locale={locale} />
-              <Button title={s.saveTime} onPress={saveTime} loading={busy} />
-              <Button variant="secondary" title={s.keepTrip} onPress={() => { setMoving(undefined); setError(undefined); }} />
-            </>
-          ) : <Button variant="secondary" title={s.changeTime} onPress={() => setMoving(new Date(booked.scheduled_for!))} />}
+          <Button variant="secondary" title={s.changeTime} loading={busy} onPress={() => { setError(undefined); setMoving(true); }} />
+          <WhenSheet visible={moving} value={new Date(booked.scheduled_for!)} doneTitle={s.saveTime} onDone={saveTime} onClose={() => setMoving(false)} s={s} locale={locale} />
         </View>
       ) : null}
       {trip?.stops?.length && ON_THE_ROAD.includes(status) ? (
