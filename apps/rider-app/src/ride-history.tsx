@@ -4,11 +4,12 @@ import { useFocusEffect } from 'expo-router';
 import { Banner, Button, Card, Label, ReportProblem, Row, colors } from '@transpo/ui';
 import { driverNumber, errorText, money, type RiderTripItem } from '@transpo/client';
 import { useApp } from './app-context';
+import { RatePrompt } from './rate';
 import { TripReceipt } from './receipt';
 
 const PAGE = 20;
 
-/** The rider's past rides and deliveries: driver, car, fare; tap for the receipt and "Report a problem". */
+/** The rider's past rides and deliveries: driver, car, fare; tap for the receipt, the rating (14 days) and "Report a problem". */
 export function RideHistory({ hide }: { hide: string[] }) {
   const { s, api, locale } = useApp();
   const [trips, setTrips] = useState<RiderTripItem[]>();
@@ -59,7 +60,7 @@ function Ride({ t }: { t: RiderTripItem }) {
           <Text style={{ fontSize: 16, fontWeight: '800' }}>{t.fare_cents != null ? money(t.fare_cents, locale) : ''}</Text>
         </View>
         {t.dropoff_address ? <Text style={{ color: colors.muted }} numberOfLines={1}>{t.dropoff_address}</Text> : null}
-        <Text style={{ color: colors.muted }}>{[status, t.driver?.name].filter(Boolean).join(' · ')} {open ? '▴' : '▾'}</Text>
+        <Text style={{ color: colors.muted }}>{[status, t.driver?.name, t.my_stars ? `★ ${t.my_stars}` : t.can_rate ? `☆ ${s.rateRide}` : null].filter(Boolean).join(' · ')} {open ? '▴' : '▾'}</Text>
       </Pressable>
       {open ? (
         <View style={{ gap: 6 }}>
@@ -70,6 +71,7 @@ function Ride({ t }: { t: RiderTripItem }) {
           {t.payment_method && t.status === 'completed' ? <Row label={s.payment} value={t.payment_method === 'cash' ? r.paymentCash : t.payment_method === 'invoice' ? r.paymentInvoice : r.paymentCard} /> : null}
           <Row label={r.rideNo} value={t.id.slice(0, 8).toUpperCase()} />
           {t.status === 'completed' ? <TripReceipt tripId={t.id} /> : null}
+          {t.can_rate ? <RatePrompt tripId={t.id} /> : t.my_stars ? <Row label={s.trip.youRated} value={'★'.repeat(t.my_stars)} /> : null}
           {t.driver ? <ReportProblem api={api} s={s} locale={locale} role="rider" tripId={t.id} report={t.report} /> : null}
         </View>
       ) : null}

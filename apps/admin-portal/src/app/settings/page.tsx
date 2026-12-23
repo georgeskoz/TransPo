@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  money, type AdminMarket, type AdminMarkets, type AdminOperator, type AdminOperators, type ServiceType, type MarketPatch, type SettingsChange, type TariffRow, type TaxRemitterMode,
+  money, type RatedSide, type RatingReasonText, type AdminMarket, type AdminMarkets, type AdminOperator, type AdminOperators, type ServiceType, type MarketPatch, type SettingsChange, type TariffRow, type TaxRemitterMode,
 } from "@transpo/client";
 import { brandErrors, tariffEditErrors, type TariffEdit } from "@transpo/pricing";
 import { errorText, type StaffPaymentAccount } from "@transpo/client";
@@ -27,10 +27,12 @@ function useFmt() {
 }
 
 function useDescribe() {
-  const { x, $, pct, TAX } = useFmt();
+  const { lang, x, $, pct, TAX } = useFmt();
   return (v: unknown): string => {
     if (v == null) return "—";
     if (typeof v !== "object") return String(v);
+    // The reasons under 5 stars, in order.
+    if (Array.isArray(v)) return v.map((r: RatingReasonText) => (lang === "en" ? r.en : r.fr)).join(" · ") || "—";
     const o = v as Record<string, unknown>;
     if ("taxi" in o && "parcel" in o) {
       const r = (y: { rate: number; flat_cents: number }) => (y.flat_cents ? `${pct(y.rate)} + ${$(y.flat_cents)}` : pct(y.rate));
@@ -794,7 +796,7 @@ function NewMarketCard({ data, onSaved, onError }: { data: AdminMarkets; onSaved
 }
 
 function HistoryCard({ changes }: { changes: SettingsChange[] }) {
-  const { lang, x } = useFmt();
+  const { lang, t, x } = useFmt();
   const describe = useDescribe();
   return (
     <div className="card">
@@ -806,7 +808,7 @@ function HistoryCard({ changes }: { changes: SettingsChange[] }) {
             <tr key={c.id}>
               <td>{new Date(c.changed_at).toLocaleString(tag(lang), { dateStyle: "short", timeStyle: "short" })}</td>
               <td>{c.changed_by_name ?? "—"}</td>
-              <td>{x.area[c.area]} · {c.area === "driver_tax" ? c.target.slice(0, 8) : c.target}</td>
+              <td>{x.area[c.area]} · {c.area === "driver_tax" ? c.target.slice(0, 8) : c.area === "rating_reasons" ? t.ratings.reasonsOf[c.target as RatedSide] : c.target}</td>
               <td>{describe(c.before)}</td>
               <td><strong>{describe(c.after)}</strong></td>
               <td>{c.reason ?? ""}</td>

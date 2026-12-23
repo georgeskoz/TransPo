@@ -589,7 +589,7 @@ export interface TariffPatch {
 }
 export interface SettingsChange {
   id: string; changed_at: string; changed_by: string | null; changed_by_name: string | null;
-  area: 'market' | 'platform_fee' | 'brand' | 'receipt' | 'tax' | 'operator' | 'tariff' | 'driver_tax' | 'parcel' | 'inspection' | 'rider_alerts' | 'dispatch';
+  area: 'market' | 'platform_fee' | 'brand' | 'receipt' | 'tax' | 'operator' | 'tariff' | 'driver_tax' | 'parcel' | 'inspection' | 'rider_alerts' | 'dispatch' | 'pickup_rules' | 'scheduling' | 'rating_reasons';
   target: string; before: unknown; after: unknown; reason: string | null;
 }
 export interface PlatformFeeReport {
@@ -715,7 +715,12 @@ export interface DriverEvent {
   detail: Record<string, unknown>; note: string | null; created_at: string; staff_user_id: string | null; staff_name: string | null;
 }
 
-export interface TripRating { stars: number; comment: string | null; created_at: string }
+/** A reason for fewer than 5 stars, in both languages. */
+export interface RatingReasonText { fr: string; en: string }
+export interface RatingReason extends RatingReasonText { id: string }
+/** Who the reasons are about: riders rate the driver, drivers rate the customer. */
+export type RatedSide = 'driver' | 'customer';
+export interface TripRating { stars: number; comment: string | null; reasons?: RatingReasonText[]; created_at: string }
 
 export interface AdminDriverProfile {
   driver: AdminDriver & {
@@ -744,7 +749,7 @@ export interface AdminDriverProfile {
   /** Trips offered over 30 days and the driver's answers. */
   offers?: { offered: number; accepted: number; declined: number; missed: number; acceptance_rate: number | null; recent_missed?: MissedOffer[] };
   /** average_recent: on the last 50 ratings; low: flagged for staff (under 4.0 with 5 or more). */
-  rating?: { average: number | null; count: number; average_30d: number | null; count_30d: number; average_recent?: number | null; low?: boolean; by_stars: Record<string, number>; comments: { trip_id: string; stars: number; comment: string; created_at: string }[] };
+  rating?: { average: number | null; count: number; average_30d: number | null; count_30d: number; average_recent?: number | null; low?: boolean; by_stars: Record<string, number>; comments: { trip_id: string; stars: number; comment: string | null; reasons?: RatingReasonText[]; created_at: string }[] };
   online?: { online_7d_s: number; online_30d_s: number; shifts_30d: number; last_shift_at: string | null; on_shift: boolean | null };
   trips?: { id: string; service_type: 'taxi' | 'parcel'; status: TripStatusName; requested_at: string; completed_at: string | null; pickup_address: string | null; dropoff_address: string | null; distance_m: number; amount_cents: number | null; fee_cents: number; tip_cents: number; cancelled_by: 'rider' | 'driver' | 'staff' | 'system' | null; stars: number | null; rider_name: string | null; cancel_reason?: CancelReason | null }[];
   /** null for dispatch staff (no money). */
@@ -864,6 +869,8 @@ export interface RiderTripItem {
   fare_cents: number | null;
   driver: { name: string | null; number: number | null; vehicle: { make: string; model: string; colour: string | null; plate: string } | null } | null;
   report: TripReportState | null;
+  /** Stars this rider gave; can_rate = finished under 14 days ago and not rated yet. */
+  my_stars?: number | null; can_rate?: boolean;
 }
 
 /** A ride offered to the driver that they let go (timeout) or declined. */
@@ -1017,12 +1024,12 @@ export interface RatingSummary { average: number | null; count: number; low: boo
 /** What the other side sees: one decimal, null until 3 ratings ("new"). */
 export interface PublicRating { average: number | null; count: number }
 
-/** Staff: who has a low average, and the 1-2 star ratings of the last 30 days both ways. */
+/** Staff: who has a low average, and the ratings under 5 stars of the last 30 days both ways. */
 export interface AdminRatings {
   rules: { showAfter: number; window: number; lowAverage: number; lowMinCount: number };
   drivers: { id: string; full_name: string | null; phone: string | null; status: DriverAccountStatus; average: number; count: number; window_count: number; low_count: number }[];
   riders: { id: string; full_name: string | null; phone: string | null; disabled_at: string | null; average: number; count: number; window_count: number; low_count: number }[];
-  recent: { rated: 'driver' | 'rider'; trip_id: string; stars: number; comment: string | null; created_at: string; driver_id: string; rider_id: string; driver_name: string | null; rider_name: string | null }[];
+  recent: { rated: 'driver' | 'rider'; trip_id: string; stars: number; comment: string | null; reasons?: RatingReasonText[]; created_at: string; driver_id: string; rider_id: string; driver_name: string | null; rider_name: string | null }[];
 }
 
 export interface PendingPermit {
@@ -1191,6 +1198,18 @@ export interface ClientOptions {
 
 /** Code accepted by demo mode. */
 export const DEMO_CODE = '123456';
+
+/** Demo mode: the lists every server starts with (db/migrations/0048_rating_reasons.sql). */
+export const DEMO_RATING_REASONS: Record<RatedSide, RatingReason[]> = {
+  driver: [
+    { id: 'demo-d1', fr: 'En retard', en: 'Late' }, { id: 'demo-d2', fr: 'Conduite', en: 'Driving' }, { id: 'demo-d3', fr: 'Véhicule pas propre', en: 'Car not clean' },
+    { id: 'demo-d4', fr: 'Comportement', en: 'Behaviour' }, { id: 'demo-d5', fr: 'Trajet', en: 'Route' }, { id: 'demo-d6', fr: 'Autre', en: 'Other' },
+  ],
+  customer: [
+    { id: 'demo-c1', fr: 'M’a fait attendre', en: 'Made me wait' }, { id: 'demo-c2', fr: 'Comportement', en: 'Behaviour' }, { id: 'demo-c3', fr: 'A laissé des saletés', en: 'Left a mess' },
+    { id: 'demo-c4', fr: 'Mauvaise adresse', en: 'Wrong address' }, { id: 'demo-c5', fr: 'Problème de paiement', en: 'Payment problem' }, { id: 'demo-c6', fr: 'Autre', en: 'Other' },
+  ],
+};
 
 export function createClient(opts: ClientOptions = {}) {
   const demoCards: SavedCard[] = [];
@@ -1512,10 +1531,14 @@ export function createClient(opts: ClientOptions = {}) {
     getTrip(id: string): Promise<LiveTrip> {
       return call(`/v1/trips/${id}`);
     },
-    /** Rider: rate the driver; driver: rate the customer. A finished trip, 1-5 stars, optional comment, once. 409 already_rated. */
-    rateTrip(id: string, stars: number, comment?: string): Promise<{ trip_id: string; stars: number; comment: string | null; created_at: string }> {
+    /** Rider: rate the driver; driver: rate the customer. A finished trip, 1-5 stars, optional comment and reasons (ids, under 5 stars), once. 409 already_rated. */
+    rateTrip(id: string, stars: number, comment?: string, reasons?: string[]): Promise<{ trip_id: string; stars: number; comment: string | null; created_at: string }> {
       return demo ? Promise.resolve({ trip_id: id, stars, comment: comment ?? null, created_at: new Date().toISOString() })
-        : call(`/v1/trips/${id}/rating`, { method: 'POST', body: JSON.stringify(comment ? { stars, comment } : { stars }) });
+        : call(`/v1/trips/${id}/rating`, { method: 'POST', body: JSON.stringify({ stars, ...(comment ? { comment } : {}), ...(reasons?.length ? { reasons } : {}) }) });
+    },
+    /** What to choose from under 5 stars: about the driver in the rider app, about the customer in the driver app. */
+    ratingReasons(): Promise<{ reasons: RatingReason[] }> {
+      return demo ? Promise.resolve({ reasons: DEMO_RATING_REASONS[role === 'driver' ? 'customer' : 'driver'] }) : call('/v1/rating-reasons');
     },
     /** Rider: past rides and deliveries, newest first (before = ISO time, to load older ones). */
     myTrips(opts: { limit?: number; before?: string } = {}): Promise<{ trips: RiderTripItem[] }> {
@@ -1890,8 +1913,12 @@ export function createClient(opts: ClientOptions = {}) {
       tariffs: (): Promise<TariffRow[]> => call('/v1/admin/tariffs'),
       /** Driver accounts, newest first. A driver can go online only once approved. */
       drivers: (status?: DriverAccountStatus): Promise<AdminDriver[]> => call(`/v1/admin/drivers${status ? `?status=${status}` : ''}`),
-      /** Drivers and customers with a low average, and recent 1-2 star ratings both ways. */
-      ratings: () => call<AdminRatings>('/v1/admin/ratings'),
+      /** Drivers and customers with a low average, and recent ratings both ways: under 5 stars, 1-2 (low) or 3-4 (mid). */
+      ratings: (stars: 'all' | 'low' | 'mid' = 'all') => call<AdminRatings>(`/v1/admin/ratings?stars=${stars}`),
+      /** The reasons people choose from under 5 stars; admins replace a whole list (order = display order, no id = new). */
+      ratingReasons: () => call<Record<RatedSide, RatingReason[]> & { max: number }>('/v1/admin/rating-reasons'),
+      setRatingReasons: (rated: RatedSide, reasons: (RatingReasonText & { id?: string })[]) =>
+        call<{ reasons: RatingReason[] }>(`/v1/admin/rating-reasons/${rated}`, { method: 'PUT', body: JSON.stringify({ reasons }) }),
       /** Reports about rides, from riders and drivers. active = open and in review. */
       tripReports: (status: 'active' | 'resolved' | 'all' = 'active') => call<{ reports: AdminTripReport[]; open: number }>(`/v1/admin/trip-reports?status=${status}`),
       updateTripReport: (id: string, patch: { status?: ReportStatus; note?: string | null }) =>

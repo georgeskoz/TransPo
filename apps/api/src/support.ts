@@ -120,8 +120,8 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool; store
               p.tier AS parcel_tier, p.recipient_name, p.pod_method, p.picked_up_at, p.delivered_at,
               p.contents AS parcel_contents, p.sender_confirmed_at, p.pickup_photo_key, p.pod_storage_key,
               r.receipt_number,
-              (SELECT jsonb_build_object('stars', stars, 'comment', comment, 'created_at', created_at) FROM trip_ratings WHERE trip_id = t.id) AS rider_rated_driver,
-              (SELECT jsonb_build_object('stars', stars, 'comment', comment, 'created_at', created_at) FROM rider_ratings WHERE trip_id = t.id) AS driver_rated_rider
+              (SELECT jsonb_build_object('stars', stars, 'comment', comment, 'reasons', reasons, 'created_at', created_at) FROM trip_ratings WHERE trip_id = t.id) AS rider_rated_driver,
+              (SELECT jsonb_build_object('stars', stars, 'comment', comment, 'reasons', reasons, 'created_at', created_at) FROM rider_ratings WHERE trip_id = t.id) AS driver_rated_rider
          FROM trips t
          LEFT JOIN vehicles v ON v.id = t.vehicle_id
          LEFT JOIN parcels p ON p.trip_id = t.id

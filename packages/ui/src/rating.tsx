@@ -1,10 +1,10 @@
 /**
  * Ratings in both apps: the 1-5 star prompt after a trip (the rider rates the driver, the driver rates the
- * customer) and a small badge with someone's average ("★ 4.8", or "New" until 3 ratings).
+ * customer), with reasons to choose from under 5 stars (lists edited in the portal), and a small badge with someone's average ("★ 4.8", or "New" until 3 ratings).
  */
 import React, { useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
-import { errorText, type Locale, type PublicRating, type Strings, type TransPoClient } from '@transpo/client';
+import { errorText, type Locale, type PublicRating, type RatingReason, type Strings, type TransPoClient } from '@transpo/client';
 import { Banner, Button, Card, Field, Label, colors } from './index';
 
 export interface RatingPromptProps {
@@ -25,14 +25,26 @@ export interface RatingPromptProps {
 export function RatingPrompt({ api, s, locale, tripId, prompt, commentLabel, onDone, onSkip }: RatingPromptProps) {
   const [stars, setStars] = useState(0);
   const [comment, setComment] = useState('');
+  const [reasons, setReasons] = useState<RatingReason[]>([]);
+  const [picked, setPicked] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
   const [error, setError] = useState<string>();
 
+  // Without the list (older server, no signal) people can still rate and comment.
+  const under5 = stars > 0 && stars < 5;
+  React.useEffect(() => {
+    if (!under5) return;
+    let gone = false;
+    api.ratingReasons().then((r) => { if (!gone) setReasons(r.reasons); }).catch(() => undefined);
+    return () => { gone = true; };
+  }, [api, under5]);
+  const toggle = (id: string) => setPicked((l) => (l.includes(id) ? l.filter((x) => x !== id) : [...l, id]));
+
   async function send() {
     setBusy(true); setError(undefined);
     try {
-      await api.rateTrip(tripId, stars, comment.trim() || undefined);
+      await api.rateTrip(tripId, stars, comment.trim() || undefined, under5 ? picked : undefined);
       setDone(true); onDone?.();
     } catch (e) {
       if ((e as { code?: string }).code === 'already_rated') { setDone(true); onDone?.(); } else setError(errorText(e, locale));
@@ -53,6 +65,23 @@ export function RatingPrompt({ api, s, locale, tripId, prompt, commentLabel, onD
       </View>
       {stars > 0 ? (
         <>
+          {under5 && reasons.length ? (
+            <>
+              <Text style={{ color: colors.muted }}>{s.rateReasons}</Text>
+              <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
+                {reasons.map((r) => {
+                  const on = picked.includes(r.id);
+                  return (
+                    <Pressable key={r.id} onPress={() => toggle(r.id)} accessibilityRole="checkbox" accessibilityState={{ checked: on }}
+                      style={{ minHeight: 44, justifyContent: 'center', paddingHorizontal: 14, borderRadius: 22, borderWidth: 1.5,
+                        borderColor: on ? colors.brand : colors.line, backgroundColor: on ? colors.brand : colors.card }}>
+                      <Text style={{ fontWeight: '600', color: on ? '#fff' : colors.ink }}>{locale === 'en' ? r.en : r.fr}</Text>
+                    </Pressable>
+                  );
+                })}
+              </View>
+            </>
+          ) : null}
           <Field label={commentLabel} value={comment} onChangeText={setComment} maxLength={500} multiline />
           <Button title={s.rateSend} onPress={send} loading={busy} />
         </>

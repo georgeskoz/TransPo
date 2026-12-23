@@ -3,6 +3,7 @@ import Link from "next/link";
 import { Suspense, useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { driverNumber, errorText, money, type AdminDriverProfile, type DriverEvent } from "@transpo/client";
+import { ReasonPills } from "../ratings/rating-cell";
 import { adminClient } from "../api";
 import { approveDriver } from "../drivers/approve";
 import { tag, useLang } from "../i18n";
@@ -188,7 +189,7 @@ function DriverProfile() {
                   {rating.comments.length ? (
                     <table><tbody>
                       {rating.comments.map((c) => (
-                        <tr key={c.trip_id}><td style={{ whiteSpace: "nowrap" }}>{x.stars(c.stars)}</td><td>{c.comment}</td><td className="sub">{date(c.created_at)}</td></tr>
+                        <tr key={c.trip_id}><td style={{ whiteSpace: "nowrap" }}>{x.stars(c.stars)}</td><td><ReasonPills reasons={c.reasons} />{c.comment}</td><td className="sub">{date(c.created_at)}</td></tr>
                       ))}
                     </tbody></table>
                   ) : <p className="sub" style={{ margin: 0 }}>{x.noComments}</p>}

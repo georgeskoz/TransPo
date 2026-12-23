@@ -177,6 +177,7 @@ const fr = {
   payment_declined: 'Paiement refusé. Essayez une autre carte.',
   // Ratings and staff notes
   invalid_rating: 'Choisissez de 1 à 5 étoiles.',
+  invalid_rating_reasons: 'Chaque raison doit avoir un texte en français et en anglais (60 caractères au plus). Rechargez la page si la liste a changé.',
   invalid_address: 'Vérifiez l’adresse : rue, ville et code postal (ex. J8X 1A1).',
   already_rated: 'Vous avez déjà évalué cette course.',
   rating_too_late: 'Le délai pour évaluer cette course est passé.',
@@ -407,6 +408,7 @@ const en: typeof fr = {
   payments_disabled: 'Card payments are not offered yet.',
   payment_declined: 'Payment declined. Try another card.',
   invalid_rating: 'Choose 1 to 5 stars.',
+  invalid_rating_reasons: 'Each reason needs a French and an English text (60 characters at most). Reload the page if the list has changed.',
   invalid_address: 'Check the address: street, city and postal code (e.g. J8X 1A1).',
   already_rated: 'You already rated this trip.',
   rating_too_late: 'It is too late to rate this trip.',

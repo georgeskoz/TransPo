@@ -1,14 +1,18 @@
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
-import { requireAuth } from './auth';
+import { isAdminStaff, requireAuth, requireRole } from './auth';
+import { logChange } from './markets';
 
 /**
  * Ratings both ways, once per finished trip, 1 to 5 stars with an optional comment, within 14 days:
  *   POST /v1/trips/:id/rating   rider session: the rider rates the driver (trip_ratings)
  *                               driver session: the driver or courier rates the customer (rider_ratings)
  *   GET  /v1/me/rating          the caller's own average as a rider or as a driver
- *   GET  /v1/admin/ratings      staff: drivers and customers with a low average, and recent 1-2 star ratings
+ *   GET  /v1/admin/ratings      staff: drivers and customers with a low average, and recent ratings under 5 stars
+ *   GET  /v1/rating-reasons     the reasons the caller can choose from under 5 stars (rider: about the driver; driver: about the customer)
+ *   GET  /v1/admin/rating-reasons          staff: both lists
+ *   PUT  /v1/admin/rating-reasons/:rated   admins: replace one list (driver or customer): add, rename, remove, reorder
  *
  * Who sees what: a driver sees the customer's average on the offer and the trip; a customer sees the driver's
  * average on their own trip; each sees their own. A customer's rating is never shown to other customers, and
@@ -53,8 +57,19 @@ export function publicRating(raw: { average: number | string | null; count: numb
   return { average: s.count >= RATING_RULES.showAfter && s.average != null ? Math.round(s.average * 10) / 10 : null, count: s.count };
 }
 
-const Body = z.object({ stars: z.number().int().min(1).max(5), comment: z.string().trim().max(500).optional() });
+const Body = z.object({
+  stars: z.number().int().min(1).max(5), comment: z.string().trim().max(500).optional(),
+  /** Ids from GET /v1/rating-reasons; kept only under 5 stars. */
+  reasons: z.array(z.string().uuid()).max(50).optional(),
+});
 export const RATING_DAYS = 14;
+
+export const MAX_RATING_REASONS = 12;
+const Label = z.string().trim().min(1).max(60);
+const ReasonsBody = z.object({ reasons: z.array(z.object({ id: z.string().uuid().optional(), fr: Label, en: Label })).max(MAX_RATING_REASONS) });
+const Rated = z.enum(['driver', 'customer']);
+/** Which recent ratings staff want to see: every one under 5 stars, 1-2 stars or 3-4 stars. */
+const STAR_RANGES = { all: [1, 4], low: [1, 2], mid: [3, 4] } as const;
 
 export function registerRatings(app: FastifyInstance, deps: { db: pg.Pool }) {
   const { db } = deps;
@@ -78,11 +93,63 @@ export function registerRatings(app: FastifyInstance, deps: { db: pg.Pool }) {
 
     const table = me.role === 'rider' ? 'trip_ratings' : 'rider_ratings';
     const row = (await db.query(
-      `INSERT INTO ${table} (trip_id, rider_id, driver_id, stars, comment) VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (trip_id) DO NOTHING RETURNING trip_id, stars, comment, created_at`,
-      [id, t.customer_id, t.driver_id, b.data.stars, b.data.comment || null])).rows[0];
+      // The reasons' wording is copied; an id that isn't one of this side's reasons is ignored.
+      `INSERT INTO ${table} (trip_id, rider_id, driver_id, stars, comment, reasons) VALUES ($1, $2, $3, $4, $5,
+         (SELECT COALESCE(jsonb_agg(jsonb_build_object('fr', label_fr, 'en', label_en) ORDER BY position, created_at), '[]')
+            FROM rating_reasons WHERE rated = $6 AND id = ANY($7::uuid[])))
+       ON CONFLICT (trip_id) DO NOTHING RETURNING trip_id, stars, comment, reasons, created_at`,
+      [id, t.customer_id, t.driver_id, b.data.stars, b.data.comment || null, me.role === 'rider' ? 'driver' : 'customer',
+        b.data.stars < 5 ? b.data.reasons ?? [] : []])).rows[0];
     if (!row) return reply.status(409).send({ error: 'already_rated' });
     return reply.status(201).send(row);
+  });
+
+  const activeReasons = async (q: pg.Pool | pg.PoolClient, rated: z.infer<typeof Rated>) =>
+    (await q.query(`SELECT id, label_fr AS fr, label_en AS en FROM rating_reasons WHERE rated = $1 AND active ORDER BY position, created_at`, [rated])).rows as { id: string; fr: string; en: string }[];
+
+  app.get('/v1/rating-reasons', async (req, reply) => {
+    const me = requireAuth(req, reply);
+    if (!me) return reply;
+    if (me.role !== 'rider' && me.role !== 'driver') return reply.status(403).send({ error: 'wrong_app' });
+    return { reasons: await activeReasons(db, me.role === 'rider' ? 'driver' : 'customer') };
+  });
+
+  app.get('/v1/admin/rating-reasons', async (req, reply) => {
+    if (!requireRole(req, reply, 'admin')) return reply;
+    const [driver, customer] = await Promise.all([activeReasons(db, 'driver'), activeReasons(db, 'customer')]);
+    return { driver, customer, max: MAX_RATING_REASONS };
+  });
+
+  /** The whole list in its new order. A reason without an id is new; one left out is removed. Past ratings keep their wording. */
+  app.put('/v1/admin/rating-reasons/:rated', async (req, reply) => {
+    const me = requireRole(req, reply, 'admin');
+    if (!me) return reply;
+    if (!isAdminStaff(me)) return reply.status(403).send({ error: 'settings_admin_only' });
+    const rated = Rated.safeParse((req.params as { rated: string }).rated);
+    const b = ReasonsBody.safeParse(req.body ?? {});
+    if (!rated.success || !b.success) return reply.status(400).send({ error: 'invalid_rating_reasons' });
+    const list = b.data.reasons;
+    const ids = list.flatMap((x) => (x.id ? [x.id] : []));
+    if (new Set(ids).size !== ids.length) return reply.status(400).send({ error: 'invalid_rating_reasons' });
+    const client = await db.connect();
+    try {
+      await client.query('BEGIN');
+      // One edit of a list at a time.
+      await client.query(`SELECT pg_advisory_xact_lock(hashtext('rating_reasons'))`);
+      const known = (await client.query(`SELECT count(*)::int AS n FROM rating_reasons WHERE rated = $1 AND id = ANY($2)`, [rated.data, ids])).rows[0].n;
+      if (known !== ids.length) { await client.query('ROLLBACK'); return reply.status(400).send({ error: 'invalid_rating_reasons' }); }
+      const before = await activeReasons(client, rated.data);
+      await client.query(`UPDATE rating_reasons SET active = FALSE WHERE rated = $1 AND active AND NOT (id = ANY($2))`, [rated.data, ids]);
+      for (const [i, x] of list.entries()) {
+        if (x.id) await client.query(`UPDATE rating_reasons SET label_fr = $2, label_en = $3, position = $4, active = TRUE WHERE id = $1`, [x.id, x.fr, x.en, i]);
+        else await client.query(`INSERT INTO rating_reasons (rated, label_fr, label_en, position) VALUES ($1, $2, $3, $4)`, [rated.data, x.fr, x.en, i]);
+      }
+      const after = await activeReasons(client, rated.data);
+      const words = (l: typeof after) => l.map(({ fr, en }) => ({ fr, en }));
+      if (JSON.stringify(before) !== JSON.stringify(after)) await logChange(client, me.userId, 'rating_reasons', rated.data, words(before), words(after));
+      await client.query('COMMIT');
+      return { reasons: after };
+    } catch (e) { await client.query('ROLLBACK'); throw e; } finally { client.release(); }
   });
 
   /** The caller's own average: as a customer in the rider app, as a driver in the driver app. */
@@ -102,9 +169,12 @@ export function registerRatings(app: FastifyInstance, deps: { db: pg.Pool }) {
 
   /**
    * Staff: who needs a look. Drivers and customers whose average (last 50 ratings) is under 4.0 with at least
-   * 5 ratings, worst first, and the 1-2 star ratings of the last 30 days both ways, with comments.
+   * 5 ratings, worst first, and the ratings under 5 stars of the last 30 days both ways, with reasons and
+   * comments. ?stars=low (1-2) or mid (3-4) narrows the recent ones.
    */
-  app.get('/v1/admin/ratings', async () => {
+  app.get('/v1/admin/ratings', async (req) => {
+    const { stars } = z.object({ stars: z.enum(['all', 'low', 'mid']).default('all') }).parse(req.query);
+    const [min, max] = STAR_RANGES[stars];
     const W = RATING_RULES.window;
     const low = `HAVING count(*) >= ${RATING_RULES.lowMinCount} AND avg(stars) < ${RATING_RULES.lowAverage}`;
     const [drivers, riders, recent] = await Promise.all([
@@ -126,15 +196,15 @@ export function registerRatings(app: FastifyInstance, deps: { db: pg.Pool }) {
           GROUP BY x.rider_id, u.id ${low} ORDER BY avg(x.stars), count(*) DESC LIMIT 100`),
       db.query(
         `SELECT * FROM (
-           SELECT 'driver'::text AS rated, r.trip_id, r.stars, r.comment, r.created_at, r.driver_id, r.rider_id,
+           SELECT 'driver'::text AS rated, r.trip_id, r.stars, r.comment, r.reasons, r.created_at, r.driver_id, r.rider_id,
                   du.full_name AS driver_name, ru.full_name AS rider_name
              FROM trip_ratings r JOIN drivers d ON d.id = r.driver_id JOIN users du ON du.id = d.user_id JOIN users ru ON ru.id = r.rider_id
-            WHERE r.stars <= 2 AND r.created_at > now() - interval '30 days'
+            WHERE r.stars BETWEEN $1 AND $2 AND r.created_at > now() - interval '30 days'
            UNION ALL
-           SELECT 'rider', r.trip_id, r.stars, r.comment, r.created_at, r.driver_id, r.rider_id, du.full_name, ru.full_name
+           SELECT 'rider', r.trip_id, r.stars, r.comment, r.reasons, r.created_at, r.driver_id, r.rider_id, du.full_name, ru.full_name
              FROM rider_ratings r JOIN drivers d ON d.id = r.driver_id JOIN users du ON du.id = d.user_id JOIN users ru ON ru.id = r.rider_id
-            WHERE r.stars <= 2 AND r.created_at > now() - interval '30 days') z
-          ORDER BY created_at DESC LIMIT 100`),
+            WHERE r.stars BETWEEN $1 AND $2 AND r.created_at > now() - interval '30 days') z
+          ORDER BY created_at DESC LIMIT 200`, [min, max]),
     ]);
     return { rules: RATING_RULES, drivers: drivers.rows, riders: riders.rows, recent: recent.rows };
   });
