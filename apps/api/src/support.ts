@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import type { ObjectStore } from './storage';
 import type pg from 'pg';
 import { z } from 'zod';
 import { riderRatingSql, summary } from './ratings';
@@ -58,8 +59,9 @@ const TRIP_ROW = `
       SELECT c.reason, c.cancelled_by FROM trip_cancellations c WHERE c.trip_id = t.id AND c.outcome = 'cancelled' ORDER BY c.created_at DESC LIMIT 1
     ) cx ON t.status = 'cancelled'`;
 
-export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
-  const { db } = deps;
+export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool; store: ObjectStore }) {
+  const { db, store } = deps;
+  const photoUrl = async (key: string | null | undefined) => (key ? (await store.signDownload(key)).url : null);
 
   app.get('/v1/admin/trips', async (req) => {
     const f = TripQuery.parse(req.query);
@@ -116,6 +118,7 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
               ST_Y(t.dropoff_point::geometry) AS dropoff_lat, ST_X(t.dropoff_point::geometry) AS dropoff_lng,
               v.plate, v.make, v.model,
               p.tier AS parcel_tier, p.recipient_name, p.pod_method, p.picked_up_at, p.delivered_at,
+              p.contents AS parcel_contents, p.sender_confirmed_at, p.pickup_photo_key, p.pod_storage_key,
               r.receipt_number,
               (SELECT jsonb_build_object('stars', stars, 'comment', comment, 'created_at', created_at) FROM trip_ratings WHERE trip_id = t.id) AS rider_rated_driver,
               (SELECT jsonb_build_object('stars', stars, 'comment', comment, 'created_at', created_at) FROM rider_ratings WHERE trip_id = t.id) AS driver_rated_rider
@@ -157,7 +160,10 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool }) {
       /** Rider changed the destination on the way: each change with the new estimate, oldest first. */
       destination_changes: extra.destination_changes ?? [],
       vehicle: extra.plate ? { plate: extra.plate, make: extra.make, model: extra.model } : null,
-      parcel: extra.parcel_tier ? { tier: extra.parcel_tier, recipient_name: extra.recipient_name, pod_method: extra.pod_method, picked_up_at: extra.picked_up_at, delivered_at: extra.delivered_at } : null,
+      parcel: extra.parcel_tier ? { tier: extra.parcel_tier, recipient_name: extra.recipient_name, pod_method: extra.pod_method, picked_up_at: extra.picked_up_at, delivered_at: extra.delivered_at,
+        /** The sender's declaration and the two photos (short-lived links), for disputes. */
+        contents: extra.parcel_contents, sender_confirmed_at: extra.sender_confirmed_at,
+        pickup_photo_url: await photoUrl(extra.pickup_photo_key), dropoff_photo_url: await photoUrl(extra.pod_storage_key) } : null,
       meter: extra.meter, distance_m: extra.distance_m, wait_seconds: extra.wait_seconds,
       estimate: extra.quote, final: extra.final_quote, conditions: extra.conditions,
       receipt_number: extra.receipt_number ?? null,

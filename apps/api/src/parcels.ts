@@ -131,10 +131,21 @@ export function toE164(phone: string): string {
 export const POD_TYPES: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/heic': 'heic', 'image/webp': 'webp' };
 export const MAX_POD_BYTES = 10 * 1024 * 1024;
 export const podPrefix = (tripId: string) => `pod/${tripId}/`;
+/** Photos taken at the pickup: never accepted as the drop-off photo. */
+export const pickupPhotoPrefix = (tripId: string) => `${podPrefix(tripId)}pickup-`;
+
+/**
+ * Photos of the parcel are required at the pickup and at every drop-off. PARCEL_PHOTOS=optional lets
+ * driver apps from before this rule keep working (they can't take them) until they are updated.
+ */
+export const parcelPhotosRequired = (env: NodeJS.ProcessEnv = process.env) => env.PARCEL_PHOTOS !== 'optional';
+
+/** Wording of the sender's declaration (UI string `handoverDeclare`). Change it with the text. */
+export const SENDER_DECLARATION = '2026-12-23';
 
 export const ProofBody = z.object({
   pin: z.string().regex(/^\d{4}$/).optional(),
-  /** From POST /v1/trips/:id/proof-photo/upload-url, after the photo was PUT there. */
+  /** Photo of the parcel at the drop-off, from POST /v1/trips/:id/proof-photo/upload-url, after it was PUT there. */
   photo_key: z.string().max(200).optional(),
 });
 
@@ -142,8 +153,28 @@ export class ProofError extends Error {
   constructor(public status: number, public code: string) { super(code); }
 }
 
+/** The uploaded photo exists and is small enough; else a ProofError. */
+async function checkPhoto(store: ObjectStore, key: string) {
+  const obj = await store.head(key);
+  if (!obj) throw new ProofError(422, 'photo_missing');
+  if (obj.size > MAX_POD_BYTES) {
+    await store.delete(key);
+    throw new ProofError(413, 'file_too_large');
+  }
+}
+
+/** Records the pickup with the photo of the parcel. Runs inside the transaction that marks the trip picked up. */
+export async function recordPickup(client: pg.PoolClient, store: ObjectStore, tripId: string, photoKey: string | undefined) {
+  if (photoKey) {
+    if (!photoKey.startsWith(pickupPhotoPrefix(tripId))) throw new ProofError(422, 'invalid_photo_key');
+    await checkPhoto(store, photoKey);
+  } else if (parcelPhotosRequired()) throw new ProofError(400, 'pickup_photo_required');
+  await client.query(`UPDATE parcels SET picked_up_at = now(), pickup_photo_key = $2 WHERE trip_id = $1`, [tripId, photoKey ?? null]);
+}
+
 /**
- * Checks the courier's proof against what the sender asked for and records it.
+ * Checks the courier's proof against what the sender asked for and records it: always a photo of the
+ * parcel, plus the recipient's PIN when the sender asked for hand delivery.
  * Runs inside the transaction that marks the trip completed.
  */
 export async function recordDelivery(client: pg.PoolClient, store: ObjectStore, tripId: string, proof: z.infer<typeof ProofBody>) {
@@ -151,29 +182,24 @@ export async function recordDelivery(client: pg.PoolClient, store: ObjectStore, 
     `SELECT proof_required, otp_hash IS NOT NULL AS has_pin FROM parcels WHERE trip_id = $1 FOR UPDATE`, [tripId])).rows[0];
   if (!p) throw new ProofError(404, 'parcel_not_found');
   const required: ProofRequired = p.proof_required;
-  const pinAllowed = needsPin(required) && p.has_pin;
-  const photoAllowed = required !== 'pin';
+  const pin = proof.pin && needsPin(required) && p.has_pin ? proof.pin : undefined;
+  const photo = proof.photo_key;
 
-  if (proof.pin && pinAllowed) {
-    const ok = await client.query(
-      `UPDATE parcels SET delivered_at = now(), pod_method = 'pin' WHERE trip_id = $1 AND otp_hash = crypt($2, otp_hash) RETURNING id`, [tripId, proof.pin]);
+  if (required === 'pin' && !pin) throw new ProofError(400, 'delivery_pin_required');
+  if (pin) {
+    const ok = await client.query(`SELECT 1 FROM parcels WHERE trip_id = $1 AND otp_hash = crypt($2, otp_hash)`, [tripId, pin]);
     if (!ok.rowCount) throw new ProofError(422, 'wrong_delivery_pin');
-    return 'pin' as const;
   }
-  if (proof.photo_key && photoAllowed) {
-    if (!proof.photo_key.startsWith(podPrefix(tripId))) throw new ProofError(422, 'invalid_photo_key');
-    const obj = await store.head(proof.photo_key);
-    if (!obj) throw new ProofError(422, 'photo_missing');
-    if (obj.size > MAX_POD_BYTES) {
-      await store.delete(proof.photo_key);
-      throw new ProofError(413, 'file_too_large');
-    }
-    await client.query(
-      `UPDATE parcels SET delivered_at = now(), pod_method = 'photo', pod_storage_key = $2 WHERE trip_id = $1`, [tripId, proof.photo_key]);
-    return 'photo' as const;
-  }
-  const code = required === 'pin' ? 'delivery_pin_required' : required === 'photo' ? 'delivery_photo_required' : 'delivery_proof_required';
-  throw new ProofError(400, code);
+  if (photo) {
+    if (!photo.startsWith(podPrefix(tripId)) || photo.startsWith(pickupPhotoPrefix(tripId))) throw new ProofError(422, 'invalid_photo_key');
+    await checkPhoto(store, photo);
+  } else if (!pin || parcelPhotosRequired()) throw new ProofError(400, 'delivery_photo_required');
+
+  // The PIN wins as the method when both are given: it proves the recipient was there.
+  const method = pin ? 'pin' as const : 'photo' as const;
+  await client.query(
+    `UPDATE parcels SET delivered_at = now(), pod_method = $2, pod_storage_key = $3 WHERE trip_id = $1`, [tripId, method, photo ?? null]);
+  return method;
 }
 
 // ----------------------------------------------------------------------------- routes
@@ -182,7 +208,7 @@ export function registerParcels(app: FastifyInstance, deps: { db: pg.Pool; store
   const { db, store, hub, dispatcher } = deps;
   const Id = z.object({ id: z.string().uuid() });
 
-  /** Courier: where to PUT the doorstep photo. Only while carrying the parcel. */
+  /** Courier: where to PUT the photo of the parcel, at the pickup (arrived) or the drop-off (carrying it). */
   app.post('/v1/trips/:id/proof-photo/upload-url', async (req, reply) => {
     const me = await requireDriver(req, reply, db);
     if (!me) return reply;
@@ -192,13 +218,32 @@ export function registerParcels(app: FastifyInstance, deps: { db: pg.Pool; store
     if (!ext) return reply.status(415).send({ error: 'unsupported_type', accepted: Object.keys(POD_TYPES) });
     const row = await dispatcher.trip(id);
     if (!row || row.driver_id !== me.driverId || row.service_type !== 'parcel') return reply.status(404).send({ error: 'trip_not_found' });
-    if (row.status !== 'picked_up') return reply.status(409).send({ error: 'not_carrying_parcel', status: row.status });
-    if (row.proof_required === 'pin') return reply.status(409).send({ error: 'photo_not_accepted', proof_required: 'pin' });
-    const key = `${podPrefix(id)}${randomUUID()}.${ext}`;
+    if (row.status !== 'arrived' && row.status !== 'picked_up') return reply.status(409).send({ error: 'not_carrying_parcel', status: row.status });
+    const key = `${row.status === 'arrived' ? pickupPhotoPrefix(id) : podPrefix(id)}${randomUUID()}.${ext}`;
     return { storage_key: key, max_bytes: MAX_POD_BYTES, ...(await store.signUpload(key, content_type)) };
   });
 
-  /** Sender (or the courier who delivered it): how it was delivered, with a short-lived photo link. */
+  /**
+   * Sender: what is in the parcel, and that nothing in it is prohibited, before handing it to the
+   * courier. Can be done as soon as a courier is on the way. The courier sees it on their screen.
+   */
+  app.post('/v1/trips/:id/parcel/confirm', async (req, reply) => {
+    const me = requireRole(req, reply, 'rider');
+    if (!me) return reply;
+    const { id } = Id.parse(req.params);
+    const { contents } = z.object({ contents: z.string().trim().min(2).max(200), declared: z.literal(true) }).parse(req.body);
+    const row = await dispatcher.trip(id);
+    if (!row || row.customer_id !== me.userId || row.service_type !== 'parcel') return reply.status(404).send({ error: 'trip_not_found' });
+    const { rowCount } = await db.query(
+      `UPDATE parcels p SET contents = $2, sender_confirmed_at = now(), sender_declaration = $3
+         FROM trips t WHERE t.id = p.trip_id AND t.id = $1 AND t.status IN ('matched', 'arrived')`, [id, contents, SENDER_DECLARATION]);
+    if (!rowCount) return reply.status(409).send({ error: 'trip_changed' });
+    const next = (await dispatcher.trip(id))!;
+    await dispatcher.refresh(next);
+    return dispatcher.riderTrip(next);
+  });
+
+  /** Sender (or the courier): the pickup and drop-off confirmations, with short-lived photo links. */
   app.get('/v1/trips/:id/proof', async (req, reply) => {
     const a = req.auth;
     if (!a) return reply.status(401).send({ error: 'unauthenticated' });
@@ -211,10 +256,14 @@ export function registerParcels(app: FastifyInstance, deps: { db: pg.Pool; store
     }
     if (!row || !allowed || row.service_type !== 'parcel') return reply.status(404).send({ error: 'trip_not_found' });
     const p = (await db.query(
-      `SELECT pod_method, pod_storage_key, delivered_at, picked_up_at FROM parcels WHERE trip_id = $1`, [id])).rows[0];
-    if (!p?.delivered_at) return reply.status(404).send({ error: 'not_delivered_yet' });
+      `SELECT pod_method, pod_storage_key, pickup_photo_key, delivered_at, picked_up_at FROM parcels WHERE trip_id = $1`, [id])).rows[0];
+    if (!p?.picked_up_at && !p?.delivered_at) return reply.status(404).send({ error: 'not_delivered_yet' });
     const photo = p.pod_storage_key ? await store.signDownload(p.pod_storage_key) : null;
-    return { method: p.pod_method, delivered_at: p.delivered_at, picked_up_at: p.picked_up_at, photo_url: photo?.url ?? null, photo_expires_at: photo?.expires_at ?? null };
+    const pickup = p.pickup_photo_key ? await store.signDownload(p.pickup_photo_key) : null;
+    return {
+      method: p.pod_method, delivered_at: p.delivered_at, picked_up_at: p.picked_up_at,
+      photo_url: photo?.url ?? null, photo_expires_at: photo?.expires_at ?? null, pickup_photo_url: pickup?.url ?? null,
+    };
   });
 
   /** Sender: a fresh tracking link. The old one stops working. */

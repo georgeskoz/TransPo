@@ -145,9 +145,10 @@ describe('demo live feed', () => {
     expect(offer?.service_type).toBe('parcel');
     conn.send({ type: 'offer_response', trip_id: offer!.id, accept: true });
     await api.updateTripStatus(offer!.id, 'arrived');
-    await api.updateTripStatus(offer!.id, 'picked_up');
-    await expect(api.updateTripStatus(offer!.id, 'completed', '0000')).rejects.toThrow('wrong_delivery_pin');
-    await expect(api.updateTripStatus(offer!.id, 'completed', '1234')).resolves.toMatchObject({ status: 'completed' });
+    await expect(api.updateTripStatus(offer!.id, 'picked_up')).rejects.toThrow('pickup_photo_required');
+    await api.updateTripStatus(offer!.id, 'picked_up', { photo_key: 'pod/demo/pickup.jpg' });
+    await expect(api.updateTripStatus(offer!.id, 'completed', { pin: '0000', photo_key: 'x' })).rejects.toThrow('wrong_delivery_pin');
+    await expect(api.updateTripStatus(offer!.id, 'completed', { pin: '1234', photo_key: 'x' })).resolves.toMatchObject({ status: 'completed' });
     await api.setMode('offline');
     vi.useRealTimers();
   });
@@ -162,8 +163,9 @@ describe('demo live feed', () => {
     expect(offer?.parcel).toMatchObject({ proof_required: 'pin_or_photo', pickup_instructions: expect.any(String), dropoff_instructions: expect.any(String) });
     conn.send({ type: 'offer_response', trip_id: offer!.id, accept: true });
     await api.updateTripStatus(offer!.id, 'arrived');
-    await api.updateTripStatus(offer!.id, 'picked_up');
-    await expect(api.updateTripStatus(offer!.id, 'completed')).rejects.toThrow('delivery_pin_required');
+    await expect(api.updateTripStatus(offer!.id, 'picked_up')).rejects.toThrow('pickup_photo_required');
+    await api.updateTripStatus(offer!.id, 'picked_up', { photo_key: 'pod/demo/pickup.jpg' });
+    await expect(api.updateTripStatus(offer!.id, 'completed')).rejects.toThrow('delivery_photo_required');
     const { storage_key } = await api.uploadProofPhoto(offer!.id, { uri: 'file:///door.jpg', content_type: 'image/jpeg' });
     const done = await api.updateTripStatus(offer!.id, 'completed', { photo_key: storage_key });
     expect(done.parcel).toMatchObject({ pod_method: 'photo' });

@@ -11,6 +11,7 @@ import { RatePrompt } from './rate';
 import { TripReceipt } from './receipt';
 import { WhenPicker, whenText } from './when-picker';
 import { AddressField } from './trip-planner';
+import { ParcelConfirmations, ParcelHandover } from './parcel-handover';
 
 const CANCELLABLE = ['requested', 'matched', 'arrived'];
 const ON_THE_ROAD = ['matched', 'arrived', 'in_progress', 'picked_up'];
@@ -113,7 +114,7 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
       ) : null}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
         <View style={{ width: 12, height: 12, borderRadius: 6, backgroundColor: tone }} />
-        <Text style={{ fontSize: 18, fontWeight: '800', flex: 1 }}>{status === 'completed' ? s.rideComplete : booked ? s.bookedFor(whenText(booked.scheduled_for!, locale)) : s.tripStatus[status]}</Text>
+        <Text style={{ fontSize: 18, fontWeight: '800', flex: 1 }}>{status === 'completed' ? (trip?.service_type === 'parcel' ? s.handover.dropoffDone : s.rideComplete) : booked ? s.bookedFor(whenText(booked.scheduled_for!, locale)) : s.tripStatus[status]}</Text>
         {etaMin != null && (status === 'matched' || status === 'in_progress' || status === 'picked_up') ? (
           <Text style={{ fontSize: 22, fontWeight: '800', color: colors.brand }} accessibilityLabel={`${status === 'matched' ? s.etaMinutes : s.atDestinationIn} ${etaMin} ${s.minutes}`}>{etaMin} {s.minutes}</Text>
         ) : null}
@@ -125,6 +126,8 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
         </Text>
       ) : null}
       {etaMin != null && (status === 'in_progress' || status === 'picked_up') ? <Text style={{ color: colors.muted }}>{s.atDestinationIn} {etaMin} {s.minutes}</Text> : null}
+      {trip?.parcel && (status === 'matched' || status === 'arrived') ? <ParcelHandover trip={trip} /> : null}
+      {trip?.parcel && (status === 'picked_up' || status === 'completed') ? <ParcelConfirmations key={status} tripId={id} /> : null}
       {trip?.driver_id && ON_THE_ROAD.includes(status) ? (
         // Who is coming: photo, name, driver ID (the roof-light number), car and plate.
         <View style={{ backgroundColor: colors.bg, borderRadius: 12, padding: 12, gap: 4 }}>

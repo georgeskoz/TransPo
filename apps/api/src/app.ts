@@ -496,7 +496,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   });
 
   registerDocuments(app, { db: opts.db, store });
-  registerSupport(app, { db: opts.db });
+  registerSupport(app, { db: opts.db, store });
   registerDriverPhoto(app, { db: opts.db, store, photos });
   registerRideRecords(app, { db: opts.db });
   registerDriverEarnings(app, { db: opts.db });

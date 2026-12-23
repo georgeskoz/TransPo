@@ -13,7 +13,7 @@ const PHONE = /^\+?1?[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{4}$/;
 const MAX_KG = 50;
 
 export default function PackageScreen() {
-  const { s, api, addTrip, locale, live , brandAt } = useApp();
+  const { s, api, addTrip, locale, brandAt } = useApp();
   const [from, setFrom] = useState<Place>();
   const [to, setTo] = useState<Place>();
   const [size, setSize] = useState<ParcelSize>('small');
@@ -91,7 +91,6 @@ export default function PackageScreen() {
   ];
   const tier = quote?.parcel_tier;
   const surge = quote?.estimate.surge_multiplier ?? 1;
-  const liveTrip = booked ? live[booked.id] : undefined;
 
   return (
     <Screen>
@@ -155,7 +154,6 @@ export default function PackageScreen() {
         </Card>
       ) : null}
       {booked ? <TripTracker id={booked.id} /> : null}
-      {booked && liveTrip?.status === 'completed' ? <DeliveryProofCard tripId={booked.id} /> : null}
 
       {!quote ? (
         <Button title={s.getQuote} onPress={getQuote} disabled={!ready} loading={busy} />
@@ -163,20 +161,5 @@ export default function PackageScreen() {
         <Button title={s.confirmPackage} onPress={confirm} loading={busy} />
       ) : null}
     </Screen>
-  );
-}
-
-/** After delivery: how it was proven, with the doorstep photo when there is one. */
-function DeliveryProofCard({ tripId }: { tripId: string }) {
-  const { s, api } = useApp();
-  const [proof, setProof] = useState<Awaited<ReturnType<typeof api.deliveryProof>>>();
-  useEffect(() => { api.deliveryProof(tripId).then(setProof).catch(() => undefined); }, [api, tripId]);
-  if (!proof) return null;
-  return (
-    <Card>
-      <Text style={{ fontWeight: '700', color: colors.parcel }}>✓ {s.deliveredBy} {proof.method === 'photo' ? s.podPhoto : s.podPin}</Text>
-      <Text style={{ color: colors.muted }}>{new Date(proof.delivered_at).toLocaleString()}</Text>
-      {proof.photo_url ? <Button variant="secondary" title={s.viewPhoto} onPress={() => Linking.openURL(proof.photo_url!)} /> : null}
-    </Card>
   );
 }

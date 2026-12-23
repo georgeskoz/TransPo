@@ -17,7 +17,7 @@ import { requireAuth, requireDriver, requireRole } from '../auth';
 import { isExpoPushToken, NEARBY_DEFAULT_M, NEARBY_MAX_M, Notifier } from '../push';
 import { haversineM } from '@transpo/dispatch';
 import type { PaymentsService } from '../payments/service';
-import { ProofError, recordDelivery } from '../parcels';
+import { ProofError, recordDelivery, recordPickup } from '../parcels';
 import type { ObjectStore } from '../storage';
 
 export interface LiveOptions extends DispatcherOptions { staleAfterMs?: number; eta?: EtaProvider; kv?: LiveKV; prefix?: string }
@@ -53,7 +53,7 @@ async function liveIdentity(req: FastifyRequest, db: pg.Pool): Promise<{ role: '
 const uuid = z.string().uuid();
 const StatusBody = z.object({
   status: z.enum(['arrived', 'in_progress', 'picked_up', 'completed']),
-  /** Parcels: the recipient's delivery PIN, or a doorstep photo, to complete (see proof_required). */
+  /** Parcels: a photo of the parcel at the pickup and at the drop-off, plus the recipient's PIN when proof_required asks for it. */
   pin: z.string().regex(/^\d{4}$/).optional(),
   photo_key: z.string().max(200).optional(),
   /** Taxi: the phone meter's reading at drop-off. Checked against the GPS trail; the rider pays the checked meter. */
@@ -390,17 +390,15 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     const client = await db.connect();
     try {
       await client.query('BEGIN');
-      if (row.service_type === 'parcel' && body.status === 'completed') {
+      if (row.service_type === 'parcel' && (body.status === 'picked_up' || body.status === 'completed')) {
         try {
-          await recordDelivery(client, deps.store, id, { pin: body.pin, photo_key: body.photo_key });
+          if (body.status === 'picked_up') await recordPickup(client, deps.store, id, body.photo_key);
+          else await recordDelivery(client, deps.store, id, { pin: body.pin, photo_key: body.photo_key });
         } catch (e) {
           await client.query('ROLLBACK');
           if (e instanceof ProofError) return reply.status(e.status).send({ error: e.code });
           throw e;
         }
-      }
-      if (row.service_type === 'parcel' && body.status === 'picked_up') {
-        await client.query(`UPDATE parcels SET picked_up_at = now() WHERE trip_id = $1`, [id]);
       }
       const upd = await client.query(
         `UPDATE trips SET status = $3, completed_at = CASE WHEN $3 = 'completed' THEN now() ELSE completed_at END,

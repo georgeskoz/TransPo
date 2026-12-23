@@ -142,9 +142,12 @@ export default function HomeScreen() {
     else Linking.openURL(navigationUrl(navApp, headingTo(t))).catch(() => setNavId(t.id));
   };
   const navTrip = live.trips.find((t) => t.id === navId);
-  // The trip's next step from the navigation screen (taxis; deliveries need their proof on the card).
+  // The trip's next step from the navigation screen. Deliveries: "Arrived" opens the trip card with the pickup
+  // instructions, and at the drop-off the button goes to the card, where the photo is taken.
   const navStep = navTrip ? nextStep(navTrip) : null;
-  const navAction = navTrip && navStep && navTrip.service_type === 'taxi' && !navTrip.queued ? async () => {
+  const navParcelCard = navTrip?.service_type === 'parcel' && navStep !== 'arrived';
+  const navAction = navTrip && navStep && !navTrip.queued ? async () => {
+    if (navParcelCard) { setNavId(undefined); return; }
     setNavBusy(true);
     try { await live.advance(navTrip, navStep); if (navStep === 'completed' || navStep === 'arrived') setNavId(undefined); }
     catch (e) { setNotice(errorText(e, locale)); setNavId(undefined); }
@@ -400,7 +403,7 @@ export default function HomeScreen() {
         {navTrip ? (
           <SafeAreaView style={{ flex: 1, backgroundColor: colors.brand }} edges={['top']}>
             <NavigationView trip={navTrip} position={live.position} api={api} s={s} locale={locale}
-              actionLabel={navAction ? stepLabel(navTrip, s) : undefined} onAction={navAction ? () => { void navAction(); } : undefined} actionBusy={navBusy}
+              actionLabel={navAction ? (navParcelCard ? s.handover.openDropoff : stepLabel(navTrip, s)) : undefined} onAction={navAction ? () => { void navAction(); } : undefined} actionBusy={navBusy}
               onCash={navCash ? (c) => { void navCash(c); } : undefined} cashError={cashError}
               onClose={() => setNavId(undefined)} />
           </SafeAreaView>

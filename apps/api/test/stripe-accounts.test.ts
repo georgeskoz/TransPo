@@ -8,6 +8,7 @@ import { buildApp, createPool, type RouteProvider } from '../src/app';
 import { bundledSchema } from '../src/schemas';
 import { FakeGateway } from '../src/payments/fake-gateway';
 import { staffLogin } from './staff-login';
+import { parcelPhoto } from './parcel-photo';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 5_000, duration_s: 600 }; } };
@@ -101,9 +102,10 @@ describe.skipIf(!url)('separate Stripe accounts for taxi rides and parcel delive
     const offer = await driver.next((m) => m.type === 'offer');
     driver.send({ type: 'offer_response', trip_id: offer.trip.id, accept: true });
     await driver.next((m) => m.type === 'trip' && m.trip.status === 'matched');
-    const steps = service === 'taxi' ? ['arrived', 'in_progress'] : ['arrived', 'picked_up'];
-    for (const status of steps) expect((await post(`/v1/trips/${t.id}/status`, { status }, h.driver)).statusCode).toBe(200);
-    const done = await post(`/v1/trips/${t.id}/status`, service === 'taxi' ? { status: 'completed', meter: { distance_m: 5_000, wait_seconds: 60 } } : { status: 'completed', pin: t.delivery_pin }, h.driver);
+    expect((await post(`/v1/trips/${t.id}/status`, { status: 'arrived' }, h.driver)).statusCode).toBe(200);
+    const start = service === 'taxi' ? { status: 'in_progress' } : { status: 'picked_up', photo_key: await parcelPhoto(app, t.id, h.driver) };
+    expect((await post(`/v1/trips/${t.id}/status`, start, h.driver)).statusCode).toBe(200);
+    const done = await post(`/v1/trips/${t.id}/status`, service === 'taxi' ? { status: 'completed', meter: { distance_m: 5_000, wait_seconds: 60 } } : { status: 'completed', pin: t.delivery_pin, photo_key: await parcelPhoto(app, t.id, h.driver) }, h.driver);
     expect(done.json().status).toBe('completed');
     return t;
   }

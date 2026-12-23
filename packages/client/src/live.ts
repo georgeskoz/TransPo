@@ -33,12 +33,18 @@ export interface LiveTrip {
     size: 'small' | 'medium' | 'large';
     is_express: boolean;
     heavy?: boolean;
-    /** What the courier must collect to finish. */
+    weight_kg?: number;
+    recipient_name?: string | null;
+    /** What the sender says is inside, once they confirmed the handover. */
+    contents?: string | null;
+    sender_confirmed_at?: string;
+    /** Pickup confirmed by the courier. */
+    picked_up_at?: string;
+    /** What the courier must collect to finish, with the photo of the parcel. */
     proof_required?: 'pin' | 'photo' | 'pin_or_photo';
     pod_method?: 'pin' | 'photo' | null;
     delivered_at?: string;
     /** Driver only. */
-    recipient_name?: string | null;
     pickup_instructions?: string | null;
     dropoff_instructions?: string | null;
     /** @deprecated same as dropoff_instructions. */
