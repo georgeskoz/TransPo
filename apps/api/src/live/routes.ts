@@ -14,7 +14,7 @@ import { Dispatcher, toLiveTrip, type DispatcherOptions, type TripRow } from './
 export const DELAY_CHECK_MS = 30_000;
 import { ClientMessage, type ServerMessage } from './protocol';
 import { requireAuth, requireDriver, requireRole } from '../auth';
-import { isExpoPushToken, NEARBY_DEFAULT_M, NEARBY_MAX_M, Notifier } from '../push';
+import { OFFER_SOUNDS, isExpoPushToken, NEARBY_DEFAULT_M, NEARBY_MAX_M, Notifier } from '../push';
 import { haversineM } from '@transpo/dispatch';
 import type { PaymentsService } from '../payments/service';
 import { ProofError, recordDelivery, recordPickup } from '../parcels';
@@ -78,7 +78,7 @@ const FixBody = z.object({
 });
 /** One fix, or a batch from the background task (expo-location delivers several at once). */
 const LocationBody = z.union([FixBody, z.object({ locations: z.array(FixBody).min(1).max(100) })]);
-const PushTokenBody = z.object({ token: z.string().max(200).refine(isExpoPushToken, 'not an Expo push token'), platform: z.enum(['ios', 'android', 'web']).optional() });
+const PushTokenBody = z.object({ token: z.string().max(200).refine(isExpoPushToken, 'not an Expo push token'), platform: z.enum(['ios', 'android', 'web']).optional(), offer_sound: z.enum(OFFER_SOUNDS).optional() });
 
 /** Live dispatch: websocket feed, driver location, offers, and trip status changes. */
 export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo; store: ObjectStore; options?: LiveOptions; notifier?: Notifier | null; payments?: PaymentsService | null; texts?: TextSender }) {
@@ -316,11 +316,11 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     const a = requireAuth(req, reply);
     if (!a) return reply;
     if (a.role !== 'rider' && a.role !== 'driver') return reply.status(403).send({ error: 'forbidden' });
-    const { token, platform } = PushTokenBody.parse(req.body);
+    const { token, platform, offer_sound } = PushTokenBody.parse(req.body);
     await db.query(
-      `INSERT INTO push_tokens (token, user_id, session_id, app_role, platform) VALUES ($1, $2, $3, $4, $5)
+      `INSERT INTO push_tokens (token, user_id, session_id, app_role, platform, offer_sound) VALUES ($1, $2, $3, $4, $5, $6)
        ON CONFLICT (token) DO UPDATE SET user_id = EXCLUDED.user_id, session_id = EXCLUDED.session_id, app_role = EXCLUDED.app_role,
-         platform = EXCLUDED.platform, updated_at = now(), disabled_at = NULL`, [token, a.userId, a.sessionId, a.role, platform ?? null]);
+         platform = EXCLUDED.platform, offer_sound = EXCLUDED.offer_sound, updated_at = now(), disabled_at = NULL`, [token, a.userId, a.sessionId, a.role, platform ?? null, offer_sound ?? null]);
     if (a.role === 'driver') {
       const d = (await db.query(`SELECT id FROM drivers WHERE user_id = $1`, [a.userId])).rows[0];
       if (d && notifier) { notifier.forgetReachable(d.id); await notifier.refreshReachable(d.id); }

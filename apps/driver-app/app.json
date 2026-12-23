@@ -63,7 +63,10 @@
         {
           "color": "#1E3A8A",
           "sounds": [
-            "./assets/sounds/offer_ring.wav"
+            "./assets/sounds/offer_ring.wav",
+            "./assets/sounds/offer_ring_bells.wav",
+            "./assets/sounds/offer_ring_digital.wav",
+            "./assets/sounds/offer_ring_melody.wav"
           ]
         }
       ],

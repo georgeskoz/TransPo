@@ -2,8 +2,13 @@ import { useSyncExternalStore } from 'react';
 import { useColorScheme } from 'react-native';
 import { valueStore } from './session-store';
 
+/** New-ride ring tones: files in assets/sounds, also bundled for pushes (app.json). */
+export const RING_TONES = ['classic', 'bells', 'digital', 'melody'] as const;
+export type RingTone = (typeof RING_TONES)[number];
+
 /** Menu > Settings, kept on this phone. Outside React too: the offer ring reads it when an offer comes in. */
 export interface DeviceSettings {
+  ringTone: RingTone;
   ringVolume: 'low' | 'medium' | 'high';
   vibrate: boolean;
   /** Spoken directions (also the speaker button on the navigation screen). */
@@ -14,7 +19,7 @@ export interface DeviceSettings {
   autoNav: boolean;
   map: 'auto' | 'day' | 'night';
 }
-const DEFAULTS: DeviceSettings = { ringVolume: 'high', vibrate: true, voice: true, navApp: 'transpo', autoNav: true, map: 'auto' };
+const DEFAULTS: DeviceSettings = { ringTone: 'classic', ringVolume: 'high', vibrate: true, voice: true, navApp: 'transpo', autoNav: true, map: 'auto' };
 export const RING_VOLUME = { low: 0.35, medium: 0.65, high: 1 } as const;
 
 const store = valueStore('transpo.driver.settings');

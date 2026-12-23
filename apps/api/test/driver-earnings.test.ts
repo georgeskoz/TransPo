@@ -1,5 +1,5 @@
 // Driver earnings by period, one ride in full, home address. The pure pay lines need no database; the rest
-// needs DATABASE_URL (migrated + seeded). Ids end in 9fX, phones +1819555097x.
+// needs DATABASE_URL (migrated + seeded). Ids end in 9fX, phones +1819555092x.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp, createPool, type RouteProvider } from '../src/app';
 import { earningLines } from '../src/driver-earnings';
@@ -10,7 +10,7 @@ const U = { driver: '10000000-0000-0000-0000-0000000009f1', other: '10000000-000
 const DRIVER = '20000000-0000-0000-0000-0000000009f1', OTHER = '20000000-0000-0000-0000-0000000009f2';
 const id = (n: number) => `30000000-0000-4000-8000-0000000009f${n}`;
 const CARD = id(1), CASH = id(2), COMPANY = id(3), CANCELLED = id(4), DEC31 = id(5), JAN1 = id(6);
-const PHONE = { driver: '+18195550971', other: '+18195550972', rider: '+18195550973' };
+const PHONE = { driver: '+18195550921', other: '+18195550922', rider: '+18195550923' };
 
 /** $20.00 fare + $0.90 levy, 25% fee: GST 1.05 + QST 2.08 on 20.90 (fare part 1.00 + 2.00), fee 5.00 + GST 0.25 + QST 0.50. */
 const QUOTE = { fare_cents: 2000, surcharges: [], fees: [{ code: 'QC_REDEVANCE', amount_cents: 90 }], taxes: [], subtotal_cents: 2090, tax_total_cents: 313, total_before_tip_cents: 2403,

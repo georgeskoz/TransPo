@@ -881,6 +881,9 @@ export interface AdminTripReport {
   rider_id: string | null; rider_name: string | null; rider_phone: string | null;
 }
 
+/** Ring of a new-ride push, picked in the driver app (sound file name without .wav, see apps/api/src/push.ts). */
+export type OfferSound = 'offer_ring' | 'offer_ring_bells' | 'offer_ring_digital' | 'offer_ring_melody';
+
 /** Driver Earnings tab: one finished trip and what it paid the driver (card = Stripe transfers, tips included). */
 export interface DriverTripItem {
   id: string; service_type: 'taxi' | 'parcel'; status: 'completed' | 'cancelled'; ended_at: string;
@@ -1672,8 +1675,8 @@ export function createClient(opts: ClientOptions = {}) {
       return demo ? Promise.resolve({ trip_id: id, points: [] }) : call(`/v1/trips/${id}/path`);
     },
     /** Register this device's Expo push token for the signed-in account. */
-    registerPushToken(token: string, platform?: 'ios' | 'android' | 'web'): Promise<{ ok: true }> {
-      return demo ? Promise.resolve({ ok: true }) : call('/v1/push-tokens', { method: 'POST', body: JSON.stringify({ token, platform }) });
+    registerPushToken(token: string, platform?: 'ios' | 'android' | 'web', offerSound?: OfferSound): Promise<{ ok: true }> {
+      return demo ? Promise.resolve({ ok: true }) : call('/v1/push-tokens', { method: 'POST', body: JSON.stringify({ token, platform, offer_sound: offerSound }) });
     },
     /** Stop notifications to this device (notifications turned off in the app). */
     async unregisterPushToken(token: string): Promise<void> {

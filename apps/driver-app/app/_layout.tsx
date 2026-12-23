@@ -19,7 +19,8 @@ const Loading = () => (
  */
 function Gate() {
   const { account, driver, setup, s } = useDriver();
-  const page = (title: string) => ({ headerShown: true, title, headerBackTitle: s.insp.back, headerTitleStyle: { fontWeight: '800' as const } });
+  // Solid header: with iOS 26's default see-through one, the page starts under it and its top is hidden.
+  const page = (title: string) => ({ headerShown: true, headerTransparent: false, headerStyle: { backgroundColor: '#fff' }, title, headerBackTitle: s.insp.back, headerTitleStyle: { fontWeight: '800' as const } });
   if (account === undefined || setup.loading) return <Loading />;
   const ready = !!account && !setup.needed;
   if (ready && driver === undefined) return <Loading />;

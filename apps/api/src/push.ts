@@ -22,6 +22,9 @@ export interface PushMessage {
   collapseId?: string;
 }
 
+/** New-ride rings bundled in the driver app: <name>.wav on iOS, the channel <name> on Android. */
+export const OFFER_SOUNDS = ['offer_ring', 'offer_ring_bells', 'offer_ring_digital', 'offer_ring_melody'] as const;
+
 export type PushTicket =
   | { status: 'ok'; id: string }
   | { status: 'error'; message: string; details?: { error?: string } };
@@ -180,14 +183,14 @@ export class Notifier {
   constructor(private db: pg.Pool, private sender: PushSender, private log: (msg: string, err?: unknown) => void = console.error) {}
 
   /** Live device tokens and language for a user in one app. */
-  async devices(userId: string, role: 'rider' | 'driver'): Promise<{ tokens: string[]; lang: Lang }> {
+  async devices(userId: string, role: 'rider' | 'driver'): Promise<{ tokens: string[]; offerSounds: string[]; lang: Lang }> {
     const { rows } = await this.db.query(
-      `SELECT p.token, u.locale FROM push_tokens p
+      `SELECT p.token, p.offer_sound, u.locale FROM push_tokens p
          JOIN auth_sessions s ON s.id = p.session_id
          JOIN users u ON u.id = p.user_id
         WHERE p.user_id = $1 AND p.app_role = $2 AND p.disabled_at IS NULL
           AND s.revoked_at IS NULL AND s.expires_at > now()`, [userId, role]);
-    return { tokens: rows.map((r) => r.token), lang: rows[0]?.locale === 'en-CA' ? 'en' : 'fr' };
+    return { tokens: rows.map((r) => r.token), offerSounds: rows.map((r) => r.offer_sound ?? 'offer_ring'), lang: rows[0]?.locale === 'en-CA' ? 'en' : 'fr' };
   }
 
   async driverUser(driverId: string): Promise<string | null> {
@@ -207,11 +210,11 @@ export class Notifier {
   isReachable(driverId: string) { return this.reachable.get(driverId)?.yes ?? false; }
   forgetReachable(driverId: string) { this.reachable.delete(driverId); }
 
-  async toUser(userId: string, role: 'rider' | 'driver', text: (l: Lang) => Text, extra: Omit<PushMessage, 'to' | 'title' | 'body'>): Promise<number> {
-    const { tokens, lang } = await this.devices(userId, role);
+  async toUser(userId: string, role: 'rider' | 'driver', text: (l: Lang) => Text, extra: Omit<PushMessage, 'to' | 'title' | 'body'>, ring = false): Promise<number> {
+    const { tokens, offerSounds, lang } = await this.devices(userId, role);
     if (!tokens.length) return 0;
     const t = text(lang);
-    const msgs = tokens.map((to) => ({ to, ...t, sound: 'default' as const, ...extra }));
+    const msgs = tokens.map((to, i) => ({ to, ...t, sound: 'default', ...extra, ...(ring ? { sound: `${offerSounds[i]}.wav`, channelId: offerSounds[i] } : {}) }));
     const tickets = await this.sender.send(msgs);
     await this.handleTickets(msgs.map((m) => m.to), tickets);
     return tokens.length;
@@ -266,9 +269,9 @@ export class Notifier {
       const ttl = Math.max(1, Math.round((expiresAt - Date.now()) / 1000));
       await this.toUser(user, 'driver', (l) => PUSH_TEXT.offer(l, trip.service_type, Math.max(1, Math.round(etaSec / 60)), trip.pickup_address ?? null), {
         data: { type: 'offer', trip_id: trip.id, expires_at: expiresAt },
-        // The driver app's ringing sound and its channel (driver builds before it fall back to the default sound).
-        priority: 'high', channelId: 'offer_ring', sound: 'offer_ring.wav', ttl, interruptionLevel: 'time-sensitive', collapseId: `offer-${trip.id}`,
-      });
+        priority: 'high', ttl, interruptionLevel: 'time-sensitive', collapseId: `offer-${trip.id}`,
+        // Rings with the tone picked on each device (an app version without that file plays the default sound).
+      }, true);
     })());
   }
 

@@ -1,6 +1,6 @@
 import { Platform, Vibration } from 'react-native';
 import * as Notifications from 'expo-notifications';
-import { RING_VOLUME, deviceSettings } from './device-settings';
+import { RING_VOLUME, deviceSettings, type RingTone } from './device-settings';
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 
 /**
@@ -11,7 +11,17 @@ import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-aud
  */
 const VIBRATE = [0, 700, 400, 700, 400];
 
+/* eslint-disable @typescript-eslint/no-require-imports */
+const FILES: Record<RingTone, number> = {
+  classic: require('../assets/sounds/offer_ring.wav'),
+  bells: require('../assets/sounds/offer_ring_bells.wav'),
+  digital: require('../assets/sounds/offer_ring_digital.wav'),
+  melody: require('../assets/sounds/offer_ring_melody.wav'),
+};
+/* eslint-enable @typescript-eslint/no-require-imports */
+
 let player: AudioPlayer | null = null;
+let playerTone: RingTone | undefined;
 let stopTimer: ReturnType<typeof setTimeout> | null = null;
 let keepAlive: ReturnType<typeof setInterval> | null = null;
 /** Goes up at every start and stop, so a start still loading when the ring is stopped never plays. */
@@ -21,16 +31,18 @@ let previewing = false;
 
 export const isOfferRinging = () => stopTimer != null;
 
-function getPlayer(): AudioPlayer {
-  if (!player) {
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    player = createAudioPlayer(require('../assets/sounds/offer_ring.wav'));
+function getPlayer(tone: RingTone): AudioPlayer {
+  if (!player || playerTone !== tone) {
+    player?.remove();
+    // An unknown tone (saved by another version of the app) rings as the classic one.
+    player = createAudioPlayer(FILES[tone] ?? FILES.classic);
     player.loop = true;
+    playerTone = tone;
   }
   return player;
 }
 
-export function startOfferRing(expiresAt: number) {
+export function startOfferRing(expiresAt: number, tone: RingTone = deviceSettings().ringTone) {
   stopOfferRing();
   if (Platform.OS === 'web') return;
   const id = ringId;
@@ -39,7 +51,7 @@ export function startOfferRing(expiresAt: number) {
   void (async () => {
     try {
       await setAudioModeAsync({ playsInSilentMode: true, shouldPlayInBackground: true, interruptionMode: 'duckOthers' });
-      const p = getPlayer();
+      const p = getPlayer(tone);
       p.volume = RING_VOLUME[set.ringVolume];
       await p.seekTo(0);
       if (id !== ringId) return;
@@ -51,10 +63,12 @@ export function startOfferRing(expiresAt: number) {
   stopTimer = setTimeout(stopOfferRing, Math.max(1000, expiresAt - Date.now()));
 }
 
-/** Settings > Sounds: three seconds of the ring as it is set now. Never over a real offer. */
-export function previewOfferRing() {
-  if (!isOfferRinging() || previewing) { startOfferRing(Date.now() + 3000); previewing = true; }
+/** Settings > Sounds: a few seconds of one tone, at the volume set now. Never over a real offer. */
+export function previewOfferRing(tone: RingTone) {
+  if (!isOfferRinging() || previewing) { startOfferRing(Date.now() + 4000, tone); previewing = true; }
 }
+/** Leaving Settings > Sounds. */
+export function stopPreview() { if (previewing) stopOfferRing(); }
 
 export function stopOfferRing() {
   ringId++;
