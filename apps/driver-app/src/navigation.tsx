@@ -6,6 +6,8 @@ import { Button, colors } from '@transpo/ui';
 import { km, type LiveTrip, type Locale, type LocationFix, type Strings, type TransPoClient } from '@transpo/client';
 import { haversineM, toScreen, type LatLng, type RouteStep, type Viewport } from '@transpo/geo';
 import { useDriver } from './driver-context';
+import { saveSettings, useDeviceSettings, useNightMap } from './device-settings';
+import { SafetyButton } from './safety';
 import { MeterChip, MeterPanel, useTaxiMeter } from './taxi-meter';
 
 /** Off the planned route by more than this: ask for a new one. */
@@ -17,9 +19,6 @@ const ARRIVING_M = 150;
 const ZOOM = 16;
 /** Spoken again ("In 200 m, turn left") when the car gets this close to the manoeuvre. */
 const SAY_NEAR_M = 200;
-
-/** Voice guidance on or off; kept for the app session (closing the map keeps the choice). */
-let voicePref = true;
 
 /** Spoken directions: each new manoeuvre once ahead, again when close, and the arrival. */
 function useVoice(on: boolean, locale: Locale) {
@@ -74,6 +73,12 @@ export function Segment({ a, b, color, width }: { a: { x: number; y: number }; b
  */
 const stopsDone = new Map<string, number>();
 const stopListeners = new Set<() => void>();
+
+/** Where the driver is heading now: the pickup, then each stop not done yet, then the destination. */
+export function headingTo(trip: LiveTrip): LatLng {
+  if (trip.status === 'matched' || trip.status === 'arrived') return trip.pickup;
+  return trip.stops?.[stopsDone.get(trip.id) ?? 0] ?? trip.dropoff;
+}
 
 /** The trip's next stop (index into trip.stops) or null when every stop is done; and "mark done". */
 export function useNextStop(trip: LiveTrip): { index: number | null; done: () => void } {
@@ -136,6 +141,7 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
   onClose: () => void;
 }) {
   const { geo } = useDriver();
+  const night = useNightMap();
   const toPickup = trip.status === 'matched' || trip.status === 'arrived';
   // After pickup: each stop in turn (the driver taps "Stop done"), then the destination.
   const nextStop = useNextStop(trip);
@@ -190,7 +196,7 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
   const arriving = left != null && left < ARRIVING_M;
 
   // Voice: the next manoeuvre as soon as it is known, again when close, then the arrival.
-  const [voice, setVoice] = useState(voicePref);
+  const { voice } = useDeviceSettings();
   const say = useVoice(voice, locale);
   const tk = `${target.lat},${target.lng}`;
   useEffect(() => {
@@ -210,7 +216,7 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
     held.current = !h || h.width !== size.w || h.height !== size.h || edge(centre, h) ? fresh : h;
     v = held.current;
   }
-  const url = v ? geo.mapImageUrl({ center: v.center, zoom: v.zoom, width: v.width, height: v.height }) : undefined;
+  const url = v ? geo.mapImageUrl({ center: v.center, zoom: v.zoom, width: v.width, height: v.height, night }) : undefined;
   const pts = v && route ? route.path.map((p) => toScreen(v!, p)) : [];
   const car = v && here ? toScreen(v, here) : null;
   const pin = v ? toScreen(v, target) : null;
@@ -258,7 +264,7 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
       {/* Map following the car */}
       <View style={{ flex: 1, overflow: 'hidden' }} onLayout={(e) => setSize({ w: Math.min(1280, Math.round(e.nativeEvent.layout.width)), h: Math.min(1280, Math.round(e.nativeEvent.layout.height)) })}>
         {url && v ? <Image source={{ uri: url }} style={{ position: 'absolute', width: v.width, height: v.height }} /> : null}
-        {pts.slice(1).map((b, i) => <Segment key={i} a={pts[i]!} b={b} color={colors.brand} width={8} />)}
+        {pts.slice(1).map((b, i) => <Segment key={i} a={pts[i]!} b={b} color={night ? '#60A5FA' : colors.brand} width={8} />)}
         {pin ? (
           <View pointerEvents="none" style={{ position: 'absolute', left: pin.x - 16, top: pin.y - 16, width: 32, height: 32, borderRadius: 16, backgroundColor: toPickup ? colors.brand : colors.parcel, borderWidth: 3, borderColor: '#fff', alignItems: 'center', justifyContent: 'center' }}>
             <Text style={{ color: '#fff', fontWeight: '800', fontSize: 13 }}>{toPickup ? 'A' : stopIdx != null ? stopIdx + 1 : 'B'}</Text>
@@ -270,10 +276,11 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
           </View>
         ) : null}
         {/* Voice on / off */}
-        <Pressable onPress={() => { voicePref = !voice; setVoice(!voice); }} accessibilityRole="switch" accessibilityState={{ checked: voice }} accessibilityLabel={voice ? s.voiceOn : s.voiceOff}
+        <Pressable onPress={() => saveSettings({ voice: !voice })} accessibilityRole="switch" accessibilityState={{ checked: voice }} accessibilityLabel={voice ? s.voiceOn : s.voiceOff}
           style={{ position: 'absolute', right: 12, top: 12, width: 52, height: 52, borderRadius: 26, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', borderWidth: 1, borderColor: colors.line }}>
           <Ionicons name={voice ? 'volume-high' : 'volume-mute'} size={26} color={voice ? colors.brand : colors.muted} />
         </Pressable>
+        <SafetyButton position={here} night={night} style={{ position: 'absolute', left: 12, bottom: 12 }} />
         {geo.attribution ? <Text style={{ position: 'absolute', right: 6, bottom: 4, fontSize: 10, color: colors.muted }}>{geo.attribution}</Text> : null}
       </View>
 

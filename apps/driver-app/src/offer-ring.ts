@@ -1,5 +1,6 @@
 import { Platform, Vibration } from 'react-native';
 import * as Notifications from 'expo-notifications';
+import { RING_VOLUME, deviceSettings } from './device-settings';
 import { createAudioPlayer, setAudioModeAsync, type AudioPlayer } from 'expo-audio';
 
 /**
@@ -16,6 +17,8 @@ let keepAlive: ReturnType<typeof setInterval> | null = null;
 /** Goes up at every start and stop, so a start still loading when the ring is stopped never plays. */
 let ringId = 0;
 
+let previewing = false;
+
 export const isOfferRinging = () => stopTimer != null;
 
 function getPlayer(): AudioPlayer {
@@ -23,7 +26,6 @@ function getPlayer(): AudioPlayer {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     player = createAudioPlayer(require('../assets/sounds/offer_ring.wav'));
     player.loop = true;
-    player.volume = 1;
   }
   return player;
 }
@@ -32,11 +34,13 @@ export function startOfferRing(expiresAt: number) {
   stopOfferRing();
   if (Platform.OS === 'web') return;
   const id = ringId;
-  Vibration.vibrate(VIBRATE, true);
+  const set = deviceSettings();
+  if (set.vibrate) Vibration.vibrate(VIBRATE, true);
   void (async () => {
     try {
       await setAudioModeAsync({ playsInSilentMode: true, shouldPlayInBackground: true, interruptionMode: 'duckOthers' });
       const p = getPlayer();
+      p.volume = RING_VOLUME[set.ringVolume];
       await p.seekTo(0);
       if (id !== ringId) return;
       p.play();
@@ -47,8 +51,14 @@ export function startOfferRing(expiresAt: number) {
   stopTimer = setTimeout(stopOfferRing, Math.max(1000, expiresAt - Date.now()));
 }
 
+/** Settings > Sounds: three seconds of the ring as it is set now. Never over a real offer. */
+export function previewOfferRing() {
+  if (!isOfferRinging() || previewing) { startOfferRing(Date.now() + 3000); previewing = true; }
+}
+
 export function stopOfferRing() {
   ringId++;
+  previewing = false;
   const was = isOfferRinging();
   if (stopTimer) clearTimeout(stopTimer);
   if (keepAlive) clearInterval(keepAlive);

@@ -6,6 +6,7 @@ import { colors } from '@transpo/ui';
 import type { LiveTrip, LocationFix } from '@transpo/client';
 import { SERVICE_CENTER, fitViewport, fromScreen, routeThrough, thin, toScreen, type LatLng, type RoutePreview, type Viewport } from '@transpo/geo';
 import { useDriver } from './driver-context';
+import { useNightMap } from './device-settings';
 import { Segment } from './navigation';
 
 const HOME_ZOOM = 14;
@@ -71,11 +72,12 @@ function Pin({ at, kind, label }: { at: { x: number; y: number }; kind: 'pickup'
  * paid request). With a ride offer or a trip it frames the pickup and the drop-off, draws the
  * route and leaves room for the card at the bottom (`bottomInset`) and the buttons at the top.
  */
-export function DriverMap({ position, online, focus, routes, topInset = 0, bottomInset = 0, dark = false }: {
+export function DriverMap({ position, online, focus, routes, topInset = 0, bottomInset = 0 }: {
   position?: LocationFix; online: boolean; focus?: MapFocus; routes?: { approach?: RoutePreview; trip?: RoutePreview };
-  topInset?: number; bottomInset?: number; dark?: boolean;
+  topInset?: number; bottomInset?: number;
 }) {
   const { geo, s } = useDriver();
+  const dark = useNightMap();
   const [size, setSize] = useState({ w: 0, h: 0 });
   const [last, setLast] = useState<LatLng>();
   const held = useRef<Viewport | undefined>(undefined);
@@ -117,7 +119,7 @@ export function DriverMap({ position, online, focus, routes, topInset = 0, botto
       v = held.current;
     }
   }
-  const url = v ? geo.mapImageUrl({ center: v.center, zoom: v.zoom, width: v.width, height: v.height }) : undefined;
+  const url = v ? geo.mapImageUrl({ center: v.center, zoom: v.zoom, width: v.width, height: v.height, night: dark }) : undefined;
   const car = v && here ? toScreen(v, here) : null;
   const line = (path: LatLng[] | undefined) => (v && path ? thin(path, 120).map((p) => toScreen(v!, p)) : []);
   const tripPts = line(routes?.trip?.path ?? (focus ? [focus.pickup, ...focus.stops, focus.dropoff] : undefined));
@@ -127,8 +129,8 @@ export function DriverMap({ position, online, focus, routes, topInset = 0, botto
     <View style={{ position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, overflow: 'hidden', backgroundColor: dark ? '#1F2937' : '#E8EEF3' }}
       onLayout={(e) => setSize({ w: Math.round(e.nativeEvent.layout.width), h: Math.round(e.nativeEvent.layout.height) })}>
       {url && v ? <Image source={{ uri: url }} style={{ position: 'absolute', left: 0, top: 0, width: size.w, height: size.h }} resizeMode="cover" accessibilityIgnoresInvertColors /> : null}
-      {approachPts.slice(1).map((b, i) => <Segment key={`a${i}`} a={approachPts[i]!} b={b} color="#334155" width={5} />)}
-      {tripPts.slice(1).map((b, i) => <Segment key={`t${i}`} a={tripPts[i]!} b={b} color={colors.brand} width={6} />)}
+      {approachPts.slice(1).map((b, i) => <Segment key={`a${i}`} a={approachPts[i]!} b={b} color={dark ? '#CBD5E1' : '#334155'} width={5} />)}
+      {tripPts.slice(1).map((b, i) => <Segment key={`t${i}`} a={tripPts[i]!} b={b} color={dark ? '#60A5FA' : colors.brand} width={6} />)}
       {v && focus ? (
         <>
           {focus.stops.map((x, i) => <Pin key={i} at={toScreen(v!, x)} kind="stop" label={String(i + 1)} />)}

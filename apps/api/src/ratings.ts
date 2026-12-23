@@ -54,7 +54,7 @@ export function publicRating(raw: { average: number | string | null; count: numb
 }
 
 const Body = z.object({ stars: z.number().int().min(1).max(5), comment: z.string().trim().max(500).optional() });
-const RATING_DAYS = 14;
+export const RATING_DAYS = 14;
 
 export function registerRatings(app: FastifyInstance, deps: { db: pg.Pool }) {
   const { db } = deps;

@@ -201,14 +201,22 @@ export function mapboxProvider(token: string, f: Fetch = fetch): GeoProvider {
       }
       return out;
     },
-    mapImageUrl({ center, zoom, width, height }: MapImageRequest) {
+    mapImageUrl({ center, zoom, width, height, night }: MapImageRequest) {
       const w = Math.min(1280, Math.round(width)), h = Math.min(1280, Math.round(height));
-      return `${api}/styles/v1/mapbox/streets-v12/static/${center.lng.toFixed(6)},${center.lat.toFixed(6)},${zoom}/${w}x${h}@2x?access_token=${token}`;
+      return `${api}/styles/v1/mapbox/${night ? 'navigation-night-v1' : 'streets-v12'}/static/${center.lng.toFixed(6)},${center.lat.toFixed(6)},${zoom}/${w}x${h}@2x?access_token=${token}`;
     },
   };
 }
 
 // ----------------------------------------------------------------------------- Google
+
+/** Static Maps styling for the night map (dark blue-grey, muted labels, no shops). */
+const GOOGLE_NIGHT = [
+  'element:geometry|color:0x2b303b', 'element:labels.text.fill|color:0xa9b4c6', 'element:labels.text.stroke|color:0x1b1f27',
+  'feature:poi.business|visibility:off', 'feature:poi.park|element:geometry|color:0x26332f',
+  'feature:road|element:geometry|color:0x434b5b', 'feature:road.highway|element:geometry|color:0x5a6580',
+  'feature:transit|visibility:off', 'feature:water|element:geometry|color:0x18222f',
+];
 
 /** Google Places API (New) autocomplete + details, Geocoding (reverse), Routes API, Static Maps. */
 export function googleProvider(key: string, f: Fetch = fetch): GeoProvider {
@@ -287,10 +295,11 @@ export function googleProvider(key: string, f: Fetch = fetch): GeoProvider {
       }
       return out;
     },
-    mapImageUrl({ center, zoom, width, height }: MapImageRequest) {
+    mapImageUrl({ center, zoom, width, height, night }: MapImageRequest) {
       // Google tiles are 256 px, so its zoom is one more than ours. Max 640×640 at scale 2.
       const w = Math.min(640, Math.round(width)), h = Math.min(640, Math.round(height));
       const u = new URLSearchParams({ center: `${center.lat.toFixed(6)},${center.lng.toFixed(6)}`, zoom: String(zoom + 1), size: `${w}x${h}`, scale: '2', key });
+      if (night) for (const x of GOOGLE_NIGHT) u.append('style', x);
       return `https://maps.googleapis.com/maps/api/staticmap?${u}`;
     },
   };
@@ -327,8 +336,8 @@ export function apiProvider(baseUrl: string, f: Fetch = fetch, attribution?: str
     route(a, b, o = {}) {
       return json<RoutePreview>(f, `${base}/v1/geo/route?${q({ from: `${a.lat},${a.lng}`, to: `${b.lat},${b.lng}`, ...(o.steps ? { steps: 1, locale: o.locale } : {}) })}`, { signal: o.signal });
     },
-    mapImageUrl({ center, zoom, width, height }: MapImageRequest) {
-      return `${base}/v1/geo/map?${q({ lat: center.lat.toFixed(5), lng: center.lng.toFixed(5), zoom, w: Math.round(width), h: Math.round(height) })}`;
+    mapImageUrl({ center, zoom, width, height, night }: MapImageRequest) {
+      return `${base}/v1/geo/map?${q({ lat: center.lat.toFixed(5), lng: center.lng.toFixed(5), zoom, w: Math.round(width), h: Math.round(height), night: night ? 1 : undefined })}`;
     },
   };
 }

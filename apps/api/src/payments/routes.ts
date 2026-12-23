@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
 import { requireAuth, requireDriver, requireRole } from '../auth';
+import { paidSql, splitSql } from '../driver-earnings';
 import { FakeGateway } from './fake-gateway';
 import { GatewayError } from './gateway';
 import { PaymentError, type PaymentsService } from './service';
@@ -102,12 +103,10 @@ export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; paym
        SELECT p.k,
               (SELECT COALESCE(sum(GREATEST(0, EXTRACT(EPOCH FROM (COALESCE(s.ended_at, now()) - GREATEST(s.started_at, p.since))))), 0)::int
                  FROM driver_online_sessions s WHERE s.driver_id = $1 AND COALESCE(s.ended_at, now()) > p.since) AS online_seconds,
-              COALESCE(sum((q.f->>'total_cents')::int), 0)::int AS customer_cents,
-              COALESCE(sum((q.f->'driver_payout'->>'net_to_driver_cents')::int), 0)::int AS driver_cents,
-              COALESCE(sum(q.fee), 0)::int AS fee_cents,
-              COALESCE(sum((q.f->>'tax_total_cents')::int), 0)::int AS tax_cents
+              COALESCE(sum(q.customer_cents), 0)::int AS customer_cents, COALESCE(sum(q.driver_cents), 0)::int AS driver_cents,
+              COALESCE(sum(q.fee_cents), 0)::int AS fee_cents, COALESCE(sum(q.tax_cents), 0)::int AS tax_cents
          FROM p
-         LEFT JOIN LATERAL (SELECT COALESCE(t.final_quote, t.quote) AS f, t.platform_fee_cents AS fee FROM trips t
+         LEFT JOIN LATERAL (SELECT ${splitSql('t')} FROM trips t
                              WHERE t.driver_id = $1 AND t.status = 'completed' AND t.completed_at >= p.since
                                AND COALESCE(t.final_quote, t.quote) IS NOT NULL) q ON true
         GROUP BY p.k, p.since`, [me.driverId])).rows;
@@ -134,7 +133,8 @@ export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; paym
     const { limit, before } = z.object({ limit: z.coerce.number().int().min(1).max(100).default(30), before: z.string().datetime({ offset: true }).optional() }).parse(req.query);
     const trips = (await db.query(
       `SELECT tr.id, tr.service_type, tr.status, COALESCE(tr.completed_at, tr.cancelled_at, tr.requested_at) AS ended_at,
-              tr.pickup_address, tr.dropoff_address, tr.distance_m, tr.tip_cents, tr.payment_method,
+              tr.pickup_address, tr.dropoff_address, tr.distance_m, tr.tip_cents + ${paidSql('tr').lateTip} AS tip_cents, tr.payment_method,
+              ${paidSql('tr').invoice} AS invoice_cents,
               tr.cancelled_by, tr.street_hail, split_part(btrim(cu.full_name), ' ', 1) AS rider_first_name,
               CASE WHEN tr.status = 'completed' THEN COALESCE(tr.charged_cents, tr.cash_collected_cents, tr.total_cents) ELSE tr.charged_cents END AS fare_cents,
               CASE WHEN tr.status = 'cancelled' THEN (SELECT c.reason FROM trip_cancellations c WHERE c.trip_id = tr.id ORDER BY c.created_at DESC LIMIT 1) END AS cancel_reason,

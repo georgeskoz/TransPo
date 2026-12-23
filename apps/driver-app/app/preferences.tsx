@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { router } from 'expo-router';
-import { Switch, Text, View } from 'react-native';
+import { Text } from 'react-native';
 import { Banner, Button, Card, Label, Screen, Segmented, colors } from '@transpo/ui';
 import { ApiError, MIN_RIDER_RATING_CHOICES, errorText, type DriverMode, type DriverPreferences } from '@transpo/client';
 import { useDriver } from '@/src/driver-context';
+import { PrefSwitch } from '@/src/menu-row';
 import { needsInspection } from '@/src/inspection-status';
 
 type Work = Exclude<DriverMode, 'offline'>;
@@ -14,7 +15,7 @@ const DEFAULT_MIN = 4.5;
  * online as; changed at once when online), accept cash, and what dispatch honours: pets, extra cargo and a minimum customer rating.
  */
 export default function PreferencesScreen() {
-  const { s, api, locale, driver, setDriver, workMode, setWorkMode, keepAwake, setKeepAwake } = useDriver();
+  const { s, api, locale, driver, setDriver, workMode, setWorkMode } = useDriver();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   if (!driver) return <Screen><Text>…</Text></Screen>;
@@ -99,27 +100,10 @@ export default function PreferencesScreen() {
         ) : null}
       </Card>
 
-      <Card>
-        <Label>{s.prefsScreen}</Label>
-        <PrefSwitch title={s.prefsKeepAwake} hint={s.prefsKeepAwakeHint} value={keepAwake} onChange={setKeepAwake} />
-      </Card>
-
       {error ? <Banner tone="danger" text={error} /> : null}
       {filtering ? (
         <Button variant="secondary" title={s.prefsReset} disabled={busy} onPress={() => { void save({ accept_cash: true, min_rider_rating: null, accept_pets: true, accept_extra_cargo: true }); }} />
       ) : null}
     </Screen>
-  );
-}
-
-function PrefSwitch({ title, hint, value, onChange, disabled }: { title: string; hint: string; value: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
-  return (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 6 }}>
-      <View style={{ flex: 1, gap: 2 }}>
-        <Text style={{ fontSize: 16, fontWeight: '700', color: colors.ink }}>{title}</Text>
-        <Text style={{ color: colors.muted }}>{hint}</Text>
-      </View>
-      <Switch value={value} onValueChange={onChange} disabled={disabled} accessibilityLabel={title} trackColor={{ true: colors.parcel, false: colors.line }} />
-    </View>
   );
 }
