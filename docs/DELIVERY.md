@@ -32,9 +32,17 @@ later, add surcharges to the parcel tariff (see `EXAMPLE_PARCEL_SURCHARGES`) fro
 2. With payments on, the price is held on the sender's card. The recipient then gets a text with
    the tracking link (and the PIN).
 3. Live dispatch offers it to the nearest courier with room; couriers cross the Ottawa/Gatineau border freely.
-4. The courier sees the instructions for the stop they are heading to, and completes with the PIN
-   or a doorstep photo (private storage, short-lived links).
-5. Public tracking page `/track/<token>`: status, drop-off, and the courier's position only once
+4. Handover. As soon as a courier is on the way, the sender's screen shows the package details and asks
+   what is inside and to confirm nothing in it is prohibited (`POST /v1/trips/:id/parcel/confirm`; kept with
+   the time and the version of the wording). The courier sees the answer. Without it they are warned,
+   not blocked, because the parcel may be with a concierge.
+5. Pickup. The courier follows the steps on their screen, takes a photo of the parcel in front of the
+   sender and confirms. The sender's app shows "Pickup confirmed" with the time and the photo.
+6. Drop-off. The courier compares with the pickup photo, asks for the PIN when the sender chose hand
+   delivery, takes a photo (always) and confirms. The sender sees "Drop-off confirmed". Photos are in
+   private storage with short-lived links; staff see both on the trip page.
+   `PARCEL_PHOTOS=optional` on the API lets driver apps older than this rule work without photos.
+7. Public tracking page `/track/<token>`: status, drop-off, and the courier's position only once
    the parcel is collected. Links stop working 48 hours after the delivery ends.
 
 ### The tracking page

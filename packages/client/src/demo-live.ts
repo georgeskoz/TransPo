@@ -41,7 +41,7 @@ export class DemoLive {
     const t = this.trips.get(id);
     if (!t) return;
     Object.assign(t, extra, { status });
-    if (status === 'picked_up') t.picked_up_at = new Date().toISOString();
+    if (status === 'picked_up') { t.picked_up_at = new Date().toISOString(); if (t.parcel) t.parcel.picked_up_at = t.picked_up_at; }
     this.emit({ type: 'trip', trip: this.public(t) });
   }
 
@@ -64,7 +64,7 @@ export class DemoLive {
         total_cents: parcel ? 1475 : 2854, payout_cents: parcel ? 1180 : 2283, rider_rating: { average: 4.8, count: 12 },
         ...(parcel ? {} : { rider_note: 'Porte 3, côté Rideau. J’ai une grosse valise.', extra_cargo: true }),
         parcel: parcel ? {
-          size: 'small', is_express: false, proof_required: 'pin_or_photo', recipient_name: 'Marie',
+          size: 'small', is_express: false, proof_required: 'pin_or_photo', recipient_name: 'Marie', weight_kg: 2, contents: 'Documents', sender_confirmed_at: new Date().toISOString(),
           pickup_instructions: 'Comptoir du service à la clientèle, niveau 1', dropoff_instructions: 'Porte de côté, sonner deux fois',
           instructions: 'Porte de côté, sonner deux fois',
         } : undefined,
@@ -77,17 +77,18 @@ export class DemoLive {
     }, 3000 / this.speedup);
   }
 
-  /** Driver demo: move a trip along. Parcels need the PIN 1234 or a doorstep photo. */
+  /** Driver demo: move a trip along. Parcels need a photo at each end, and the PIN 1234 when hand delivery was asked. */
   advance(id: string, status: TripStatus, proof: { pin?: string; photo_key?: string } = {}): LiveTrip {
     const t = this.trips.get(id);
     if (!t) throw new Error('trip_not_found');
+    if (t.service_type === 'parcel' && status === 'picked_up' && !proof.photo_key) throw new Error('pickup_photo_required');
     if (t.service_type === 'parcel' && status === 'completed') {
       const rule = t.parcel?.proof_required ?? 'pin';
-      if (proof.photo_key && rule !== 'pin') this.deliver(t, 'photo');
-      else if (proof.pin && rule !== 'photo') {
-        if (proof.pin !== t.pin) throw new Error('wrong_delivery_pin');
-        this.deliver(t, 'pin');
-      } else throw new Error(rule === 'photo' ? 'delivery_photo_required' : 'delivery_pin_required');
+      const pin = rule !== 'photo' ? proof.pin : undefined;
+      if (rule === 'pin' && !pin) throw new Error('delivery_pin_required');
+      if (pin && pin !== t.pin) throw new Error('wrong_delivery_pin');
+      if (!proof.photo_key) throw new Error('delivery_photo_required');
+      this.deliver(t, pin ? 'pin' : 'photo');
     }
     this.set(id, status);
     return this.public(t);
@@ -99,8 +100,17 @@ export class DemoLive {
 
   proof(id: string): DeliveryProof {
     const t = this.trips.get(id);
-    if (!t?.parcel?.delivered_at) throw new Error('not_delivered_yet');
-    return { method: t.parcel.pod_method ?? 'pin', delivered_at: t.parcel.delivered_at, picked_up_at: t.picked_up_at ?? null, photo_url: null, photo_expires_at: null };
+    if (!t?.parcel || !(t.picked_up_at || t.parcel.delivered_at)) throw new Error('not_delivered_yet');
+    return { method: t.parcel.pod_method ?? null, delivered_at: t.parcel.delivered_at ?? null, picked_up_at: t.picked_up_at ?? null, photo_url: null, photo_expires_at: null, pickup_photo_url: null };
+  }
+
+  /** Sender confirms what is inside before the handover. */
+  confirmParcel(id: string, contents: string): LiveTrip {
+    const t = this.trips.get(id);
+    if (!t?.parcel || !['matched', 'arrived'].includes(t.status)) throw new Error('trip_changed');
+    Object.assign(t.parcel, { contents, sender_confirmed_at: new Date().toISOString() });
+    this.set(id, t.status);
+    return this.public(t);
   }
 
   /** Demo tracking page: the token is the trip id. */
@@ -132,7 +142,7 @@ export class DemoLive {
       requested_at: new Date().toISOString(), recipient: parcel?.recipient,
       ...(stops?.length ? { stops } : {}),
       ...(group ? { group } : {}),
-      parcel: parcel ? { size: parcel.size, is_express: false, proof_required: parcel.proof } : undefined,
+      parcel: parcel ? { size: parcel.size, is_express: false, proof_required: parcel.proof, recipient_name: parcel.recipient } : undefined,
     });
     this.emit({ type: 'trip', trip: this.public(this.trips.get(trip.id)!) });
     this.later(3000, () => this.set(trip.id, 'matched', { driver_id: 'demo-driver', driver_location: start, driver_rating: { average: 4.9, count: 214 } }));

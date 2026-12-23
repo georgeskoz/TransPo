@@ -131,12 +131,12 @@ export async function deleteAccount(
     // (not needed for tax records).
     const pods = await client.query(
       `UPDATE parcels p SET recipient_name = NULL, recipient_phone = NULL, instructions = NULL, pickup_instructions = NULL,
-              tracking_token_hash = NULL, pod_storage_key = NULL,
-              pod_erased_at = CASE WHEN old.pod_storage_key IS NOT NULL THEN $2::timestamptz ELSE p.pod_erased_at END
+              tracking_token_hash = NULL, pod_storage_key = NULL, pickup_photo_key = NULL, contents = NULL,
+              pod_erased_at = CASE WHEN COALESCE(old.pod_storage_key, old.pickup_photo_key) IS NOT NULL THEN $2::timestamptz ELSE p.pod_erased_at END
          FROM trips t, parcels old
         WHERE t.id = p.trip_id AND t.customer_id = $1 AND old.id = p.id
-        RETURNING old.pod_storage_key`, [userId, now]);
-    storageKeys.push(...pods.rows.map((r) => r.pod_storage_key).filter(Boolean));
+        RETURNING old.pod_storage_key, old.pickup_photo_key`, [userId, now]);
+    storageKeys.push(...pods.rows.flatMap((r) => [r.pod_storage_key, r.pickup_photo_key]).filter(Boolean));
     // Taxis they ordered for someone else: that passenger's name and phone.
     await client.query(`UPDATE trips SET passenger_name = NULL, passenger_phone = NULL, passenger_tracking_hash = NULL WHERE customer_id = $1 AND passenger_phone IS NOT NULL`, [userId]);
     // Their notes to drivers (free text).

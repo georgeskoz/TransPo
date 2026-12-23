@@ -166,7 +166,10 @@ function TripPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
               {t.meter.device ? ` · ${x.phone} ${km(t.meter.device.distance_m)}` : ""}{t.meter.trail ? ` · ${x.trail} ${km(t.meter.trail.distance_m)}` : ""}</span></p>
         ) : null}
         <p className="sub">{x.gps(t.trail.points, t.trail.first_at ? `, ${when(t.trail.first_at)} → ${when(t.trail.last_at)}` : "")}</p>
-        {t.parcel ? <p className="sub">{x.parcel(t.parcel.recipient_name ?? "—", t.parcel.pod_method ?? "—", when(t.parcel.delivered_at))}</p> : null}
+        {t.parcel ? <p className="sub">{x.parcel(t.parcel.recipient_name ?? "—", t.parcel.pod_method ?? "—", when(t.parcel.delivered_at))}<br />
+          {t.parcel.sender_confirmed_at ? x.parcelDeclared(t.parcel.contents ?? "—", when(t.parcel.sender_confirmed_at)) : x.parcelNotDeclared}
+          {t.parcel.pickup_photo_url ? <><br /><a href={adminClient().mediaUrl(t.parcel.pickup_photo_url)!} target="_blank" rel="noreferrer">{x.parcelPickupPhoto}</a></> : null}
+          {t.parcel.dropoff_photo_url ? <><br /><a href={adminClient().mediaUrl(t.parcel.dropoff_photo_url)!} target="_blank" rel="noreferrer">{x.parcelDropoffPhoto}</a></> : null}</p> : null}
         <p>{t.disputed ? <span className="pill" style={{ background: "#fde2e1" }}>{x.disputedBank}</span> : null}
           {t.receipt_number ? x.receipt(t.receipt_number) : ""}</p>
         <p><Link href={`/payments?trip=${t.id}`}>{x.paymentLink}</Link></p>

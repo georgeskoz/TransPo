@@ -182,8 +182,10 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
   const delivering = !taxi && step === 'completed';
   const rule = trip.parcel?.proof_required ?? 'pin';
   const pinAllowed = delivering && rule !== 'photo';
-  const photoAllowed = delivering && rule !== 'pin';
-  const hasProof = (pinAllowed && pin.length === 4) || (photoAllowed && !!photo);
+  // Parcels: a photo at the pickup (in front of the sender) and at every drop-off.
+  const collecting = !taxi && step === 'picked_up';
+  const photoNeeded = (collecting || delivering) && !trip.queued;
+  const hasProof = !!photo && (!delivering || rule !== 'pin' || pin.length === 4);
   const hail = !!trip.street_hail;
   // Taxi under way: the meter panel (meter, Pause / Navigate / Destination, end of ride) comes first.
   const taxiLive = taxi && trip.status === 'in_progress';
@@ -237,8 +239,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
     if (!step) return;
     setBusy(true); setError(undefined);
     try {
-      // A PIN wins when both are given: it proves the recipient was there.
-      const proof = delivering ? (pinAllowed && pin.length === 4 ? { pin } : { photo_key: photo?.key }) : undefined;
+      const proof = photoNeeded ? { photo_key: photo?.key, ...(pinAllowed && pin.length === 4 ? { pin } : {}) } : undefined;
       await onAdvance(trip, step, proof);
       setPin(''); setPhoto(undefined);
     } catch (e) { setError(explain(e)); }
@@ -247,12 +248,15 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
 
   return (
     <View style={{ gap: 10 }}>
-      <Text style={{ fontSize: 22, fontWeight: '800', textAlign: 'center' }}>{trip.status === 'arrived' ? s.waitingRider : trip.status === 'matched' ? s.navToPickup : s.tripStatus[trip.status]}</Text>
+      <Text style={{ fontSize: 22, fontWeight: '800', textAlign: 'center' }}>{collecting ? s.handover.pickupTitle : delivering ? s.handover.dropoffTitle : trip.status === 'arrived' ? s.waitingRider : trip.status === 'matched' ? s.navToPickup : s.tripStatus[trip.status]}</Text>
       {trip.status === 'arrived' && noShowLeft != null && noShowLeft > 0 && trip.arrived_at && trip.no_show_at ? (
         // Waiting for the rider: the no-show clock, as a bar that fills up.
         <WaitBar left={noShowLeft} total={Math.max(1, (new Date(trip.no_show_at).getTime() - new Date(trip.arrived_at).getTime()) / 1000)} label={s.noShowIn} />
       ) : null}
       {hail ? <Banner tone="info" text={`🙋 ${s.streetHail}`} /> : null}
+      {collecting ? <Steps items={s.handover.pickupSteps} /> : null}
+      {delivering ? <Steps items={[s.handover.compare, rule === 'pin' ? s.handover.askPin : rule === 'photo' ? s.handover.leave : s.handover.askPinOr, s.handover.dropoffPhotoStep]} /> : null}
+      {delivering ? <PickupPhoto tripId={trip.id} api={api} s={s} /> : null}
       {taxiLive ? (
         <TaxiMeter trip={trip} api={api} s={s} locale={locale}
           onNavigate={onNavigate && !trip.queued && !(hail && !trip.dropoff_address) ? onNavigate : undefined}
@@ -272,6 +276,9 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
       {trip.passenger_contact ? <PassengerContact c={trip.passenger_contact} s={s} /> : null}
       {trip.billed_to ? <Banner tone="info" text={`${s.billedTo} ${trip.billed_to.name}. ${s.billedToHint}`} /> : null}
       {trip.parcel?.recipient_name ? <Row label={s.recipient} value={trip.parcel.recipient_name} /> : null}
+      {trip.parcel?.weight_kg ? <Row label={s.handover.weight} value={`${trip.parcel.weight_kg.toLocaleString(locale === 'fr' ? 'fr-CA' : 'en-CA')} kg`} /> : null}
+      {trip.parcel?.contents ? <Row strong label={s.handover.contents} value={trip.parcel.contents} /> : null}
+      {collecting ? (trip.parcel?.sender_confirmed_at ? <Banner tone="info" text={`✓ ${s.handover.senderConfirmed}`} /> : <Banner tone="warn" text={s.handover.senderNotYet} />) : null}
       {trip.rider_rating && beforePickup ? <RatingBadge label={s.riderRating} rating={trip.rider_rating} s={s} locale={locale} /> : null}
       {/* Show the instructions for the stop the courier is heading to. */}
       {trip.rider_note ? <Notes label={s.riderNote} text={trip.rider_note} /> : null}
@@ -284,7 +291,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
       {stop && !taxiLive ? <Button variant="secondary" title={s.stopDone} onPress={nextStop.done} /> : null}
       {!taxiLive && onNavigate && !trip.queued && !(hail && !trip.dropoff_address) ? <Button variant="secondary" title={`🧭 ${s.startNavigation}`} onPress={onNavigate} /> : null}
       {pinAllowed ? <Field label={s.deliveryPin} hint={rule === 'pin_or_photo' ? s.proofEitherHint : undefined} value={pin} onChangeText={setPin} keyboardType="number-pad" maxLength={4} /> : null}
-      {photoAllowed ? (
+      {photoNeeded ? (
         <View style={{ gap: 8 }}>
           {photo ? (
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
@@ -292,7 +299,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
               <Text style={{ color: colors.parcel, fontWeight: '700' }}>✓ {s.doorPhotoReady}</Text>
             </View>
           ) : null}
-          <Button variant={photo ? 'secondary' : rule === 'photo' ? 'primary' : 'secondary'} title={photo ? s.retakeDoorPhoto : s.takeDoorPhoto} onPress={takePhoto} disabled={busy} />
+          <Button variant={photo ? 'secondary' : 'primary'} title={photo ? s.retakeDoorPhoto : s.takeDoorPhoto} onPress={takePhoto} disabled={busy} />
         </View>
       ) : null}
       {beforePickup && cancelling ? (
@@ -312,7 +319,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
           {error && !taxiLive ? <Banner tone="danger" text={error} /> : null}
           {trip.dispatch_charge_cents ? <Row label={s.outOfCityCharge} value={`+ ${money(trip.dispatch_charge_cents, locale)}`} /> : null}
           {trip.queued ? <Banner tone="info" text={s.queuedTrip} /> : null}
-          {step && !trip.queued && !taxiLive ? <Button title={label} onPress={go} loading={busy} disabled={delivering && !hasProof} /> : null}
+          {step && !trip.queued && !taxiLive ? <Button title={label} onPress={go} loading={busy} disabled={photoNeeded && !hasProof} /> : null}
           {trip.status === 'arrived' && noShowLeft != null && noShowLeft > 0 ? (
             <View style={{ gap: 4 }}>
               <Text style={{ color: colors.muted }}>{s.noShowHint}</Text>
@@ -325,6 +332,35 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
           {beforePickup ? <Button variant="secondary" title={s.driverCancel} onPress={() => { setError(undefined); setCancelling(true); }} disabled={busy} /> : null}
         </>
       )}
+    </View>
+  );
+}
+
+/** What to do here, in order. */
+function Steps({ items }: { items: string[] }) {
+  return (
+    <View style={{ backgroundColor: colors.bg, borderRadius: 12, padding: 12, gap: 8 }}>
+      {items.map((text, i) => (
+        <View key={i} style={{ flexDirection: 'row', gap: 10 }}>
+          <View style={{ width: 26, height: 26, borderRadius: 13, backgroundColor: colors.brand, alignItems: 'center', justifyContent: 'center' }}>
+            <Text style={{ color: '#fff', fontWeight: '800' }}>{i + 1}</Text>
+          </View>
+          <Text style={{ flex: 1, fontSize: 16, color: colors.ink }}>{text}</Text>
+        </View>
+      ))}
+    </View>
+  );
+}
+
+/** At the drop-off: the photo taken at the pickup, to check it is the right package. */
+function PickupPhoto({ tripId, api, s }: { tripId: string; api: TransPoClient; s: Strings }) {
+  const [url, setUrl] = useState<string | null>();
+  useEffect(() => { api.deliveryProof(tripId).then((p) => setUrl(p.pickup_photo_url)).catch(() => undefined); }, [api, tripId]);
+  if (!url) return null;
+  return (
+    <View style={{ gap: 4 }}>
+      <Text style={{ color: colors.muted }}>{s.handover.pickupPhoto}</Text>
+      <Image source={{ uri: url }} style={{ width: '100%', height: 180, borderRadius: 12, backgroundColor: colors.line }} resizeMode="cover" accessibilityLabel={s.handover.pickupPhoto} />
     </View>
   );
 }

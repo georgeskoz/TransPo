@@ -139,14 +139,14 @@ export const PUSH_TEXT = {
     ? { title: kind === 'taxi' ? 'Votre chauffeur arrive' : 'Votre coursier arrive', body: `${kind === 'taxi' ? 'Il' : 'Le coursier'} est à moins de ${metres} m. ${kind === 'taxi' ? 'Préparez-vous.' : 'Préparez le colis.'}` }
     : { title: kind === 'taxi' ? 'Your driver is almost there' : 'Your courier is almost there', body: `Less than ${metres} m away. ${kind === 'taxi' ? 'Get ready.' : 'Have the parcel ready.'}` }),
   arrived: (l: Lang, kind: TripKind): Text => (l === 'fr'
-    ? { title: kind === 'taxi' ? 'Votre chauffeur est arrivé' : 'Votre coursier est arrivé', body: kind === 'taxi' ? 'Il vous attend au point de prise en charge.' : 'Remettez-lui le colis.' }
-    : { title: kind === 'taxi' ? 'Your driver is here' : 'Your courier is here', body: kind === 'taxi' ? 'They are waiting at the pickup point.' : 'Hand over the parcel.' }),
+    ? { title: kind === 'taxi' ? 'Votre chauffeur est arrivé' : 'Votre coursier est arrivé', body: kind === 'taxi' ? 'Il vous attend au point de prise en charge.' : 'Confirmez le contenu dans l’application, puis remettez-lui le colis.' }
+    : { title: kind === 'taxi' ? 'Your driver is here' : 'Your courier is here', body: kind === 'taxi' ? 'They are waiting at the pickup point.' : 'Confirm what is inside in the app, then hand over the package.' }),
   pickedUp: (l: Lang): Text => (l === 'fr'
-    ? { title: 'Colis ramassé', body: 'Votre colis est en route vers sa destination.' }
-    : { title: 'Parcel picked up', body: 'Your parcel is on its way.' }),
+    ? { title: 'Ramassage confirmé', body: 'Le livreur a votre colis. Il est en route vers sa destination.' }
+    : { title: 'Pickup confirmed', body: 'The courier has your package. It is on its way.' }),
   completed: (l: Lang, kind: TripKind, brand = 'TransPo'): Text => (l === 'fr'
-    ? { title: kind === 'taxi' ? 'Course terminée' : 'Colis livré', body: `Merci d’avoir choisi ${brand}.` }
-    : { title: kind === 'taxi' ? 'Trip complete' : 'Parcel delivered', body: `Thanks for choosing ${brand}.` }),
+    ? { title: kind === 'taxi' ? 'Course terminée' : 'Livraison confirmée', body: `Merci d’avoir choisi ${brand}.` }
+    : { title: kind === 'taxi' ? 'Trip complete' : 'Drop-off confirmed', body: `Thanks for choosing ${brand}.` }),
   driverLate: (l: Lang, kind: TripKind, mins: number): Text => (l === 'fr'
     ? { title: kind === 'taxi' ? 'Votre chauffeur est en retard' : 'Votre coursier est en retard', body: `En route depuis ${mins} min. Vous pouvez demander un autre ${kind === 'taxi' ? 'chauffeur' : 'coursier'} ou annuler sans frais.` }
     : { title: kind === 'taxi' ? 'Your driver is running late' : 'Your courier is running late', body: `On the way for ${mins} min. You can ask for another ${kind === 'taxi' ? 'driver' : 'courier'} or cancel at no charge.` }),

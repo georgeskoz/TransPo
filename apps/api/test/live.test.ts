@@ -5,6 +5,7 @@ import WebSocket from 'ws';
 import { permitFieldKeys } from '@transpo/onboarding';
 import { buildApp, createPool, type RouteProvider } from '../src/app';
 import { bundledSchema } from '../src/schemas';
+import { parcelPhoto } from './parcel-photo';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 5_000, duration_s: 600 }; } };
@@ -300,11 +301,12 @@ describe.skipIf(!url)('live dispatch (PostGIS + websockets)', () => {
     await rider.next((m) => m.type === 'trip' && m.trip.status === 'matched');
 
     const hdr = bearer(D.courier);
-    for (const status of ['arrived', 'picked_up']) expect((await post(`/v1/trips/${trip.id}/status`, { status }, hdr)).statusCode).toBe(200);
+    expect((await post(`/v1/trips/${trip.id}/status`, { status: 'arrived' }, hdr)).statusCode).toBe(200);
+    expect((await post(`/v1/trips/${trip.id}/status`, { status: 'picked_up', photo_key: await parcelPhoto(app, trip.id, hdr) }, hdr)).statusCode).toBe(200);
     expect((await post(`/v1/trips/${trip.id}/status`, { status: 'completed' }, hdr)).statusCode).toBe(400);
     const wrong = trip.delivery_pin === '1234' ? '4321' : '1234';
     expect((await post(`/v1/trips/${trip.id}/status`, { status: 'completed', pin: wrong }, hdr)).json().error).toBe('wrong_delivery_pin');
-    const ok = await post(`/v1/trips/${trip.id}/status`, { status: 'completed', pin: trip.delivery_pin }, hdr);
+    const ok = await post(`/v1/trips/${trip.id}/status`, { status: 'completed', pin: trip.delivery_pin, photo_key: await parcelPhoto(app, trip.id, hdr) }, hdr);
     expect(ok.json().status).toBe('completed');
     await rider.next((m) => m.type === 'trip' && m.trip.status === 'completed');
     expect(await app.live.hub.store.get(D.courier)).toMatchObject({ active_trip_type: 'none', load_units: 0, waypoints: [] });

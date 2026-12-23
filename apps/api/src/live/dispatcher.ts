@@ -78,6 +78,8 @@ export interface TripRow {
   parcel_size: 'small' | 'medium' | 'large' | null; is_express: boolean | null; recipient_name: string | null; instructions: string | null;
   pickup_instructions: string | null; proof_required: 'pin' | 'photo' | 'pin_or_photo' | null; is_heavy: boolean | null;
   pod_method: 'pin' | 'photo' | null; delivered_at: Date | null;
+  /** Parcel handover: weight booked, the sender's confirmation, and the pickup time. */
+  weight_kg?: number | string | null; contents?: string | null; sender_confirmed_at?: Date | null; picked_up_at?: Date | null;
   charged_cents: number | null; fare_status: string | null; has_tip: boolean;
   /** {average, count}: the driver's (shown to the rider) and the customer's (shown to the driver). */
   driver_rating?: { average: number | string | null; count: number | string } | null;
@@ -146,6 +148,7 @@ const TRIP_SQL = `
          (t.quote->'driver_payout'->>'net_to_driver_cents')::int AS payout_cents,
          COALESCE(p.tier, p.size) AS parcel_size, p.is_express, p.recipient_name, p.instructions,
          p.pickup_instructions, p.proof_required, p.is_heavy, p.pod_method, p.delivered_at,
+         p.weight_kg, p.contents, p.sender_confirmed_at, p.picked_up_at,
          t.charged_cents, t.cancelled_by, t.dispatch_charge, t.passengers, t.delay_level, t.transit_started_at, t.arrived_at,
          t.scheduled_for, t.arrive_by, t.dispatched_at,
          t.group_id, t.group_seq, t.passenger_name, t.passenger_phone, t.rider_note, t.has_pet, t.extra_cargo,
@@ -179,10 +182,15 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
   if (r.stops?.length) t.stops = r.stops.map((x) => ({ lat: x.lat, lng: x.lng, address: x.address ?? null }));
   if (r.parcel_size) {
     t.parcel = { size: r.parcel_size, is_express: !!r.is_express, heavy: !!r.is_heavy, proof_required: r.proof_required ?? 'pin' };
+    // The sender and the courier read the same description when the parcel changes hands.
+    if (r.weight_kg != null) t.parcel.weight_kg = Number(r.weight_kg);
+    if (r.recipient_name) t.parcel.recipient_name = r.recipient_name;
+    if (r.sender_confirmed_at) Object.assign(t.parcel, { contents: r.contents, sender_confirmed_at: new Date(r.sender_confirmed_at).toISOString() });
+    if (r.picked_up_at) t.parcel.picked_up_at = new Date(r.picked_up_at).toISOString();
     if (r.delivered_at) Object.assign(t.parcel, { pod_method: r.pod_method, delivered_at: new Date(r.delivered_at).toISOString() });
     if (audience === 'driver') {
       Object.assign(t.parcel, {
-        recipient_name: r.recipient_name, instructions: r.instructions,
+        instructions: r.instructions,
         pickup_instructions: r.pickup_instructions, dropoff_instructions: r.instructions,
       });
     }
@@ -751,6 +759,11 @@ export class Dispatcher {
       const text = passengerStatusText(row, etaSec != null ? Math.max(1, Math.round(etaSec / 60)) : null);
       if (text) this.hub.texts.send({ to: row.passenger_phone, body: text }).catch((e) => console.warn('passenger text failed', row.id, e));
     }
+    await this.refresh(row, etaSec);
+  }
+
+  /** Sends the trip to both apps as it is now, with no notification (nothing the closed app must know). */
+  async refresh(row: TripRow, etaSec?: number | null) {
     if (row.customer_id) await this.hub.toRider(row.customer_id, { type: 'trip', trip: await this.riderTrip(row, etaSec) });
     if (row.driver_id) await this.hub.toDriver(row.driver_id, { type: 'trip', trip: toLiveTrip(row, 'driver') });
   }

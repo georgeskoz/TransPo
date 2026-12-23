@@ -11,6 +11,7 @@ import { buildApp, createPool, type RouteProvider } from '../src/app';
 import { bundledSchema } from '../src/schemas';
 import { LocalObjectStore } from '../src/storage';
 import { trackingBaseUrl, type TextMessage } from '../src/parcels';
+import { parcelPhoto } from './parcel-photo';
 
 const url = process.env.DATABASE_URL;
 const fixedRoute: RouteProvider = { async route() { return { distance_m: 5_000, duration_s: 600 }; } };
@@ -109,18 +110,12 @@ describe.skipIf(!url)('package delivery (PostGIS + websockets)', () => {
     const offer = await courier.next((m) => m.type === 'offer');
     courier.send({ type: 'offer_response', trip_id: trip.id, accept: true });
     await courier.next((m) => m.type === 'trip' && m.trip.status === 'matched');
-    for (const status of ['arrived', 'picked_up']) expect((await post(`/v1/trips/${trip.id}/status`, { status }, C.car)).statusCode).toBe(200);
+    expect((await post(`/v1/trips/${trip.id}/status`, { status: 'arrived' }, C.car)).statusCode).toBe(200);
+    expect((await post(`/v1/trips/${trip.id}/status`, { status: 'picked_up', photo_key: await uploadPhoto(trip.id, 'pickup-photo') }, C.car)).statusCode).toBe(200);
     return { trip, courier, offer };
   }
 
-  async function uploadPhoto(tripId: string, who = C.car) {
-    const up = await post(`/v1/trips/${tripId}/proof-photo/upload-url`, { content_type: 'image/jpeg' }, who);
-    expect(up.statusCode).toBe(200);
-    const u = up.json();
-    const put = await app.inject({ method: 'PUT', url: u.url, headers: u.headers, payload: Buffer.from('fake-jpeg-bytes') });
-    expect(put.statusCode).toBe(200);
-    return u.storage_key as string;
-  }
+  const uploadPhoto = (tripId: string, bytes?: string) => parcelPhoto(app, tripId, auth(C.car), bytes);
 
   async function grant(driverId: string) {
     const schema = bundledSchema(['CA'], 'delivery_only')!;
@@ -265,14 +260,66 @@ describe.skipIf(!url)('package delivery (PostGIS + websockets)', () => {
     expect((await track(trip.tracking_token)).json()).toMatchObject({ status: 'courier_assigned', courier_location: null, eta_sec: null });
   });
 
-  it('needs the PIN when the sender asked for hand delivery', async () => {
+  it('needs the PIN and a photo when the sender asked for hand delivery', async () => {
     const { trip } = await carrying({ proof_required: 'pin' });
-    expect((await post(`/v1/trips/${trip.id}/proof-photo/upload-url`, { content_type: 'image/jpeg' }, C.car)).json().error).toBe('photo_not_accepted');
-    expect((await post(`/v1/trips/${trip.id}/status`, { status: 'completed' }, C.car)).json().error).toBe('delivery_pin_required');
+    const photo_key = await uploadPhoto(trip.id);
+    expect((await post(`/v1/trips/${trip.id}/status`, { status: 'completed', photo_key }, C.car)).json().error).toBe('delivery_pin_required');
     const wrong = trip.delivery_pin === '1234' ? '4321' : '1234';
-    expect((await post(`/v1/trips/${trip.id}/status`, { status: 'completed', pin: wrong }, C.car)).json().error).toBe('wrong_delivery_pin');
-    const ok = await post(`/v1/trips/${trip.id}/status`, { status: 'completed', pin: trip.delivery_pin }, C.car);
+    expect((await post(`/v1/trips/${trip.id}/status`, { status: 'completed', pin: wrong, photo_key }, C.car)).json().error).toBe('wrong_delivery_pin');
+    expect((await post(`/v1/trips/${trip.id}/status`, { status: 'completed', pin: trip.delivery_pin }, C.car)).json().error).toBe('delivery_photo_required');
+    const ok = await post(`/v1/trips/${trip.id}/status`, { status: 'completed', pin: trip.delivery_pin, photo_key }, C.car);
     expect(ok.json()).toMatchObject({ status: 'completed', parcel: { pod_method: 'pin' } });
+    expect((await get(`/v1/trips/${trip.id}/proof`, SENDER)).json()).toMatchObject({ method: 'pin', photo_url: expect.any(String) });
+  });
+
+  it('confirms the handover: sender declares the contents, courier photographs the parcel, sender sees it', async () => {
+    const sender = await connect(SENDER);
+    const courier = await connect(C.car, RIDEAU_CENTRE);
+    const trip = await book();
+    const confirm = (body: object, who = SENDER) => post(`/v1/trips/${trip.id}/parcel/confirm`, body, who);
+    const good = { contents: 'Documents', declared: true };
+    expect((await confirm(good)).json().error).toBe('trip_changed'); // nobody is coming yet
+    await courier.next((m) => m.type === 'offer');
+    courier.send({ type: 'offer_response', trip_id: trip.id, accept: true });
+    await courier.next((m) => m.type === 'trip' && m.trip.status === 'matched');
+
+    expect((await confirm(good, OTHER)).statusCode).toBe(404);
+    expect((await confirm({ contents: 'Documents', declared: false })).statusCode).toBe(400);
+    expect((await confirm(good)).json().parcel).toMatchObject({ contents: 'Documents', sender_confirmed_at: expect.any(String), weight_kg: 2, recipient_name: 'Marie Tremblay' });
+    const seen = await courier.next((m) => m.type === 'trip' && !!m.trip.parcel.sender_confirmed_at);
+    expect(seen.trip.parcel.contents).toBe('Documents');
+
+    expect((await post(`/v1/trips/${trip.id}/status`, { status: 'arrived' }, C.car)).statusCode).toBe(200);
+    const pickedUp = (body: object) => post(`/v1/trips/${trip.id}/status`, { status: 'picked_up', ...body }, C.car);
+    expect((await pickedUp({})).json().error).toBe('pickup_photo_required');
+    expect((await pickedUp({ photo_key: `pod/${trip.id}/pickup-missing.jpg` })).json().error).toBe('photo_missing');
+    const pickupKey = await uploadPhoto(trip.id, 'pickup-photo');
+    expect((await get(`/v1/trips/${trip.id}/proof`, SENDER)).statusCode).toBe(404);
+    expect((await pickedUp({ photo_key: pickupKey })).statusCode).toBe(200);
+    await sender.next((m) => m.type === 'trip' && m.trip.status === 'picked_up' && !!m.trip.parcel.picked_up_at);
+
+    // Both sides can compare with the pickup photo; it can't pass for the drop-off photo.
+    for (const who of [SENDER, C.car]) {
+      const p = (await get(`/v1/trips/${trip.id}/proof`, who)).json();
+      expect(p).toMatchObject({ method: null, delivered_at: null, photo_url: null });
+      expect((await app.inject({ method: 'GET', url: p.pickup_photo_url })).body).toBe('pickup-photo');
+    }
+    expect((await post(`/v1/trips/${trip.id}/status`, { status: 'completed', pin: trip.delivery_pin, photo_key: pickupKey }, C.car)).json().error).toBe('invalid_photo_key');
+    expect((await confirm(good)).json().error).toBe('trip_changed'); // too late to change the declaration
+  });
+
+  it('PARCEL_PHOTOS=optional lets an older driver app confirm without photos', async () => {
+    process.env.PARCEL_PHOTOS = 'optional';
+    try {
+      const courier = await connect(C.car, RIDEAU_CENTRE);
+      const trip = await book();
+      await courier.next((m) => m.type === 'offer');
+      courier.send({ type: 'offer_response', trip_id: trip.id, accept: true });
+      await courier.next((m) => m.type === 'trip' && m.trip.status === 'matched');
+      for (const body of [{ status: 'arrived' }, { status: 'picked_up' }, { status: 'completed', pin: trip.delivery_pin }]) {
+        expect((await post(`/v1/trips/${trip.id}/status`, body, C.car)).statusCode).toBe(200);
+      }
+    } finally { delete process.env.PARCEL_PHOTOS; }
   });
 
   it('needs a photo for leave-at-door, and only a photo of this trip', async () => {

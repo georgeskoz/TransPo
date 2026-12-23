@@ -184,13 +184,16 @@ export interface TrackingView {
   timeline: { requested_at: string; picked_up_at: string | null; delivered_at: string | null; cancelled_at: string | null };
 }
 
+/** Pickup and drop-off confirmations of a parcel. Available once it is picked up; drop-off fields are null until then. */
 export interface DeliveryProof {
-  method: 'pin' | 'photo';
-  delivered_at: string;
+  method: 'pin' | 'photo' | null;
+  delivered_at: string | null;
   picked_up_at: string | null;
   /** Short-lived; resolve with absoluteUrl(). */
   photo_url: string | null;
   photo_expires_at: string | null;
+  /** Photo the courier took in front of the sender. */
+  pickup_photo_url?: string | null;
 }
 
 /** What the driver app needs to run a trip's meter exactly as the API will price it. */
@@ -663,7 +666,9 @@ export interface AdminTripDetail extends AdminTripRow {
   /** Several taxis in one order: each taxi of it, taxi 1 first. */
   group?: { id: string; seq: number; status: TripStatusName; passenger_name: string | null; driver_number: number | null; driver_name: string | null }[] | null;
   vehicle: { plate: string; make: string; model: string } | null;
-  parcel: { tier: string; recipient_name: string | null; pod_method: string | null; picked_up_at: string | null; delivered_at: string | null } | null;
+  parcel: { tier: string; recipient_name: string | null; pod_method: string | null; picked_up_at: string | null; delivered_at: string | null;
+    /** The sender's declaration and the two photos (see mediaUrl). */
+    contents?: string | null; sender_confirmed_at?: string | null; pickup_photo_url?: string | null; dropoff_photo_url?: string | null } | null;
   meter: { distance_m: number; wait_seconds: number; source: string; device: { distance_m: number; wait_seconds: number } | null; trail: { distance_m: number; wait_seconds: number } | null } | null;
   distance_m: number; wait_seconds: number;
   receipt_number: number | null;
@@ -1586,7 +1591,7 @@ export function createClient(opts: ClientOptions = {}) {
     },
     /**
      * Driver: arrived -> in_progress / picked_up -> completed. Parcels need proof to complete:
-     * the recipient's PIN, or the storage key of a doorstep photo from uploadProofPhoto().
+     * the storage key of a photo from uploadProofPhoto() at the pickup and at the drop-off, plus the recipient's PIN if asked.
      * Taxis send the phone meter's reading at drop-off; the API checks it against the GPS trail and the rider pays the meter.
      */
     async updateTripStatus(id: string, status: 'arrived' | 'in_progress' | 'picked_up' | 'completed', proof?: string | { pin?: string; photo_key?: string }, meter?: { distance_m: number; wait_seconds: number }, payment?: DropoffPayment, pauses?: MeterPauseSpan[]): Promise<LiveTrip & { payment?: { status: string; charged_cents?: number } }> {
@@ -1615,7 +1620,7 @@ export function createClient(opts: ClientOptions = {}) {
     sendStreetHailReceipt(id: string, contact: string, lang: 'fr' | 'en'): Promise<{ sent: true }> {
       return call(`/v1/trips/${id}/street-hail/receipt`, { method: 'POST', body: JSON.stringify({ contact, lang }) });
     },
-    /** Courier: upload the doorstep photo for a parcel being carried; pass the key to updateTripStatus. */
+    /** Courier: upload the photo of the parcel (at the pickup once arrived, or at the drop-off); pass the key to updateTripStatus. */
     async uploadProofPhoto(tripId: string, file: LocalFile): Promise<{ storage_key: string }> {
       if (demo) return { storage_key: `pod/${tripId}/demo.jpg` };
       const up = await call<DocumentUpload>(`/v1/trips/${tripId}/proof-photo/upload-url`, {
@@ -1628,11 +1633,17 @@ export function createClient(opts: ClientOptions = {}) {
       if (!res.ok) throw new ApiError(res.status, 'upload_failed');
       return { storage_key: up.storage_key };
     },
-    /** Sender: how a parcel was delivered, with a short-lived photo link. */
+    /** Sender or courier: the pickup and drop-off confirmations, with short-lived photo links. */
     async deliveryProof(tripId: string): Promise<DeliveryProof> {
       if (demo) { try { return demoLive!.proof(tripId); } catch (e) { throw new ApiError(404, (e as Error).message); } }
       const p = await call<DeliveryProof>(`/v1/trips/${tripId}/proof`);
-      return { ...p, photo_url: p.photo_url && p.photo_url.startsWith('/') ? `${base}${p.photo_url}` : p.photo_url };
+      const full = (u?: string | null) => (u && u.startsWith('/') ? `${base}${u}` : u ?? null);
+      return { ...p, photo_url: full(p.photo_url), pickup_photo_url: full(p.pickup_photo_url) };
+    },
+    /** Sender: what is inside, and that nothing in it is prohibited, before handing the parcel to the courier. */
+    async confirmParcel(tripId: string, contents: string): Promise<LiveTrip> {
+      if (demo) { try { return demoLive!.confirmParcel(tripId, contents); } catch (e) { throw new ApiError(409, (e as Error).message); } }
+      return call(`/v1/trips/${tripId}/parcel/confirm`, { method: 'POST', body: JSON.stringify({ contents, declared: true }) });
     },
     /** Sender: a new tracking link; the previous one stops working. */
     newTrackingLink(tripId: string): Promise<{ tracking_url: string; tracking_token: string }> {
