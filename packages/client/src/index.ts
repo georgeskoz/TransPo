@@ -23,6 +23,7 @@ export * from './go-offline';
 export * from './driver-profile';
 import { connectLive, type LiveConnection, type LiveHandlers, type LiveTrip, type LocationFix } from './live';
 import { DemoLive } from './demo-live';
+import { demoDriverTrips, demoEarnings, demoTripDetail } from './demo-earnings';
 import { driverCancelEndsTrip, type CancelReason, type DriverCancelReason, type RiderCancelReason } from './cancel-reasons';
 
 export type { LatLng } from '@transpo/geo';
@@ -720,6 +721,8 @@ export interface AdminDriverProfile {
     /** Passenger seats declared (vans / 6+ seats); null = standard car. */
     passenger_seats?: number | null;
     photo_url?: string | null;
+    /** Entered by the driver; null when missing or hidden from this staff role. */
+    home_address?: HomeAddress | null;
   };
   /** null: identity documents are hidden from accounting and dispatch staff. */
   documents: { id: string; jurisdiction_code: string; permit_type: string; status: 'pending' | 'verified' | 'rejected' | 'expired' | 'superseded' | 'suspended'; issued_at?: string | null; expires_at: string | null; created_at: string; reviewed_at: string | null; review_note: string | null; has_document: boolean; reviewed_by?: string | null }[] | null;
@@ -878,12 +881,52 @@ export interface DriverTripItem {
   id: string; service_type: 'taxi' | 'parcel'; status: 'completed' | 'cancelled'; ended_at: string;
   pickup_address: string | null; dropoff_address: string | null; distance_m: number; tip_cents: number;
   payment_method: string | null; card_cents: number; cash_cents: number;
+  /** Company account: the driver's share, paid apart from card payouts. */
+  invoice_cents?: number;
   /** Below: null or missing from older servers. fare_cents = what the customer paid (null = nothing charged). */
   fare_cents?: number | null; rider_first_name?: string | null; street_hail?: boolean;
   cancelled_by?: 'rider' | 'driver' | 'staff' | 'system' | null; cancel_reason?: CancelReason | null;
   /** The driver's latest report on this ride. */
   report?: TripReportState | null;
 }
+export type EarningsPeriodName = 'day' | 'week' | 'month' | 'year';
+/** GET /v1/drivers/me/earnings/period: one day, week (from Monday), month or year. `to` is exclusive. */
+export interface EarningsReport {
+  period: EarningsPeriodName; from: string; to: string;
+  /** The period under way: there is no next one. */
+  current: boolean;
+  total_cents: number; card_cents: number; cash_cents: number; invoice_cents: number; tips_cents: number;
+  services: { service: 'taxi' | 'parcel'; trips: number; card_cents: number; cash_cents: number; invoice_cents: number; tips_cents: number; distance_m: number }[];
+  /** Per day (week, month) or per month (year); empty for a day. */
+  bars: { from: string; total_cents: number; trips: number }[];
+  fare_breakdown: EarningsTotals['fare_breakdown'];
+  stats: { completed: number; cancelled: number; not_taken: number; online_seconds: number; distance_m: number; /** Tips excluded; null under 10 min online. */ per_hour_cents: number | null };
+  trips: DriverTripItem[]; trips_cut: boolean;
+}
+
+export type EarningLineCode = 'fare' | 'tip' | 'gst' | 'qst' | 'fare_tax' | 'platform_fee' | 'fee_gst' | 'fee_qst' | 'fee_hst' | 'refund' | 'taxes_net' | 'unpaid' | 'cash';
+interface TripPoint { lat: number; lng: number; address: string | null }
+/** GET /v1/drivers/me/trips/:id: one past ride in full. */
+export interface DriverTripDetail {
+  id: string; service_type: 'taxi' | 'parcel'; status: 'completed' | 'cancelled'; cancelled_by: 'rider' | 'driver' | 'staff' | 'system' | null;
+  street_hail: boolean; payment_method: 'card' | 'cash' | 'invoice' | null;
+  /** First name and last initial; null for a street hail. */
+  customer: { name: string | null; rating: PublicRating } | null;
+  pickup: TripPoint; dropoff: TripPoint; stops: TripPoint[];
+  /** The way driven with the customer; empty once the GPS trail is erased. */
+  path: { lat: number; lng: number }[];
+  times: Record<'requested_at' | 'accepted_at' | 'arrived_at' | 'started_at' | 'completed_at' | 'cancelled_at', string | null>;
+  distance_m: number; wait_seconds: number; to_pickup_seconds: number | null; ride_seconds: number | null;
+  estimate_cents: number | null; fare_cents: number | null;
+  /** Lines add up to total_cents. */
+  earnings: { total_cents: number; lines: { code: EarningLineCode; amount_cents: number }[] };
+  fare_breakdown: EarningsTotals['fare_breakdown'] | null;
+  my_stars: number | null; can_rate: boolean; report: TripReportState | null;
+}
+
+export const PROVINCES = ['QC', 'ON', 'AB', 'BC', 'MB', 'NB', 'NL', 'NS', 'NT', 'NU', 'PE', 'SK', 'YT'] as const;
+export interface HomeAddress { line: string; unit: string | null; city: string; province: (typeof PROVINCES)[number]; postal_code: string }
+
 /** Driver Earnings tab: the last 7 days (oldest first, YYYY-MM-DD local) and the latest trips. */
 export interface DriverTrips { days: { day: string; trips: number; card_cents: number; cash_cents: number }[]; trips: DriverTripItem[] }
 
@@ -1650,6 +1693,14 @@ export function createClient(opts: ClientOptions = {}) {
       if (demo) { Object.assign(demoDriver, p); return Promise.resolve({ accept_cash: demoDriver.accept_cash ?? true, min_rider_rating: demoDriver.min_rider_rating ?? null, accept_pets: demoDriver.accept_pets ?? true, accept_extra_cargo: demoDriver.accept_extra_cargo ?? true }); }
       return call('/v1/drivers/me/preferences', { method: 'PUT', body: JSON.stringify(p) });
     },
+    /** Driver: home address (Menu > Settings). */
+    homeAddress(): Promise<{ address: HomeAddress | null }> {
+      return demo ? Promise.resolve({ address: demoAddress }) : call('/v1/drivers/me/address');
+    },
+    setHomeAddress(address: HomeAddress): Promise<{ address: HomeAddress }> {
+      if (demo) { demoAddress = address; return Promise.resolve({ address }); }
+      return call('/v1/drivers/me/address', { method: 'PUT', body: JSON.stringify(address) });
+    },
     getDriver(): Promise<DriverProfile> {
       return demo ? Promise.resolve({ ...demoDriver }) : call('/v1/drivers/me');
     },
@@ -1771,6 +1822,14 @@ export function createClient(opts: ClientOptions = {}) {
         }
         return call('/v1/drivers/me/earnings');
       },
+      /** Driver: one day, week, month or year (date = any day in it, YYYY-MM-DD; default today). */
+      earningsReport(period: EarningsPeriodName, date?: string): Promise<EarningsReport> {
+        return demo ? Promise.resolve(demoEarnings(period, date)) : call(`/v1/drivers/me/earnings/period?period=${period}${date ? `&date=${date}` : ''}`);
+      },
+      /** Driver: one past ride in full (customer, times, route, how the pay was worked out). */
+      tripDetail(id: string): Promise<DriverTripDetail> {
+        return demo ? Promise.resolve(demoTripDetail(id)) : call(`/v1/drivers/me/trips/${id}`);
+      },
       /** Driver: the last 7 days day by day and the latest finished trips (before = ISO time, to load older ones). */
       trips(opts: { limit?: number; before?: string } = {}): Promise<DriverTrips> {
         if (demo) {
@@ -1779,11 +1838,7 @@ export function createClient(opts: ClientOptions = {}) {
           const cents = [8450, 0, 12300, 9900, 15200, 4300, 7970];
           return Promise.resolve({
             days: cents.map((c, i) => ({ day: day(i), trips: Math.round(c / 1700), card_cents: Math.round(c * 0.75), cash_cents: Math.round(c * 0.25) })),
-            trips: [
-              { id: 'demo-t1', service_type: 'taxi', status: 'completed', ended_at: new Date(now - 3_600_000).toISOString(), pickup_address: '25 rue Laurier, Gatineau', dropoff_address: '200 Promenade du Portage, Gatineau', distance_m: 4200, tip_cents: 300, payment_method: 'card', card_cents: 1890, cash_cents: 0 },
-              { id: 'demo-t2', service_type: 'parcel', status: 'completed', ended_at: new Date(now - 7_200_000).toISOString(), pickup_address: '120 boul. Saint-Joseph, Gatineau', dropoff_address: '45 rue Eddy, Gatineau', distance_m: 2900, tip_cents: 0, payment_method: 'card', card_cents: 920, cash_cents: 0 },
-              { id: 'demo-t3', service_type: 'taxi', status: 'completed', ended_at: new Date(now - 10_800_000).toISOString(), pickup_address: '1 rue Principale, Aylmer', dropoff_address: '50 rue Montcalm, Gatineau', distance_m: 9600, tip_cents: 0, payment_method: 'cash', card_cents: 0, cash_cents: 2650 },
-            ],
+            trips: demoDriverTrips(),
           });
         }
         const q = new URLSearchParams();
@@ -2024,6 +2079,7 @@ export const PLACES: Place[] = GAZETTEER.map((p) => toPlace(p)!).filter(Boolean)
 
 // ----------------------------------------------------------------------------- demo mode
 const demoInspection = new DemoInspection((status, code) => new ApiError(status, code));
+let demoAddress: HomeAddress | null = null;
 const demoDriver: DriverProfile = {
   id: 'demo-driver', driver_class: 'taxi_and_delivery', can_drive_taxi: true, can_deliver_parcel: true,
   active_mode: 'offline', status: 'approved', vehicle_type: 'car',

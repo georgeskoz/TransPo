@@ -45,6 +45,9 @@ function Gate() {
         <Stack.Screen name="documents" options={page(s.menuDocuments)} />
         <Stack.Screen name="payouts" options={page(s.menuPayouts)} />
         <Stack.Screen name="tax-info" options={page(s.menuTaxInfo)} />
+        <Stack.Screen name="settings/index" options={page(s.settings.title)} />
+        <Stack.Screen name="settings/[page]" options={page(s.settings.title)} />
+        <Stack.Screen name="trip/[id]" options={page(s.trip.title)} />
         <Stack.Screen name="profile" options={page(s.menuProfile)} />
       </Stack.Protected>
       {/* Over sign-up or the Account tab; swipe right or "Back" returns with what was typed. */}

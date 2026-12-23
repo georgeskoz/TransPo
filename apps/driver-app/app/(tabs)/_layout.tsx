@@ -10,7 +10,8 @@ export default function TabLayout() {
   const { s, driver } = useDriver();
   return (
     <Tabs screenOptions={{ tabBarActiveTintColor: colors.brand, headerTitleStyle: { fontWeight: '800' } }}>
-      <Tabs.Screen name="index" options={{ title: s.homeTab, headerShown: false, tabBarIcon: icon('radio-button-on') }} />
+      {/* Home is the map alone: its home button opens the Menu tab, where the bar is. Drivers still signing up keep the bar. */}
+      <Tabs.Screen name="index" options={{ title: s.homeTab, headerShown: false, tabBarIcon: icon('home'), tabBarStyle: driver?.status === 'approved' ? { display: 'none' } : undefined }} />
       <Tabs.Screen name="earnings" options={{ title: s.earningsTab, tabBarIcon: icon('wallet') }} />
       {/* The meter tab is hidden entirely for drivers who can't drive taxi. */}
       <Tabs.Screen name="meter" options={{ title: s.meterTitle, tabBarIcon: icon('speedometer'), href: driver?.can_drive_taxi ? undefined : null }} />

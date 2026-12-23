@@ -159,6 +159,7 @@ function DriverProfile() {
                 <dt>{x.driverId}</dt><dd>{d.fleet_number != null ? `#${driverNumber(d.fleet_number)}` : "—"}</dd>
                 <dt>{x.contact}</dt><dd>{d.phone ?? "—"}<br />{d.email ?? ""}</dd>
                 <dt>{x.language}</dt><dd>{x.languages[d.locale] ?? d.locale}</dd>
+                {d.home_address ? <><dt>{x.homeAddress}</dt><dd>{d.home_address.line}{d.home_address.unit ? `, ${d.home_address.unit}` : ""}<br />{d.home_address.city} ({d.home_address.province}) {d.home_address.postal_code}</dd></> : null}
                 <dt>{x.homeArea}</dt><dd>{d.home_jurisdiction ?? "—"}</dd>
                 <dt>{x.driverClass}</dt><dd>{t.drivers.class[d.driver_class]}</dd>
                 <dt>{x.vehicleType}</dt><dd>{x.vehicleTypes[d.vehicle_type] ?? d.vehicle_type}</dd>

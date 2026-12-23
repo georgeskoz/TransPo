@@ -1,6 +1,7 @@
 import { logDriverEvent } from './driver-events';
 import { driverRatingSql, registerRatings, summary as ratingSummary } from './ratings';
 import { registerRideRecords } from './ride-records';
+import { registerDriverEarnings } from './driver-earnings';
 import { DriverPhotos, registerDriverPhoto } from './driver-photo';
 import { randomUUID } from 'node:crypto';
 import Fastify, { type FastifyInstance } from 'fastify';
@@ -498,6 +499,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
   registerSupport(app, { db: opts.db });
   registerDriverPhoto(app, { db: opts.db, store, photos });
   registerRideRecords(app, { db: opts.db });
+  registerDriverEarnings(app, { db: opts.db });
   registerAdminPeople(app, { db: opts.db, photos, onDriverChanged: async (id) => { await live.dispatcher.refreshDriver(id); } });
   registerRatings(app, { db: opts.db });
   registerAdminLive(app, { db: opts.db, hub: live.hub });

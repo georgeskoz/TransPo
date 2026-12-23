@@ -72,7 +72,7 @@ const ReverseQ = z.object({ lat: num, lng: num, locale: Locale });
 const RouteQ = z.object({ from: Point, to: Point, steps: z.coerce.number().int().min(0).max(1).optional(), locale: Locale });
 const MapQ = z.object({
   lat: num, lng: num, zoom: z.coerce.number().int().min(8).max(18),
-  w: z.coerce.number().int().min(32).max(1280), h: z.coerce.number().int().min(32).max(1280),
+  w: z.coerce.number().int().min(32).max(1280), h: z.coerce.number().int().min(32).max(1280), night: z.enum(['0', '1']).optional(),
 });
 
 export function registerGeo(app: FastifyInstance, opts: GeoOptions) {
@@ -138,7 +138,7 @@ export function registerGeo(app: FastifyInstance, opts: GeoOptions) {
     const p = guard(req, reply, MapQ);
     if (!p) return reply;
     if (!inArea(p)) return outside(reply);
-    const url = geo.mapImageUrl({ center: { lat: p.lat, lng: p.lng }, zoom: p.zoom, width: p.w, height: p.h });
+    const url = geo.mapImageUrl({ center: { lat: p.lat, lng: p.lng }, zoom: p.zoom, width: p.w, height: p.h, night: p.night === '1' });
     if (!url) return reply.status(404).send({ error: 'no_map_tiles' });
     let res: Response;
     try { res = await f(url); } catch (e) {

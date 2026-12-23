@@ -154,7 +154,7 @@ export async function deleteAccount(
       if (photo) storageKeys.push(photo);
       // Permit rows keep only type, place, dates and review outcome (licensing audit trail).
       await client.query(
-        `UPDATE drivers SET status = 'suspended', active_mode = 'offline', gst_hst_number = NULL, qst_number = NULL, photo_storage_key = NULL, deleted_at = $2,
+        `UPDATE drivers SET status = 'suspended', active_mode = 'offline', gst_hst_number = NULL, qst_number = NULL, photo_storage_key = NULL, home_address = NULL, deleted_at = $2,
                 -- Leaves the Quebec drivers register (kept until the purge, like the trips).
                 struck_off_at = COALESCE(struck_off_at, $2)
           WHERE id = $1`, [driverId, now]);

@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { router, useFocusEffect } from 'expo-router';
-import { Linking, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions } from 'react-native';
+import { Animated, Easing, Linking, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Banner, Button, Card, Label, RatingPrompt, Screen, Segmented, colors } from '@transpo/ui';
-import { ApiError, errorText, money, nextStep, type DriverMode, type DriverReadiness, type InspectionForm } from '@transpo/client';
+import { ApiError, errorText, money, nextStep, type DriverMode, type DriverReadiness, type InspectionForm, type LiveTrip } from '@transpo/client';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { inspectionStatusText, needsInspection } from '@/src/inspection-status';
 import { useDriver } from '@/src/driver-context';
@@ -11,7 +11,9 @@ import { useLiveDispatch } from '@/src/use-live-dispatch';
 import { inClosedArea, useTaxiClosedAreas } from '@/src/closed-areas';
 import { ActiveTripCard, OfferCard, stepLabel } from '@/src/live-cards';
 import { StreetHailPay } from '@/src/street-hail';
-import { NavigationView } from '@/src/navigation';
+import { NavigationView, headingTo } from '@/src/navigation';
+import { navigationUrl, useDeviceSettings, useNightMap } from '@/src/device-settings';
+import { SafetyButton } from '@/src/safety';
 import { DriverMap, focusOf, useFocusRoutes } from '@/src/driver-map';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -25,6 +27,8 @@ export default function HomeScreen() {
   }, [notice]);
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState(false);
+  const [actions, setActions] = useState(false);
+  const night = useNightMap();
   const [sheetH, setSheetH] = useState(0);
   const insets = useSafeAreaInsets();
   const { height } = useWindowDimensions();
@@ -106,27 +110,18 @@ export default function HomeScreen() {
     return () => { gone = true; clearTimeout(t); };
   }, [online, api, live.connected, inspection?.status, recheck, refreshPosition, setDriver]);
 
-  // Today's earnings, shown on the map for a few seconds when a ride is closed (the rest is in Earnings).
+  // Today's earnings, on top of the map (opens Earnings): read again after each ride and when Home shows.
   const [today, setToday] = useState<number>();
   const tripCount = live.trips.length;
-  useEffect(() => {
-    if (!online) return;
-    api.payments.earnings()
-      .then((e) => setToday(e.services.reduce((a, x) => a + x.today.card_cents + x.today.cash_cents, 0)))
-      .catch(() => undefined);
-  }, [online, api, tripCount, live.toRate.length, live.toPay.length]);
-  const [showToday, setShowToday] = useState(false);
-  const closing = live.toRate.length + live.toPay.length;
-  const wasClosing = useRef(0);
-  useEffect(() => {
-    if (closing === wasClosing.current) return;
-    wasClosing.current = closing;
-    setShowToday(true);
-    const t = setTimeout(() => setShowToday(false), 10_000);
-    return () => clearTimeout(t);
-  }, [closing]);
+  useFocusEffect(useCallback(() => {
+    api.payments.earningsReport('day').then((e) => setToday(e.total_cents)).catch(() => undefined);
+  }, [api, online, tripCount, live.toRate.length, live.toPay.length])); // eslint-disable-line react-hooks/exhaustive-deps
+  // An offer comes in while the driver is on another screen: back to the map, where it is answered.
+  const offerId = live.offer?.trip.id;
+  useEffect(() => { if (offerId) router.dismissTo('/'); }, [offerId]);
 
   // In-app navigation: opens by itself when a ride is accepted and when the passenger is aboard.
+  const { navApp, autoNav } = useDeviceSettings();
   const [navId, setNavId] = useState<string>();
   const [navBusy, setNavBusy] = useState(false);
   const seen = useRef<Record<string, string>>({});
@@ -137,10 +132,15 @@ export default function HomeScreen() {
       const before = seen.current[t.id];
       seen.current[t.id] = now;
       // A street hail with no destination yet has nowhere to navigate to.
-      if (before !== now && !t.queued && !(t.street_hail && !t.dropoff_address) && (t.status === 'matched' || t.status === 'in_progress' || t.status === 'picked_up')) setNavId(t.id);
+      if (before !== now && !t.queued && !(t.street_hail && !t.dropoff_address) && (t.status === 'matched' || t.status === 'in_progress' || t.status === 'picked_up') && navApp === 'transpo' && autoNav) setNavId(t.id);
     }
     if (navId && !live.trips.some((t) => t.id === navId)) setNavId(undefined);
-  }, [live.trips, navId]);
+  }, [live.trips, navId, navApp, autoNav]);
+  // "Navigation" on the trip card: the app picked in Settings (in-app by default, or if the other one can't open).
+  const navigate = (t: LiveTrip) => {
+    if (navApp === 'transpo') setNavId(t.id);
+    else Linking.openURL(navigationUrl(navApp, headingTo(t))).catch(() => setNavId(t.id));
+  };
   const navTrip = live.trips.find((t) => t.id === navId);
   // The trip's next step from the navigation screen (taxis; deliveries need their proof on the card).
   const navStep = navTrip ? nextStep(navTrip) : null;
@@ -212,7 +212,6 @@ export default function HomeScreen() {
     } finally { setBusy(false); switching.current = false; }
   }
 
-  const dayTotal = online && showToday ? today : undefined;
   const statusTone = driver.status === 'approved' ? colors.parcel : driver.status === 'suspended' ? colors.danger : colors.taxi;
   const modeText = driver.active_mode === 'taxi' ? s.taxi : driver.active_mode === 'parcel' ? s.parcel : s.both;
   const insp = inspection ? inspectionStatusText(inspection, s, locale) : null;
@@ -252,20 +251,16 @@ export default function HomeScreen() {
       <DriverMap position={live.position} online={online} focus={focus} routes={routes}
         topInset={insets.top + 64 + (headedTo ? 70 : 0)} bottomInset={sheetUp ? sheetH : 0} />
 
-      {/* Top: options, status, readiness. */}
+      {/* Top: the menu, today's earnings, and an alert only when something keeps rides away. */}
       <View style={[st.topRow, { top: insets.top + 8 }]} pointerEvents="box-none">
-        <RoundButton icon="options" label={s.driverOptions} onPress={() => setMenu(true)} />
-        {/* The status; just after a ride, today's earnings for a few seconds (opens Earnings). */}
-        <Pressable onPress={() => (dayTotal != null ? router.push('/earnings') : setMenu(true))} accessibilityRole="button"
-          accessibilityLabel={dayTotal != null ? `${s.earningsToday} ${money(dayTotal, locale)}` : `${online ? s.online : s.offline}. ${s.driverOptions}`}
-          style={[st.pill, { backgroundColor: online ? colors.ink : '#fff' }]}>
-          <View style={{ width: 10, height: 10, borderRadius: 5, backgroundColor: online ? colors.parcel : colors.muted }} />
-          <Text style={{ fontSize: 17, fontWeight: '800', color: online ? '#fff' : colors.ink }}>
-            {dayTotal != null ? `${s.earningsToday} · ${money(dayTotal, locale)}` : online ? `${s.online} · ${modeText}` : s.offline}
-          </Text>
+        <RoundButton icon="home" label={s.openMenu} night={night} onPress={() => router.navigate('/menu')} />
+        <Pressable onPress={() => router.navigate('/earnings')} accessibilityRole="button" accessibilityLabel={`${s.earningsToday} ${today != null ? money(today, locale) : ''}`}
+          style={[st.pill, { backgroundColor: night ? colors.ink : '#fff' }]}>
+          <Text style={{ fontSize: 22, fontWeight: '900', color: night ? '#fff' : colors.ink, fontVariant: ['tabular-nums'] }}>{today != null ? money(today, locale) : '…'}</Text>
+          <Ionicons name="chevron-down" size={16} color={night ? '#fff' : colors.muted} />
         </Pressable>
-        <RoundButton icon={notReady || inspNeeded ? 'alert' : 'checkmark'} tint={notReady || inspNeeded ? colors.danger : online ? colors.parcel : colors.muted}
-          label={notReady ? s.notReadyTitle : s.readyTitle} onPress={() => setMenu(true)} />
+        {notReady || inspNeeded ? <RoundButton icon="alert" tint={night ? '#F87171' : colors.danger} night={night} label={notReady ? s.notReadyTitle : s.menuInspection} onPress={() => (notReady ? setMenu(true) : router.push('/inspection'))} />
+          : <View style={{ width: 48 }} />}
       </View>
 
       <View style={[st.warnings, { top: insets.top + 64 }]} pointerEvents="box-none">
@@ -283,6 +278,19 @@ export default function HomeScreen() {
 
       {/* Bottom: the offer, the trip, or GO / the status bar. */}
       <View style={st.bottom} pointerEvents="box-none" onLayout={(e) => setSheetH(Math.round(e.nativeEvent.layout.height))}>
+        {!live.offer ? (
+          // Over the map: safety on the left, GO in the middle, the street-hail meter on the right.
+          <View style={st.floating} pointerEvents="box-none">
+            <SafetyButton position={live.position} night={night} />
+            {!sheetUp && !online ? (
+              <Pressable onPress={() => { void choose(workMode); }} disabled={busy} accessibilityRole="button" accessibilityLabel={s.online}
+                style={({ pressed }) => [st.go, { opacity: busy ? 0.6 : pressed ? 0.85 : 1 }]}>
+                <Text style={{ color: '#fff', fontSize: 30, fontWeight: '900' }}>{s.goButton}</Text>
+              </Pressable>
+            ) : null}
+            {!sheetUp && canTaxi ? <RoundButton icon="speedometer" label={s.meterTitle} night={night} size={52} onPress={() => router.navigate('/meter')} /> : <View style={{ width: 52 }} />}
+          </View>
+        ) : null}
         {live.offer ? (
           <View style={{ padding: 12 }}>
             <OfferCard key={live.offer.trip.id} offer={live.offer} s={s} locale={locale} onRespond={live.respond} routes={routes} position={live.position} />
@@ -291,7 +299,7 @@ export default function HomeScreen() {
           <ScrollView style={[st.sheet, { maxHeight: height * 0.62 }]} contentContainerStyle={{ padding: 12, gap: 12 }} keyboardShouldPersistTaps="handled">
             <View style={st.grip} />
             {live.trips.length > 1 ? <Label>{s.activeTrips}</Label> : null}
-            {live.trips.map((t) => <ActiveTripCard key={t.id} trip={t} acceptCash={driver.accept_cash !== false} api={api} s={s} locale={locale} onAdvance={live.advance} onCancel={live.cancel} onNavigate={() => setNavId(t.id)} />)}
+            {live.trips.map((t) => <ActiveTripCard key={t.id} trip={t} acceptCash={driver.accept_cash !== false} api={api} s={s} locale={locale} onAdvance={live.advance} onCancel={live.cancel} onNavigate={() => navigate(t)} />)}
             {/* Street hail just ended: QR code to pay by card / Apple Pay / Google Pay, or cash. */}
             {live.toPay.map((t) => (
               <Card key={`pay-${t.id}`}><StreetHailPay trip={t} api={api} s={s} locale={locale} onDone={() => live.paid(t.id)} /></Card>
@@ -306,27 +314,24 @@ export default function HomeScreen() {
             ))}
           </ScrollView>
         ) : (
-          <>
-            {!online ? (
-              <Pressable onPress={() => { void choose(workMode); }} disabled={busy} accessibilityRole="button" accessibilityLabel={s.online}
-                style={({ pressed }) => [st.go, { opacity: busy ? 0.6 : pressed ? 0.85 : 1 }]}>
-                <Text style={{ color: '#fff', fontSize: 30, fontWeight: '900' }}>{s.goButton}</Text>
-              </Pressable>
-            ) : null}
-            <View style={st.bar}>
+          <View style={[st.bar, { paddingBottom: 14 + (driver.status === 'approved' ? insets.bottom : 0) }]}>
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
               <RoundButton icon="options" label={s.driverOptions} onPress={() => setMenu(true)} flat />
-              <View style={{ flex: 1, alignItems: 'center' }}>
-                <Text style={{ fontSize: 20, fontWeight: '800', color: colors.ink }}>{online ? s.homeOnline : s.homeOffline}</Text>
-                {online ? <Text style={{ color: colors.muted }}>{s.homeLooking} · {modeText}</Text>
-                  : offlinePending && !busy ? <Text style={{ color: colors.muted, textAlign: 'center' }}>{s.offlinePending}</Text> : null}
-              </View>
-              {online ? (
-                <Pressable onPress={() => { void choose('offline'); }} disabled={busy} accessibilityRole="button" style={st.offBtn}>
-                  <Text style={{ color: colors.danger, fontWeight: '800' }}>{s.goOfflineButton}</Text>
-                </Pressable>
-              ) : <View style={{ width: 44 }} />}
+              {/* Online: tap to show "Go offline", so it is never pressed by accident. */}
+              <Pressable style={{ flex: 1, alignItems: 'center' }} disabled={!online} onPress={() => setActions(!actions)} accessibilityRole="button"
+                accessibilityHint={online ? s.showActions : undefined} accessibilityState={{ expanded: online && actions }}>
+                <Text style={{ fontSize: 20, fontWeight: '800', color: colors.ink }}>{online ? s.findingRides : s.homeOffline}</Text>
+                {online ? (
+                  <>
+                    <Text style={{ color: colors.muted }}>{s.online} · {modeText}</Text>
+                    <SearchLine />
+                  </>
+                ) : offlinePending && !busy ? <Text style={{ color: colors.muted, textAlign: 'center' }}>{s.offlinePending}</Text> : null}
+              </Pressable>
+              <RoundButton icon="list" label={s.rides.title} onPress={() => router.push('/rides')} flat />
             </View>
-          </>
+            {online && actions ? <Button variant="danger" title={s.goOfflineButton} disabled={busy} onPress={() => { setActions(false); void choose('offline'); }} /> : null}
+          </View>
         )}
       </View>
 
@@ -407,13 +412,29 @@ export default function HomeScreen() {
 
 type IconName = React.ComponentProps<typeof Ionicons>['name'];
 
-/** Round white button floating over the map. */
-function RoundButton({ icon, label, onPress, tint = colors.ink, flat = false }: { icon: IconName; label: string; onPress: () => void; tint?: string; flat?: boolean }) {
+/** Round button floating over the map (dark on the night map), or flat in the bar. */
+function RoundButton({ icon, label, onPress, tint, flat = false, night = false, size = 48 }: { icon: IconName; label: string; onPress: () => void; tint?: string; flat?: boolean; night?: boolean; size?: number }) {
   return (
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityLabel={label} hitSlop={6}
-      style={[{ width: 48, height: 48, borderRadius: 24, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' }, flat ? null : st.shadow]}>
-      <Ionicons name={icon} size={24} color={tint} />
+      style={[{ width: size, height: size, borderRadius: size / 2, backgroundColor: night ? colors.ink : '#fff', alignItems: 'center', justifyContent: 'center' }, flat ? null : st.shadow]}>
+      <Ionicons name={icon} size={24} color={tint ?? (night ? '#fff' : colors.ink)} />
     </Pressable>
+  );
+}
+
+/** A short blue line sliding back and forth: looking for rides. */
+function SearchLine() {
+  const x = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    const step = (toValue: number) => Animated.timing(x, { toValue, duration: 1200, easing: Easing.inOut(Easing.ease), useNativeDriver: true });
+    const loop = Animated.loop(Animated.sequence([step(1), step(0)]));
+    loop.start();
+    return () => loop.stop();
+  }, [x]);
+  return (
+    <View style={{ width: 160, height: 3, borderRadius: 2, backgroundColor: colors.line, overflow: 'hidden', marginTop: 6 }} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+      <Animated.View style={{ width: 60, height: 3, borderRadius: 2, backgroundColor: '#1D4ED8', transform: [{ translateX: x.interpolate({ inputRange: [0, 1], outputRange: [0, 100] }) }] }} />
+    </View>
   );
 }
 
@@ -428,9 +449,9 @@ const st = StyleSheet.create({
   sheet: { backgroundColor: '#fff', borderTopLeftRadius: 20, borderTopRightRadius: 20,
     shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 10, shadowOffset: { width: 0, height: -2 }, elevation: 12 },
   grip: { alignSelf: 'center', width: 40, height: 5, borderRadius: 3, backgroundColor: colors.line },
-  go: { alignSelf: 'center', marginBottom: 16, width: 104, height: 104, borderRadius: 52, backgroundColor: '#1D4ED8', alignItems: 'center', justifyContent: 'center',
+  go: { width: 104, height: 104, borderRadius: 52, backgroundColor: '#1D4ED8', alignItems: 'center', justifyContent: 'center',
     borderWidth: 4, borderColor: '#fff', shadowColor: '#000', shadowOpacity: 0.3, shadowRadius: 8, shadowOffset: { width: 0, height: 3 }, elevation: 8 },
-  bar: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#fff', paddingHorizontal: 12, paddingVertical: 14,
+  floating: { flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', paddingHorizontal: 12, paddingBottom: 14 },
+  bar: { gap: 12, backgroundColor: '#fff', paddingHorizontal: 12, paddingTop: 14,
     borderTopLeftRadius: 20, borderTopRightRadius: 20, shadowColor: '#000', shadowOpacity: 0.15, shadowRadius: 8, shadowOffset: { width: 0, height: -2 }, elevation: 10 },
-  offBtn: { paddingHorizontal: 12, paddingVertical: 10, borderRadius: 12, backgroundColor: colors.dangerSoft },
 });

@@ -63,6 +63,8 @@ export interface MapImageRequest {
   zoom: number;
   width: number;
   height: number;
+  /** Dark map, for driving at night. */
+  night?: boolean;
 }
 
 /**
