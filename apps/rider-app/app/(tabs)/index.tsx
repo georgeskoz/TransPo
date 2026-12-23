@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { Switch, Text, TextInput, View } from 'react-native';
+import { Pressable, Switch, Text, TextInput, View } from 'react-native';
 import { ApiError, isActive } from '@transpo/client';
 import { Banner, Button, Card, Chip, Field, Screen, Segmented, colors } from '@transpo/ui';
 import { errorText, money, type Place, type PromoInfo, type QuoteResponse, type RiderBusinessAccount } from '@transpo/client';
 import { useApp } from '@/src/app-context';
 import { bookTrip } from '@/src/book';
-import { WhenPicker, firstSlot, whenText } from '@/src/when-picker';
+import { WhenSheet, firstSlot, whenText, type WhenMode } from '@/src/when-picker';
 import { TripTracker } from '@/src/trip-tracker';
 import { TripPlanner, filledStops, type StopSlot } from '@/src/trip-planner';
 import { QuoteSummary, fareRange } from '@/src/components';
@@ -39,8 +39,12 @@ export default function RideScreen() {
   const maxTaxis = brand.max_taxis ?? 3;
   // Now, or booked for later by pickup time or by "I want to be there at" (pickup worked out by the API).
   const [when, setWhen] = useState<'now' | 'later'>('now');
-  const [mode, setMode] = useState<'pickup' | 'arrive'>('pickup');
+  const [mode, setMode] = useState<WhenMode>('pickup');
   const [at, setAt] = useState<Date>(() => firstSlot());
+  /** "Choose a time" is open. The ride stays "now" until a time is confirmed there. */
+  const [choosing, setChoosing] = useState(false);
+  /** Length of the ride, once the route is known (gives the drop-off time). */
+  const [tripSec, setTripSec] = useState<number>();
   const [quote, setQuote] = useState<QuoteResponse>();
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState<string>();
@@ -174,7 +178,7 @@ export default function RideScreen() {
       {fresh && activeCount ? <Banner text={s.ridesInProgress(activeCount)} /> : null}
       <Card>
         <TripPlanner from={from} to={to} onFrom={setFrom} onTo={setTo} onReset={resetTrip}
-          stops={stops} onStops={setStops} maxStops={brand.max_stops ?? 3} />
+          stops={stops} onStops={setStops} maxStops={brand.max_stops ?? 3} onRoute={(r) => setTripSec(r?.duration_s)} />
       </Card>
 
       {/* No tip at booking: the rider can add one at the end, on the final meter fare. */}
@@ -256,16 +260,20 @@ export default function RideScreen() {
 
           <View style={{ gap: 4 }}>
             <OptionLabel>{s.whenTitle}</OptionLabel>
-            <Segmented compact value={when} onChange={setWhen}
+            <Segmented compact value={when} onChange={(v) => (v === 'later' ? setChoosing(true) : setWhen('now'))}
               options={[{ value: 'now', label: s.whenNow }, { value: 'later', label: s.whenLater }]} />
             {when === 'later' ? (
-              <View style={{ marginTop: 6, gap: 6 }}>
-                <Segmented compact value={mode} onChange={setMode}
-                  options={[{ value: 'pickup', label: s.whenPickup }, { value: 'arrive', label: s.whenArrive }]} />
-                <Text style={{ color: colors.muted, fontSize: 13 }}>{mode === 'arrive' ? s.whenArriveHint : s.whenPickupHint}</Text>
-                <WhenPicker value={at} onChange={setAt} s={s} locale={locale} />
-              </View>
+              <Pressable onPress={() => setChoosing(true)} accessibilityRole="button" accessibilityHint={s.changeTime}
+                style={{ marginTop: 6, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8, padding: 12, borderRadius: 12, backgroundColor: colors.brandSoft }}>
+                <View style={{ flex: 1 }}>
+                  <Text style={{ color: colors.muted, fontSize: 13 }}>{mode === 'arrive' ? s.whenArrive : s.whenPickup}</Text>
+                  <Text style={{ color: colors.ink, fontSize: 17, fontWeight: '800' }}>{whenText(at.toISOString(), locale)}</Text>
+                </View>
+                <Text style={{ color: colors.brand, fontWeight: '700' }}>{s.change}</Text>
+              </Pressable>
             ) : null}
+            <WhenSheet visible={choosing} value={at} mode={mode} canArrive tripSec={tripSec} doneTitle={s.confirmTime} s={s} locale={locale}
+              onDone={(d, m) => { setAt(d); setMode(m); setWhen('later'); setChoosing(false); }} onClose={() => setChoosing(false)} />
           </View>
         </Card>
       ) : null}
