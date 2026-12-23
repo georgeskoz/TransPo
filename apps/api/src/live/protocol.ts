@@ -43,6 +43,9 @@ export interface LiveTrip {
   /** Taxi options the rider ticked. Absent = no. */
   has_pet?: boolean;
   extra_cargo?: boolean;
+  /** With has_pet: its size (absent = not given, older app) and what it is, in the rider's words. */
+  pet_size?: 'small' | 'medium' | 'large';
+  pet_note?: string;
   passengers?: number;
   /** Billed to a company account (monthly invoice): the driver takes no payment. reference: rider side only. */
   billed_to?: { name: string; reference?: string | null };

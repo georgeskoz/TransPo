@@ -29,7 +29,8 @@ const Contact = z.object({ name: z.string().trim().min(1).max(80), phone: z.stri
 /** Same rider, same pickup and drop-off (within this many metres), still open, booked this recently: likely a double order. */
 const DUPLICATE_RADIUS_M = 75;
 const DUPLICATE_WINDOW_MIN = 3;
-const TRIP_COLUMNS = 'id, service_type, status, total_cents, pickup_address, dropoff_address, stops, requested_at, passengers, scheduled_for, dispatch_at, arrive_by, group_id, group_seq, passenger_name, passenger_phone, has_pet, extra_cargo';
+const TRIP_COLUMNS = 'id, service_type, status, total_cents, pickup_address, dropoff_address, stops, requested_at, passengers, scheduled_for, dispatch_at, arrive_by, group_id, group_seq, passenger_name, passenger_phone, has_pet, extra_cargo, pet_size, pet_note';
+const PetSize = z.enum(['small', 'medium', 'large']);
 const TripBody = z.object({
   service_type: z.enum(['taxi', 'parcel']),
   operator_type: z.enum(['taxi', 'ptc']).default('taxi'),
@@ -58,6 +59,9 @@ const TripBody = z.object({
   /** Taxi options: only drivers who accept them (Preferences) are offered the ride. Same fare. */
   has_pet: z.boolean().default(false),
   extra_cargo: z.boolean().default(false),
+  /** With has_pet: how big, and what it is in the rider's words. Older apps send neither. */
+  pet_size: PetSize.optional(),
+  pet_note: z.string().trim().max(80).optional(),
   /** Promo code typed at booking: checked now, the discount is taken at the end of a ride paid in the app. */
   promo_code: z.string().trim().max(40).optional(),
   /** Business account: bill the ride(s) to the company (monthly invoice, no card at booking). */
@@ -189,10 +193,11 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
                               tax_breakdown, tip_cents, total_cents, platform_fee_cents, operator_type, conditions,
                               market_setting_id, operator_code, passengers, dispatch_at, booked_by, arrive_by, stops,
                               group_id, group_seq, client_ref, passenger_name, passenger_phone,
-                              business_account_id, business_reference, payment_method, rider_note, promo_code_id, has_pet, extra_cargo)
+                              business_account_id, business_reference, payment_method, rider_note, promo_code_id, has_pet, extra_cargo,
+                              pet_size, pet_note)
            VALUES ($1, $2, $3, $4, $5, ST_MakePoint($6, $7)::geography, ST_MakePoint($8, $9)::geography,
                    $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29,
-                   $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41)
+                   $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43)
            RETURNING ${TRIP_COLUMNS}, business_account_id, business_reference, payment_method`,
           [
             body.service_type, userId, p.chain[0]!.id, p.tariff.id, p.tax.ids[0],
@@ -209,6 +214,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
             body.service_type === 'taxi' ? body.rider_note || null : null,
             i === 0 ? promo?.id ?? null : null,
             body.service_type === 'taxi' && body.has_pet, body.service_type === 'taxi' && body.extra_cargo,
+            ...(body.service_type === 'taxi' && body.has_pet ? [body.pet_size ?? null, body.pet_note || null] : [null, null]),
           ],
         );
         trips.push(rows[0]);
@@ -314,7 +320,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     if (!me) return reply;
     const id = me.driverId;
     const { rows } = await db.query(
-      `SELECT id, fleet_number, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type, passenger_seats, accept_cash, min_rider_rating::float AS min_rider_rating, accept_pets, accept_extra_cargo,
+      `SELECT id, fleet_number, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type, passenger_seats, accept_cash, min_rider_rating::float AS min_rider_rating, accept_pets, accept_extra_cargo, max_pet_size,
               photo_storage_key
          FROM drivers WHERE id = $1`, [id]);
     if (!rows[0]) return reply.status(404).send({ error: 'driver_not_found' });
@@ -325,7 +331,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
   /**
    * Driver preferences (Preferences screen): accept cash at drop-off, the lowest customer average
    * they take trips from (null = everyone; customers without a shown average are always offered), and
-   * whether they take rides with a pet or extra cargo.
+   * whether they take rides with a pet (and up to what size) or extra cargo.
    */
   app.put('/v1/drivers/me/preferences', async (req, reply) => {
     const me = await requireDriver(req, reply, db);
@@ -334,16 +340,18 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
       accept_cash: z.boolean().optional(),
       accept_pets: z.boolean().optional(),
       accept_extra_cargo: z.boolean().optional(),
+      max_pet_size: PetSize.optional(),
       min_rider_rating: z.union([z.null(), z.number().refine((n) => (MIN_RIDER_RATING_CHOICES as readonly number[]).includes(n))]).optional(),
     }).parse(req.body);
     const { rows } = await db.query(
       `UPDATE drivers SET accept_cash = COALESCE($2, accept_cash),
               min_rider_rating = CASE WHEN $3 THEN $4::numeric ELSE min_rider_rating END,
-              accept_pets = COALESCE($5, accept_pets), accept_extra_cargo = COALESCE($6, accept_extra_cargo)
+              accept_pets = COALESCE($5, accept_pets), accept_extra_cargo = COALESCE($6, accept_extra_cargo),
+              max_pet_size = COALESCE($7, max_pet_size)
         WHERE id = $1
-       RETURNING accept_cash, min_rider_rating::float AS min_rider_rating, accept_pets, accept_extra_cargo`,
+       RETURNING accept_cash, min_rider_rating::float AS min_rider_rating, accept_pets, accept_extra_cargo, max_pet_size`,
       [me.driverId, body.accept_cash ?? null, body.min_rider_rating !== undefined, body.min_rider_rating ?? null,
-        body.accept_pets ?? null, body.accept_extra_cargo ?? null]);
+        body.accept_pets ?? null, body.accept_extra_cargo ?? null, body.max_pet_size ?? null]);
     return { ...rows[0], min_rider_rating_choices: MIN_RIDER_RATING_CHOICES };
   });
 
@@ -359,7 +367,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     const seats = body.vehicle_type === 'car' || body.vehicle_type === 'suv_van' ? body.passenger_seats ?? null : null;
     const { rows } = await db.query(
       `INSERT INTO drivers (user_id, driver_class, vehicle_type, passenger_seats) VALUES ($1, $2, $3, $4) ON CONFLICT (user_id) DO NOTHING
-       RETURNING id, fleet_number, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type, passenger_seats, accept_cash, min_rider_rating::float AS min_rider_rating, accept_pets, accept_extra_cargo`,
+       RETURNING id, fleet_number, driver_class, taxi_approved AS can_drive_taxi, can_deliver_parcel, active_mode, status, vehicle_type, passenger_seats, accept_cash, min_rider_rating::float AS min_rider_rating, accept_pets, accept_extra_cargo, max_pet_size`,
       [me.userId, body.driver_class, body.vehicle_type, seats]);
     return rows[0] ? reply.status(201).send(rows[0]) : reply.status(409).send({ error: 'driver_exists' });
   });

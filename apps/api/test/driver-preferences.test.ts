@@ -103,6 +103,22 @@ describe.skipIf(!url)('driver preferences and earnings extras (PostGIS)', () => 
     expect((await out({ service_type: 'taxi', has_pet: true, extra_cargo: true })).get(DRIVER)).toBe('no_extra_cargo');
   });
 
+  it('keeps pets larger than the driver takes away from them, and offers a pet of unknown size', async () => {
+    const out = (row: object) => Dispatcher.prototype.optionFiltered.call({ db } as never, { service_type: 'taxi', has_pet: true, ...row } as never);
+    expect((await call('GET', '/v1/drivers/me', driver)).json().max_pet_size).toBe('large');
+    const r = await call('PUT', '/v1/drivers/me/preferences', driver, { accept_pets: true, accept_extra_cargo: true, max_pet_size: 'medium' });
+    expect(r.json()).toMatchObject({ accept_pets: true, max_pet_size: 'medium' });
+    expect((await out({ pet_size: 'large' })).get(DRIVER)).toBe('pet_too_large');
+    expect((await out({ pet_size: 'medium' })).has(DRIVER)).toBe(false);
+    expect((await out({ pet_size: 'small' })).has(DRIVER)).toBe(false);
+    expect((await out({ pet_size: null })).has(DRIVER)).toBe(false); // older rider app
+    expect((await out({ pet_size: 'large' })).has(OTHER)).toBe(false);
+    expect((await call('PUT', '/v1/drivers/me/preferences', driver, { max_pet_size: 'huge' })).statusCode).toBe(400);
+    // Turning pets off wins, and keeps the size for later.
+    expect((await call('PUT', '/v1/drivers/me/preferences', driver, { accept_pets: false })).json()).toMatchObject({ max_pet_size: 'medium' });
+    expect((await out({ pet_size: 'small' })).get(DRIVER)).toBe('no_pets');
+  });
+
   it('counts time online through every change of mode', async () => {
     await db.query(`DELETE FROM driver_online_sessions WHERE driver_id = $1`, [DRIVER]);
     await db.query(`UPDATE drivers SET active_mode = 'taxi' WHERE id = $1`, [DRIVER]);

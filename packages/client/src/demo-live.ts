@@ -85,7 +85,7 @@ export class DemoLive {
         pickup: parcel ? run.pickup : { lat: 45.4255, lng: -75.6925 }, dropoff: parcel ? run.dropoff : { lat: 45.3225, lng: -75.6692 },
         pickup_address: parcel ? run.from_address : 'Rideau Centre', dropoff_address: parcel ? run.address : 'Ottawa Airport (YOW)',
         total_cents: parcel ? 1475 : 2854, payout_cents: parcel ? 1180 : 2283, rider_rating: { average: 4.8, count: 12 },
-        ...(parcel ? {} : { rider_note: 'Porte 3, côté Rideau. J’ai une grosse valise.', extra_cargo: true }),
+        ...(parcel ? {} : { rider_note: 'Porte 3, côté Rideau. J’ai une grosse valise.', extra_cargo: true, has_pet: true, pet_size: 'small' as const, pet_note: 'Chat dans une cage' }),
         parcel: parcel ? {
           size: 'small', is_express: run.express, boxes: run.boxes, label_code: run.label, proof_required: 'pin_or_photo', recipient_name: run.to, weight_kg: 2, contents: 'Documents', sender_confirmed_at: new Date().toISOString(),
           pickup_instructions: 'Comptoir du service à la clientèle, niveau 1', dropoff_instructions: 'Porte de côté, sonner deux fois',

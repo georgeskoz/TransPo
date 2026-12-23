@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Pressable, Switch, Text, TextInput, View } from 'react-native';
 import { ApiError, isActive } from '@transpo/client';
 import { Banner, Button, Card, Chip, Field, Screen, Segmented, colors } from '@transpo/ui';
-import { errorText, money, type Place, type PromoInfo, type QuoteResponse, type RiderBusinessAccount } from '@transpo/client';
+import { PET_SIZES, errorText, money, type PetSize, type Place, type PromoInfo, type QuoteResponse, type RiderBusinessAccount } from '@transpo/client';
 import { useApp } from '@/src/app-context';
 import { bookTrip } from '@/src/book';
 import { WhenSheet, firstSlot, whenText, type WhenMode } from '@/src/when-picker';
@@ -24,6 +24,10 @@ export default function RideScreen() {
   const [party, setParty] = useState<'std' | '5' | '6' | '7'>('std');
   // Pet / extra cargo: offered only to drivers who accept them. Same fare.
   const [pet, setPet] = useState(false);
+  /** Asked with "Pet": drivers choose the largest pet they take. No default, so the size is really the rider's. */
+  const [petSize, setPetSize] = useState<PetSize>();
+  const [petNote, setPetNote] = useState('');
+  const missingPetSize = pet && !petSize;
   const [cargo, setCargo] = useState(false);
   // Several taxis for the same trip (a group needing more than one car), up to the market's limit.
   const [taxis, setTaxis] = useState(1);
@@ -79,7 +83,7 @@ export default function RideScreen() {
     ...(via.length ? { stops: via.map((x) => ({ lat: x.lat, lng: x.lng, address: x.label })) } : {}),
     conditions: airport ? ['airport_pickup'] : [],
     ...(party === 'std' ? {} : { passengers: Number(party) }),
-    ...(pet ? { has_pet: true } : {}),
+    ...(pet ? { has_pet: true, ...(petSize ? { pet_size: petSize } : {}), ...(petNote.trim() ? { pet_note: petNote.trim() } : {}) } : {}),
     ...(cargo ? { extra_cargo: true } : {}),
     ...(taxis > 1 ? { taxis } : {}),
     ...(contactList.some(Boolean) ? { passenger_contacts: contactList } : {}),
@@ -135,7 +139,7 @@ export default function RideScreen() {
   // The ride under way keeps going and stays in My trips.
   function orderAnother() {
     setTripId(undefined); setGroupIds([]); setDone(undefined); setQuote(undefined); setError(undefined); setDuplicate(false);
-    resetTrip(); setWhen('now'); setAt(firstSlot()); setTaxis(1); setPet(false); setCargo(false); setForOthers(false); setContacts([]); setFresh(true);
+    resetTrip(); setWhen('now'); setAt(firstSlot()); setTaxis(1); setPet(false); setPetSize(undefined); setPetNote(''); setCargo(false); setForOthers(false); setContacts([]); setFresh(true);
   }
 
   // "Reset trip": empty pickup and drop-off and start over.
@@ -207,7 +211,17 @@ export default function RideScreen() {
               <Chip label={s.optionPet} selected={pet} onPress={() => { setPet(!pet); setDone(undefined); }} />
               <Chip label={s.optionCargo} selected={cargo} onPress={() => { setCargo(!cargo); setDone(undefined); }} />
             </View>
-            {pet ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.optionPetHint}</Text> : null}
+            {pet ? (
+              <View style={{ marginTop: 6, gap: 6 }}>
+                <OptionLabel>{s.petSizeTitle}</OptionLabel>
+                <Segmented<PetSize | ''> compact value={petSize ?? ''} onChange={(v) => { if (v) setPetSize(v); setDone(undefined); }}
+                  options={PET_SIZES.map((v) => ({ value: v, label: s.petSizes[v] }))} />
+                {petSize ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.petSizeHints[petSize]}</Text>
+                  : <Text style={{ color: colors.danger, fontSize: 13 }}>{s.petSizeNeeded}</Text>}
+                <Field label={s.petNote} placeholder={s.petNoteHint} value={petNote} onChangeText={setPetNote} maxLength={80} />
+                <Text style={{ color: colors.muted, fontSize: 13 }}>{s.optionPetHint}</Text>
+              </View>
+            ) : null}
             {cargo ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.optionCargoHint}</Text> : null}
           </View>
 
@@ -295,12 +309,12 @@ export default function RideScreen() {
       ) : null}
       {quote ? <QuoteSummary q={quote} /> : null}
       {quote && taxis > 1 ? <Text style={{ color: colors.muted, textAlign: 'center' }}>{`${taxis} × ${fareRange(quote.estimate.total_cents, locale)}`}</Text> : null}
-      {duplicate ? <Button variant="secondary" title={s.duplicateAnyway} onPress={() => confirm(true)} loading={busy} /> : null}
+      {duplicate ? <Button variant="secondary" title={s.duplicateAnyway} onPress={() => confirm(true)} loading={busy} disabled={missingPetSize} /> : null}
 
       {!quote ? (
-        <Button title={s.getQuote} onPress={getQuote} disabled={!req} loading={busy} />
+        <Button title={s.getQuote} onPress={getQuote} disabled={!req || missingPetSize} loading={busy} />
       ) : !done ? (
-        <Button title={when === 'now' ? s.confirmRide : s.bookLater} onPress={() => confirm()} loading={busy} disabled={!!sched?.error || missingPassenger || (!!company?.require_reference && !reference.trim())} />
+        <Button title={when === 'now' ? s.confirmRide : s.bookLater} onPress={() => confirm()} loading={busy} disabled={!!sched?.error || missingPassenger || missingPetSize || (!!company?.require_reference && !reference.trim())} />
       ) : null}
     </Screen>
   );

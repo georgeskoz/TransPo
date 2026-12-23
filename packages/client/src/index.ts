@@ -20,6 +20,8 @@ export * from './inspection';
 import { DemoInspection, type AdminInspectionList, type DriverInspections, type InspectionForm, type InspectionRecord, type InspectionSigned, type InspectionSubmission } from './inspection';
 export * from './cancel-reasons';
 export * from './go-offline';
+export * from './pets';
+import type { PetSize } from './pets';
 export * from './driver-profile';
 import { connectLive, type LiveConnection, type LiveHandlers, type LiveTrip, type LocationFix } from './live';
 import { DemoLive, demoLabel } from './demo-live';
@@ -290,6 +292,9 @@ export interface TripRequest extends QuoteRequest {
   /** Taxi options: offered only to drivers who accept them (same fare). */
   has_pet?: boolean;
   extra_cargo?: boolean;
+  /** With has_pet: its size (drivers choose the largest they take) and what it is ("cat in a carrier"). */
+  pet_size?: PetSize;
+  pet_note?: string;
   /** Promo code (checkPromo first): the discount comes off the charge at the end of a ride paid in the app. */
   promo_code?: string;
   /** Shown to the driver on the offer. */
@@ -686,7 +691,7 @@ export interface AdminTripDetail extends AdminTripRow {
   /** Rider and driver cancels with their reason, oldest first. A driver's cancel can send the trip to another driver. */
   cancellations?: TripCancellation[];
   /** Party size (5+ = large vehicle), late-driver flag (0 on time, 1 late, 2 very late) and pickup times. */
-  pickup_timing?: { passengers: number | null; has_pet?: boolean; extra_cargo?: boolean; delay_level: number; delay_flagged_at: string | null; matched_at: string | null; arrived_at: string | null };
+  pickup_timing?: { passengers: number | null; has_pet?: boolean; extra_cargo?: boolean; pet_size?: PetSize | null; pet_note?: string | null; delay_level: number; delay_flagged_at: string | null; matched_at: string | null; arrived_at: string | null };
 }
 
 export interface TripCancellation {
@@ -990,13 +995,15 @@ export interface DriverProfile {
   /** Preferences: takes rides with a pet / with extra cargo (false = not offered them). */
   accept_pets?: boolean;
   accept_extra_cargo?: boolean;
+  /** Preferences: largest pet taken when accept_pets is on. */
+  max_pet_size?: PetSize;
   /** The driver's photo, set by the office (see mediaUrl); null = none yet. */
   photo_url?: string | null;
 }
 
 /** Minimum customer ratings a driver may pick in Preferences (null = everyone). */
 export const MIN_RIDER_RATING_CHOICES = [4.0, 4.3, 4.5, 4.7] as const;
-export interface DriverPreferences { accept_cash: boolean; min_rider_rating: number | null; accept_pets: boolean; accept_extra_cargo: boolean }
+export interface DriverPreferences { accept_cash: boolean; min_rider_rating: number | null; accept_pets: boolean; accept_extra_cargo: boolean; max_pet_size: PetSize }
 
 export type DriverAccountStatus = 'pending_review' | 'approved' | 'suspended';
 
@@ -1733,7 +1740,7 @@ export function createClient(opts: ClientOptions = {}) {
     },
     /** Driver: Preferences (accept cash, minimum customer rating, pets, extra cargo). Only the fields given change. */
     setPreferences(p: Partial<DriverPreferences>): Promise<DriverPreferences> {
-      if (demo) { Object.assign(demoDriver, p); return Promise.resolve({ accept_cash: demoDriver.accept_cash ?? true, min_rider_rating: demoDriver.min_rider_rating ?? null, accept_pets: demoDriver.accept_pets ?? true, accept_extra_cargo: demoDriver.accept_extra_cargo ?? true }); }
+      if (demo) { Object.assign(demoDriver, p); return Promise.resolve({ accept_cash: demoDriver.accept_cash ?? true, min_rider_rating: demoDriver.min_rider_rating ?? null, accept_pets: demoDriver.accept_pets ?? true, accept_extra_cargo: demoDriver.accept_extra_cargo ?? true, max_pet_size: demoDriver.max_pet_size ?? 'large' }); }
       return call('/v1/drivers/me/preferences', { method: 'PUT', body: JSON.stringify(p) });
     },
     /** Driver: home address (Menu > Settings). */
