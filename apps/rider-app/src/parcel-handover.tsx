@@ -9,13 +9,15 @@ import { useApp } from './app-context';
  * in it is prohibited. The courier sees the answer on their screen and photographs the package.
  */
 export function ParcelHandover({ trip }: { trip: LiveTrip }) {
-  const { s, api, locale } = useApp();
+  const { s, api, account, locale } = useApp();
   const h = s.handover;
   const [contents, setContents] = useState('');
   const [agreed, setAgreed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const p = trip.parcel!;
+  // "Receive a package": the customer is the recipient, and someone else hands it over at the pickup.
+  const receiving = !!p.recipient_name && p.recipient_name.trim() === account?.full_name?.trim();
   const confirmed = !!p.sender_confirmed_at;
 
   async function confirm() {
@@ -26,8 +28,8 @@ export function ParcelHandover({ trip }: { trip: LiveTrip }) {
 
   return (
     <View style={{ backgroundColor: colors.bg, borderRadius: 12, padding: 12, gap: 10 }}>
-      <Text style={{ fontSize: 18, fontWeight: '800' }}>📦 {trip.status === 'arrived' ? h.giveNow : h.ready}</Text>
-      {confirmed ? <Banner text={`✓ ${h.confirmed}`} /> : <Text>{h.intro}</Text>}
+      <Text style={{ fontSize: 18, fontWeight: '800' }}>📦 {receiving ? h.readyOther : trip.status === 'arrived' ? h.giveNow : h.ready}</Text>
+      {confirmed ? <Banner text={`✓ ${receiving ? h.confirmedOther : h.confirmed}`} /> : <Text>{receiving ? h.introOther : h.intro}</Text>}
       <View>
         <Row label={s.size} value={{ small: s.small, medium: s.medium, large: s.large }[p.size]} />
         {p.weight_kg ? <Row label={h.weight} value={`${p.weight_kg.toLocaleString(locale === 'fr' ? 'fr-CA' : 'en-CA')} kg`} /> : null}

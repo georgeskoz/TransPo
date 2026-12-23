@@ -45,8 +45,10 @@ export async function addressAt(geo: GeoProvider, at: LatLng, locale: 'fr' | 'en
  * What the rider typed stays in the field when the keyboard closes (with its suggestions under
  * it) until they pick a place; the return key picks the first suggestion.
  */
-export function AddressField({ label, value, near, active, onFocus, onPick, onError, extra, onRemove }: {
+export function AddressField({ label, value, near, active, onFocus, onPick, onError, extra, onRemove, autoFocus }: {
   label: string; value?: Place; near?: LatLng; active: boolean;
+  /** Open the keyboard on this field when the screen opens. */
+  autoFocus?: boolean;
   /** Stop fields: "✕" removes the stop. */
   onRemove?: () => void;
   onFocus: () => void; onPick: (p: GeoPlace) => Promise<void>; onError: (m?: string) => void; extra?: React.ReactNode;
@@ -100,6 +102,7 @@ export function AddressField({ label, value, near, active, onFocus, onPick, onEr
           onChangeText={(t) => { setText(t); setDirty(true); }}
           onSubmitEditing={() => { if (rows[0]) void choose(rows[0]); }}
           returnKeyType="search"
+          autoFocus={autoFocus}
           autoCorrect={false}
           accessibilityLabel={label}
           style={{ flex: 1, paddingVertical: 12, fontSize: 16, color: colors.ink }}
@@ -145,17 +148,21 @@ export function AddressField({ label, value, near, active, onFocus, onPick, onEr
  * location, tap-to-place on the map, and a driving-route preview. Every place is tagged with
  * its jurisdiction (Gatineau/QC or Ottawa/ON); places outside the service area are refused.
  */
-export function TripPlanner({ from, to, onFrom, onTo, onReset, stops, onStops, maxStops = 0 }: {
+export function TripPlanner({ from, to, onFrom, onTo, onReset, stops, onStops, maxStops = 0, onRoute, here }: {
   from?: Place; to?: Place; onFrom: (p: Place) => void; onTo: (p: Place) => void;
   /** Taxi stops between pickup and drop-off (leave out for no stops, e.g. packages). */
   stops?: StopSlot[]; onStops?: (s: StopSlot[]) => void;
   /** How many stops the market allows (0 = no "Add a stop"). */
   maxStops?: number;
+  /** The route's total (length, duration) each time it is known; undefined while it is not. */
+  onRoute?: (r?: RoutePreview) => void;
+  /** Fill this end with the phone's position when the screen opens, and start typing in the other one. */
+  here?: 'from' | 'to';
   /** "Reset trip": the parent empties pickup and drop-off. */
   onReset?: () => void;
 }) {
   const { geo, s, locale } = useApp();
-  const [active, setActive] = useState<End>(from ? 'to' : 'from');
+  const [active, setActive] = useState<End>(from || here === 'from' ? 'to' : 'from');
   const [picking, setPicking] = useState(false);
   const [route, setRoute] = useState<RoutePreview>();
   const [routeBusy, setRouteBusy] = useState(false);
@@ -168,6 +175,24 @@ export function TripPlanner({ from, to, onFrom, onTo, onReset, stops, onStops, m
     Keyboard.dismiss();
     onReset?.();
   }
+
+  const routeCb = useRef(onRoute);
+  routeCb.current = onRoute;
+  useEffect(() => { routeCb.current?.(route); }, [route]);
+
+  // The end where the rider is: filled quietly (no message when the position is off or outside the area),
+  // and never over a place the rider picked in the meantime.
+  const picked = useRef({ from, to });
+  picked.current = { from, to };
+  useEffect(() => {
+    if (!here || picked.current[here]) return;
+    let gone = false;
+    currentPlace().then((g) => {
+      const p = g && toPlace(g);
+      if (p && !gone && !picked.current[here]) (here === 'from' ? onFrom : onTo)(p);
+    }).catch(() => undefined);
+    return () => { gone = true; };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const via = filledStops(stops ?? []);
   const viaKey = via.map((x) => `${x.lat},${x.lng}`).join('|');
@@ -211,25 +236,37 @@ export function TripPlanner({ from, to, onFrom, onTo, onReset, stops, onStops, m
     setPicking(false);
   }
 
-  async function myLocation() {
+  /** Where the phone is, with its street address; undefined when the rider refuses the position. */
+  async function currentPlace(): Promise<GeoPlace | undefined> {
+    const perm = await Location.requestForegroundPermissionsAsync();
+    if (!perm.granted) return undefined;
+    const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
+    return addressAt(geo, { lat: pos.coords.latitude, lng: pos.coords.longitude }, locale, s.myLocation);
+  }
+
+  async function myLocation(end: 'from' | 'to') {
     try {
-      const perm = await Location.requestForegroundPermissionsAsync();
-      if (!perm.granted) { setError(s.locationDenied); return; }
-      const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-      const at = { lat: pos.coords.latitude, lng: pos.coords.longitude };
-      await set('from', await addressAt(geo, at, locale, s.myLocation));
+      const g = await currentPlace();
+      if (!g) { setError(s.locationDenied); return; }
+      await set(end, g);
     } catch { setError(s.locationDenied); }
   }
 
+  const myPlace = (end: 'from' | 'to') => <View style={{ width: '48.5%' }}><Chip label={`📍 ${s.myLocation}`} onPress={() => myLocation(end)} /></View>;
+  const field = (end: 'from' | 'to') => (
+    <AddressField key={`${end}${gen}`} label={end === 'from' ? s.from : s.to} value={end === 'from' ? from : to} near={end === 'from' ? to : from}
+      active={active === end} autoFocus={!!here && here !== end && gen === 0} onFocus={() => setActive(end)} onPick={(g) => set(end, g)} onError={setError}
+      extra={end === 'from' || here ? myPlace(end) : undefined} />
+  );
+
   return (
     <View style={{ gap: 12 }}>
-      <AddressField key={`from${gen}`} label={s.from} value={from} near={to} active={active === 'from'} onFocus={() => setActive('from')} onPick={(g) => set('from', g)} onError={setError}
-        extra={<View style={{ width: '48.5%' }}><Chip label={`📍 ${s.myLocation}`} onPress={myLocation} /></View>} />
+      {field('from')}
       {(stops ?? []).map((x, i) => (
         <AddressField key={`${x.key}-${gen}`} label={s.stopN(i + 1)} value={x.place} near={from} active={active === i}
           onFocus={() => setActive(i)} onPick={(g) => set(i, g)} onError={setError} onRemove={() => removeStop(i)} />
       ))}
-      <AddressField key={`to${gen}`} label={s.to} value={to} near={from} active={active === 'to'} onFocus={() => setActive('to')} onPick={(g) => set('to', g)} onError={setError} />
+      {field('to')}
       {onStops && maxStops > 0 && from && to ? (
         stops && stops.length >= maxStops
           ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.maxStops(maxStops)}</Text>

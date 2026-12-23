@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Linking, Share, Switch, Text, View } from 'react-native';
+import { Linking, Pressable, Share, Switch, Text, View } from 'react-native';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { Banner, Button, Card, Chip, Field, Label, Screen, colors } from '@transpo/ui';
 import { errorText, money, type ParcelSize, type Place, type PromoInfo, type ProofRequired, type QuoteResponse, type Trip } from '@transpo/client';
+import { CourierHome, type CourierStart } from '@/src/courier-home';
 import { useApp } from '@/src/app-context';
 import { bookTrip } from '@/src/book';
 import { TripTracker } from '@/src/trip-tracker';
@@ -13,7 +15,9 @@ const PHONE = /^\+?1?[\s-]?\(?\d{3}\)?[\s-]?\d{3}[\s-]?\d{4}$/;
 const MAX_KG = 50;
 
 export default function PackageScreen() {
-  const { s, api, addTrip, locale, brandAt } = useApp();
+  const { s, api, account, addTrip, locale, brandAt } = useApp();
+  /** Send or receive, chosen on the courier home; undefined = the home is showing. */
+  const [kind, setKind] = useState<CourierStart['kind']>();
   const [from, setFrom] = useState<Place>();
   const [to, setTo] = useState<Place>();
   const [size, setSize] = useState<ParcelSize>('small');
@@ -42,6 +46,16 @@ export default function PackageScreen() {
   const phoneOk = PHONE.test(phone.trim());
   const ready = !!from && !!to && weightOk && name.trim().length > 1 && phoneOk;
   const tierLabel = (t: ParcelSize) => ({ small: s.small, medium: s.medium, large: s.large })[t];
+
+  /** From the courier home: an empty form, with what the choice already tells us filled in. */
+  function start(x: CourierStart) {
+    setFrom(undefined); setTo(undefined); setError(undefined); setPromo(undefined); setTrackingUrl(undefined);
+    setSize(x.size ?? 'small'); setWeight(x.size === 'medium' ? '5' : '1'); setExpress(false); setProof('pin');
+    setPickupNotes(x.note ?? ''); setDropoffNotes('');
+    // Receiving: the parcel comes to the person ordering.
+    setName(x.kind === 'receive' ? account?.full_name ?? '' : ''); setPhone(x.kind === 'receive' ? account?.phone ?? '' : '');
+    setKind(x.kind);
+  }
 
   async function getQuote() {
     if (!from || !to) return;
@@ -92,11 +106,26 @@ export default function PackageScreen() {
   const tier = quote?.parcel_tier;
   const surge = quote?.estimate.surge_multiplier ?? 1;
 
+  if (!kind) {
+    return (
+      <Screen key="home">
+        {api.demo ? <Banner text={s.demoMode} /> : null}
+        <CourierHome onStart={start} />
+      </Screen>
+    );
+  }
+
   return (
-    <Screen>
+    <Screen key="form">
       {api.demo ? <Banner text={s.demoMode} /> : null}
+      {/* Once booked, no way back by accident: the delivery PIN is only shown here. */}
+      <Pressable disabled={!!booked} onPress={() => setKind(undefined)} accessibilityRole="button" accessibilityLabel={s.goBack} hitSlop={8}
+        style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 }}>
+        {booked ? null : <Ionicons name="arrow-back" size={24} color={colors.ink} />}
+        <Text style={{ fontSize: 20, fontWeight: '800', color: colors.ink }}>{kind === 'send' ? s.courier.sendTitle : s.courier.receiveTitle}</Text>
+      </Pressable>
       <Card>
-        <TripPlanner from={from} to={to} onFrom={setFrom} onTo={setTo} onReset={() => { setFrom(undefined); setTo(undefined); setError(undefined); }} />
+        <TripPlanner here={kind === 'send' ? 'from' : 'to'} from={from} to={to} onFrom={setFrom} onTo={setTo} onReset={() => { setFrom(undefined); setTo(undefined); setError(undefined); }} />
       </Card>
 
       <Card>
@@ -159,7 +188,9 @@ export default function PackageScreen() {
         <Button title={s.getQuote} onPress={getQuote} disabled={!ready} loading={busy} />
       ) : !booked ? (
         <Button title={s.confirmPackage} onPress={confirm} loading={busy} />
-      ) : null}
+      ) : (
+        <Button variant="secondary" title={s.courier.another} onPress={() => setKind(undefined)} />
+      )}
     </Screen>
   );
 }
