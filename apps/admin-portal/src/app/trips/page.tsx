@@ -3,6 +3,7 @@ import { Suspense, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { driverNumber, errorText, money, type AdminTripDetail, type AdminTripRow, type AdminTripSearch } from "@transpo/client";
+import { ReasonPills } from "../ratings/rating-cell";
 import { adminClient } from "../api";
 import { DispatchCard } from "./dispatch";
 import { tag, useLang } from "../i18n";
@@ -175,8 +176,8 @@ function TripPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
         <p><Link href={`/payments?trip=${t.id}`}>{x.paymentLink}</Link></p>
         {t.status === "completed" ? (
           <p className="sub">
-            {tt.ratings.ofDriver} {t.ratings?.of_driver ? `${t.ratings.of_driver.stars} ★${t.ratings.of_driver.comment ? ` ${tt.drivers.quoted(t.ratings.of_driver.comment)}` : ""}` : tt.ratings.notRated}<br />
-            {tt.ratings.ofRider} {t.ratings?.of_rider ? `${t.ratings.of_rider.stars} ★${t.ratings.of_rider.comment ? ` ${tt.drivers.quoted(t.ratings.of_rider.comment)}` : ""}` : tt.ratings.notRated}
+            {tt.ratings.ofDriver} {t.ratings?.of_driver ? `${t.ratings.of_driver.stars} ★${t.ratings.of_driver.comment ? ` ${tt.drivers.quoted(t.ratings.of_driver.comment)}` : ""}` : tt.ratings.notRated} <ReasonPills reasons={t.ratings?.of_driver?.reasons} /><br />
+            {tt.ratings.ofRider} {t.ratings?.of_rider ? `${t.ratings.of_rider.stars} ★${t.ratings.of_rider.comment ? ` ${tt.drivers.quoted(t.ratings.of_rider.comment)}` : ""}` : tt.ratings.notRated} <ReasonPills reasons={t.ratings?.of_rider?.reasons} />
           </p>
         ) : null}
       </div>

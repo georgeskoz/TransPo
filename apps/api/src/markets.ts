@@ -103,7 +103,7 @@ const TariffBody = z.object({
   reason: Reason,
 });
 
-type Area = 'market' | 'platform_fee' | 'brand' | 'receipt' | 'tax' | 'operator' | 'tariff' | 'driver_tax' | 'parcel' | 'inspection' | 'rider_alerts' | 'dispatch' | 'pickup_rules' | 'scheduling';
+type Area = 'market' | 'platform_fee' | 'brand' | 'receipt' | 'tax' | 'operator' | 'tariff' | 'driver_tax' | 'parcel' | 'inspection' | 'rider_alerts' | 'dispatch' | 'pickup_rules' | 'scheduling' | 'rating_reasons';
 type Db = pg.Pool | pg.PoolClient;
 
 /** One line in the settings log: who changed what, from what, to what, and why. */

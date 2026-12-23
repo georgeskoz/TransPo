@@ -42,7 +42,7 @@ describe.skipIf(!url)('ratings both ways (PostGIS)', () => {
     const res = await app.inject({ method: 'POST', url: '/v1/auth/otp/verify', payload: { challenge_id, code: dev_code } });
     return `Bearer ${res.json().access_token}`;
   }
-  const call = (method: 'GET' | 'POST', path: string, auth: string, payload?: object) => app.inject({ method, url: path, headers: { authorization: auth }, payload });
+  const call = (method: 'GET' | 'POST' | 'PUT', path: string, auth: string, payload?: object) => app.inject({ method, url: path, headers: { authorization: auth }, payload });
 
   async function cleanup() {
     const trips = [TRIP, OPEN_TRIP, OTHER_TRIP, ...[0, 1, 2, 3, 4, 5].map(PAST)];
@@ -146,6 +146,63 @@ describe.skipIf(!url)('ratings both ways (PostGIS)', () => {
     const profile = (await call('GET', `/v1/admin/drivers/${DRIVER}`, h.admin)).json();
     expect(profile.rating).toMatchObject({ average: 5, count: 1, average_recent: 5, low: false });
     expect(profile.rating.recent).toBeUndefined();
+  });
+
+  it('offers each side its own reasons, copies the wording, and ignores them at 5 stars', async () => {
+    const forRider = (await call('GET', '/v1/rating-reasons', h.rider)).json().reasons;
+    const forDriver = (await call('GET', '/v1/rating-reasons', h.driver)).json().reasons;
+    expect(forRider.map((r: any) => r.en)).toEqual(['Late', 'Driving', 'Car not clean', 'Behaviour', 'Route', 'Other']);
+    expect(forDriver.map((r: any) => r.en)).toEqual(['Made me wait', 'Behaviour', 'Left a mess', 'Wrong address', 'Payment problem', 'Other']);
+    expect((await call('GET', '/v1/rating-reasons', h.admin)).statusCode).toBe(403);
+
+    // The ride history offers the rating for 14 days, then shows the stars given.
+    const mine = async (id: string) => (await call('GET', '/v1/me/trips?limit=100', h.rider)).json().trips.find((t: any) => t.id === id);
+    expect(await mine(PAST(0))).toMatchObject({ my_stars: null, can_rate: true });
+    // A driver's reason sent by a rider is dropped; the rating still counts.
+    const r = await call('POST', `/v1/trips/${PAST(0)}/rating`, h.rider, { stars: 3, reasons: [forRider[2].id, forRider[0].id, forDriver[0].id] });
+    expect(r.statusCode).toBe(201);
+    expect(r.json().reasons).toEqual([{ fr: 'En retard', en: 'Late' }, { fr: 'Véhicule pas propre', en: 'Car not clean' }]);
+    expect(await mine(PAST(0))).toMatchObject({ my_stars: 3, can_rate: false });
+    expect((await call('POST', `/v1/trips/${PAST(1)}/rating`, h.rider, { stars: 5, reasons: [forRider[0].id] })).json().reasons).toEqual([]);
+
+    const recent = async (stars: string) => (await call('GET', `/v1/admin/ratings?stars=${stars}`, h.admin)).json().recent.filter((x: any) => x.driver_id === DRIVER && x.rated === 'driver');
+    expect(await recent('all')).toMatchObject([{ trip_id: PAST(0), stars: 3, reasons: [{ en: 'Late' }, { en: 'Car not clean' }] }]);
+    expect(await recent('mid')).toHaveLength(1);
+    expect(await recent('low')).toHaveLength(0);
+    expect((await call('GET', `/v1/admin/drivers/${DRIVER}`, h.admin)).json().rating.comments).toMatchObject([{ trip_id: PAST(0), comment: null, reasons: [{ en: 'Late' }, { en: 'Car not clean' }] }]);
+  });
+
+  it('lets admins edit the lists: rename, reorder, add, remove', async () => {
+    const list = async () => (await call('GET', '/v1/admin/rating-reasons', h.admin)).json().driver as { id: string; fr: string; en: string }[];
+    const put = (reasons: object[], who = h.admin, side = 'driver') => call('PUT', `/v1/admin/rating-reasons/${side}`, who, { reasons });
+    const start = await list();
+    try {
+      const next = [{ ...start[1]!, en: 'Unsafe driving' }, start[0]!, { fr: 'Musique trop forte', en: 'Music too loud' }];
+      const r = await put(next);
+      expect(r.statusCode).toBe(200);
+      expect((await call('GET', '/v1/rating-reasons', h.rider)).json().reasons.map((x: any) => x.en)).toEqual(['Unsafe driving', 'Late', 'Music too loud']);
+      const log = (await call('GET', '/v1/admin/settings/changes?area=rating_reasons&limit=1', h.admin)).json().changes[0];
+      expect(log).toMatchObject({ target: 'driver', after: [{ en: 'Unsafe driving' }, { en: 'Late' }, { en: 'Music too loud' }] });
+      // A phone that still shows a removed reason can send it; past ratings keep their wording.
+      const late = await call('POST', `/v1/trips/${PAST(2)}/rating`, h.rider, { stars: 4, reasons: [start[2]!.id] });
+      expect(late.json().reasons).toEqual([{ fr: 'Véhicule pas propre', en: 'Car not clean' }]);
+
+      expect((await put([{ fr: 'Sans anglais', en: ' ' }])).json().error).toBe('invalid_rating_reasons');
+      expect((await put([start[0]!, start[0]!])).json().error).toBe('invalid_rating_reasons');
+      expect((await put([start[0]!], h.admin, 'customer')).json().error).toBe('invalid_rating_reasons'); // other list's reason
+      expect((await put(Array.from({ length: 13 }, () => ({ fr: 'x', en: 'x' })))).statusCode).toBe(400);
+      expect((await put([], h.rider)).statusCode).toBe(403);
+      await db.query(`UPDATE staff_members SET staff_role = 'reviewer' WHERE user_id = $1`, [U.admin]);
+      const reviewer = `Bearer ${(await staffLogin(app, db, EMAIL)).json().access_token}`;
+      expect((await put([], reviewer)).json().error).toBe('settings_admin_only');
+      expect((await call('GET', '/v1/admin/rating-reasons', reviewer)).statusCode).toBe(200);
+    } finally {
+      await db.query(`UPDATE staff_members SET staff_role = 'super_admin' WHERE user_id = $1`, [U.admin]);
+      await put(start);
+      await db.query(`DELETE FROM rating_reasons WHERE rated = 'driver' AND NOT active`);
+      await db.query(`DELETE FROM settings_changes WHERE area = 'rating_reasons'`);
+    }
+    expect(await list()).toEqual(start);
   });
 
   it('is for staff only', async () => {

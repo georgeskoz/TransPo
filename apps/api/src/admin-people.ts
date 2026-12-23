@@ -134,7 +134,7 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool; p
                 count(*) FILTER (WHERE created_at > now() - interval '30 days')::int AS count_30d,
                 (SELECT coalesce(jsonb_object_agg(stars, n), '{}') FROM (SELECT stars, count(*)::int AS n FROM trip_ratings WHERE driver_id = $1 GROUP BY stars) x) AS by_stars,
                 (SELECT coalesce(jsonb_agg(c ORDER BY c.created_at DESC), '[]') FROM (
-                   SELECT trip_id, stars, comment, created_at FROM trip_ratings WHERE driver_id = $1 AND comment IS NOT NULL ORDER BY created_at DESC LIMIT 10) c) AS comments,
+                   SELECT trip_id, stars, comment, reasons, created_at FROM trip_ratings WHERE driver_id = $1 AND (comment IS NOT NULL OR reasons <> '[]') ORDER BY created_at DESC LIMIT 10) c) AS comments,
                 ${driverRatingSql('$1::uuid')} AS recent
            FROM trip_ratings WHERE driver_id = $1`, [id]),
       db.query(

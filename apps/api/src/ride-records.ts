@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
 import { requireAuth, requireDriver, requireRole } from './auth';
+import { RATING_DAYS } from './ratings';
 
 /**
  * Ride records and reports (Mr. Kozah 2026-12-21):
@@ -51,6 +52,10 @@ export function registerRideRecords(app: FastifyInstance, deps: { db: pg.Pool })
                 CASE WHEN t.driver_id IS NOT NULL THEN jsonb_build_object(
                   'name', ${shortNameSql('du.full_name')}, 'number', d.fleet_number,
                   'vehicle', CASE WHEN v.id IS NOT NULL THEN jsonb_build_object('make', v.make, 'model', v.model, 'colour', v.colour, 'plate', v.plate) END) END AS driver,
+                (SELECT stars FROM trip_ratings r WHERE r.trip_id = t.id) AS my_stars,
+                -- Same rule as POST /v1/trips/:id/rating.
+                (t.status = 'completed' AND t.driver_id IS NOT NULL AND t.completed_at > now() - interval '${RATING_DAYS} days'
+                  AND NOT EXISTS (SELECT 1 FROM trip_ratings r WHERE r.trip_id = t.id)) AS can_rate,
                 ${lastReportSql('rider')} AS report
            FROM trips t LEFT JOIN drivers d ON d.id = t.driver_id LEFT JOIN users du ON du.id = d.user_id
            LEFT JOIN vehicles v ON v.id = COALESCE(t.vehicle_id, d.current_vehicle_id)

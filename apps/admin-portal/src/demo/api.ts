@@ -4,6 +4,7 @@
  * driver, edit a fee, refund) last until the page is reloaded.
  */
 import type { AdminTripReport, AdminDriverProfile, AdminOperators, OperatorSettings, AdminTripPayments, OpsReport, PlatformFeeReport, QuebecBillingStatus, QuebecReport, QuebecReportKind, Receipt } from "@transpo/client";
+import { DEMO_RATING_REASONS, type RatedSide, type RatingReason } from "@transpo/client";
 import { DEMO_STRIPE_ACCOUNTS, accountingRoute } from "./accounting";
 import { inspectionRoute } from "./inspections";
 import { changes, drivers, markets, permitPicture, permits, riders, STAFF_NAME, tariffs, trips, vehicles, type DemoTrip } from "./data";
@@ -27,6 +28,9 @@ const ok = (body: unknown, status = 200) => new Response(JSON.stringify(body), {
 const fail = (status: number, error: string, extra: Json = {}) => ok({ error, ...extra }, status);
 const later = () => new Promise((r) => setTimeout(r, 120 + Math.random() * 180));
 
+/** Reasons under 5 stars, as edited in the demo. */
+const demoReasons: Record<RatedSide, RatingReason[]> = { ...DEMO_RATING_REASONS };
+const someReasons = (side: RatedSide, ...at: number[]) => at.flatMap((i) => (demoReasons[side][i] ? [{ fr: demoReasons[side][i]!.fr, en: demoReasons[side][i]!.en }] : []));
 /** Driver photos added in demo mode. */
 const demoPhotos = new Map<string, string | null>();
 /** Ride reports, from the latest finished trips. */
@@ -633,16 +637,26 @@ async function route(method: string, url: URL, body: Json): Promise<Response> {
     demoPhotos.set(m[1]!, url);
     return ok({ photo_url: url });
   }
+  if (p === "/v1/admin/rating-reasons") return ok({ ...demoReasons, max: 12 });
+  if ((m = /^\/v1\/admin\/rating-reasons\/(driver|customer)$/.exec(p)) && method === "PUT") {
+    const side = m[1] as RatedSide;
+    const words = (l: RatingReason[]) => l.map(({ fr, en }) => ({ fr, en }));
+    const before = words(demoReasons[side]);
+    demoReasons[side] = (body.reasons as RatingReason[]).map((r, i) => ({ id: r.id ?? `demo-${Date.now()}-${i}`, fr: r.fr, en: r.en }));
+    changes.unshift({ id: `c-${Date.now()}`, changed_at: new Date().toISOString(), changed_by: "demo-staff", changed_by_name: STAFF_NAME, area: "rating_reasons", target: side, before, after: words(demoReasons[side]), reason: null });
+    return ok({ reasons: demoReasons[side] });
+  }
   if (p === "/v1/admin/ratings") {
+    const [min, max] = q.get("stars") === "low" ? [1, 2] : q.get("stars") === "mid" ? [3, 4] : [1, 4];
     const lowDrivers = drivers.map((d) => ({ d, r: driverRating(d) })).filter((x) => x.r.low)
       .map(({ d, r }) => ({ id: d.id, full_name: d.full_name, phone: d.phone, status: d.status, average: r.average!, count: r.count, window_count: Math.min(50, r.count), low_count: driverRated(d).filter((x) => x.stars <= 2).length }));
     const lowRiders = riders.map((x, i) => ({ x, r: riderRating(i) })).filter((y) => y.r.low && !y.x.deleted_at)
       .map(({ x, r }) => ({ id: x.id, full_name: x.full_name, phone: x.phone, disabled_at: disabledUsers.get(x.id) ?? x.disabled_at, average: r.average!, count: r.count, window_count: Math.min(50, r.count), low_count: 2 }));
     const done = trips.filter((t) => t.status === "completed" && t.driver_id);
     const recent = [
-      ...done.slice(0, 40).flatMap((t) => { const d = drivers.find((x) => x.id === t.driver_id)!; const st = driverRated(d).find((r) => r.t.id === t.id)?.stars ?? 5; return st <= 2 ? [{ rated: "driver" as const, t, stars: st, comment: "Conduite brusque, n’a pas aidé avec les bagages." }] : []; }),
-      ...done.slice(0, 3).map((t, i) => ({ rated: "rider" as const, t, stars: i === 0 ? 1 : 2, comment: i === 0 ? "Client impoli, a claqué la porte." : i === 1 ? "A fait attendre 10 minutes." : null })),
-    ].slice(0, 12).map(({ rated, t, stars, comment }) => ({ rated, trip_id: t.id, stars, comment, created_at: t.completed_at ?? t.requested_at, driver_id: t.driver_id!, rider_id: t.rider_id, driver_name: t.driver_name, rider_name: t.rider_name }))
+      ...done.slice(0, 40).flatMap((t) => { const d = drivers.find((x) => x.id === t.driver_id)!; const st = driverRated(d).find((r) => r.t.id === t.id)?.stars ?? 5; return st < 5 ? [{ rated: "driver" as const, t, stars: st, reasons: st <= 2 ? someReasons("driver", 1, 3) : someReasons("driver", 0), comment: st <= 2 ? "Conduite brusque, n’a pas aidé avec les bagages." : null }] : []; }),
+      ...done.slice(0, 3).map((t, i) => ({ rated: "rider" as const, t, stars: i === 0 ? 1 : 2, reasons: i === 0 ? someReasons("customer", 1) : someReasons("customer", 0), comment: i === 0 ? "Client impoli, a claqué la porte." : i === 1 ? "A fait attendre 10 minutes." : null })),
+    ].filter((r) => r.stars >= min! && r.stars <= max!).map(({ rated, t, stars, reasons, comment }) => ({ rated, trip_id: t.id, stars, reasons, comment, created_at: t.completed_at ?? t.requested_at, driver_id: t.driver_id!, rider_id: t.rider_id, driver_name: t.driver_name, rider_name: t.rider_name }))
       .sort((a, b) => b.created_at.localeCompare(a.created_at));
     return ok({ rules: { showAfter: 3, window: 50, lowAverage: 4, lowMinCount: 5 }, drivers: lowDrivers, riders: lowRiders, recent });
   }
