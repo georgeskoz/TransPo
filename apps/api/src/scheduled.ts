@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { MAX_SEATS, dispatchAt, fitsParty, scheduleError, schedulingRules, seatsNeeded } from '@transpo/dispatch';
 import { requireRole } from './auth';
 import type { LiveHub } from './live/hub';
-import { matchedSql, type Dispatcher } from './live/dispatcher';
+import { matchedSql, parcelLoad, type Dispatcher } from './live/dispatcher';
 import type { Notifier } from './push';
 import type { PaymentsService } from './payments/service';
 
@@ -205,7 +205,7 @@ export function registerScheduled(app: FastifyInstance, deps: {
         await dispatcher.applyDispatchCharge(row, await hub.location(pre));
         await hub.attachTrip(pre, {
           id, customer_id: row.customer_id, service_type: row.service_type, status: 'matched',
-          pickup: { lat: row.pickup_lat, lng: row.pickup_lng }, dropoff: { lat: row.dropoff_lat, lng: row.dropoff_lng }, parcel_size: row.parcel_size,
+          pickup: { lat: row.pickup_lat, lng: row.pickup_lng }, dropoff: { lat: row.dropoff_lat, lng: row.dropoff_lng }, ...parcelLoad(row),
         });
         await dispatcher.publish((await dispatcher.trip(id))!);
         notifier?.scheduled('driver', { ...claimed, driver_id: pre }, new Date(claimed.scheduled_for));

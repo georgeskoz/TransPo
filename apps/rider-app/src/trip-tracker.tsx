@@ -125,6 +125,10 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
         </Text>
       ) : null}
       {etaMin != null && (status === 'in_progress' || status === 'picked_up') ? <Text style={{ color: colors.muted }}>{s.atDestinationIn} {etaMin} {s.minutes}</Text> : null}
+      {trip?.parcel && (status === 'matched' || status === 'picked_up') ? (
+        // Shared run: why the courier may be driving elsewhere, and that the minutes are no promise.
+        <Text style={{ color: colors.muted }}>{trip.stops_before ? `${s.timing.stopsBefore(trip.stops_before)} ` : ''}{s.timing.estimate}</Text>
+      ) : null}
       {trip?.parcel && (status === 'matched' || status === 'arrived') ? <ParcelHandover trip={trip} /> : null}
       {trip?.parcel && (status === 'picked_up' || status === 'completed') ? <ParcelConfirmations key={status} tripId={id} /> : null}
       {trip?.driver_id && ON_THE_ROAD.includes(status) ? (

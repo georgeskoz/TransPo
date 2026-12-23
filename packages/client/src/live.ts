@@ -9,6 +9,9 @@ export type TripStatus = Trip['status'];
 /** A stop on the way, between pickup and drop-off. */
 export interface TripStop { lat: number; lng: number; address: string | null }
 
+/** Courier: one stop of their run of parcels, in the order to do them. */
+export interface RouteStop { trip_id: string; kind: 'pickup' | 'dropoff' }
+
 export interface LiveTrip {
   id: string;
   service_type: ServiceType;
@@ -34,6 +37,9 @@ export interface LiveTrip {
     is_express: boolean;
     heavy?: boolean;
     weight_kg?: number;
+    /** Boxes in this delivery, and the code written on each ("K7P4 1/3"). Absent from older servers. */
+    boxes?: number;
+    label_code?: string | null;
     recipient_name?: string | null;
     /** What the sender says is inside, once they confirmed the handover. */
     contents?: string | null;
@@ -105,6 +111,8 @@ export interface LiveTrip {
   };
   /** Rider, while the driver is on the way: seconds to the pickup (updated by driver_location messages). */
   eta_sec?: number | null;
+  /** Rider, parcels: other customers' stops the courier makes before this one. Absent = none. */
+  stops_before?: number;
   /** Status unfulfilled: why nobody took it. */
   unfulfilled_reason?: UnfulfilledReason;
 }
@@ -118,13 +126,15 @@ export interface LiveMeter { distance_m: number; wait_seconds: number; fare_cent
 export interface LocationFix extends LatLng { heading?: number | null; speed_kmh?: number | null; accuracy_m?: number | null; timestamp?: number }
 
 export type LiveServerMessage =
-  | { type: 'hello'; role: 'driver' | 'rider'; trips: LiveTrip[] }
+  | { type: 'hello'; role: 'driver' | 'rider'; trips: LiveTrip[]; route?: RouteStop[] }
+  /** Courier: the stops left on their run, next one first (sent whenever it changes). */
+  | { type: 'route'; stops: RouteStop[] }
   /** chained: the driver has a passenger aboard and would take this ride right after that drop-off. */
   /** expires_in_ms: time left when sent, so a phone whose clock differs from the server's still counts the full time. */
   | { type: 'offer'; trip: LiveTrip; eta_sec: number; batched: boolean; chained?: boolean; expires_at: number; expires_in_ms?: number; timeout_sec: number }
   | { type: 'offer_withdrawn'; trip_id: string; reason: 'timeout' | 'trip_cancelled' | 'disconnected' | 'taken' }
   | { type: 'trip'; trip: LiveTrip }
-  | { type: 'driver_location'; trip_id: string; lat: number; lng: number; heading?: number | null; eta_sec: number | null }
+  | { type: 'driver_location'; trip_id: string; lat: number; lng: number; heading?: number | null; eta_sec: number | null; stops_before?: number }
   /** Rider: the running meter of their taxi, a few times a minute while the ride is in progress. */
   | ({ type: 'meter'; trip_id: string } & LiveMeter)
   | { type: 'error'; error: string }
@@ -224,16 +234,16 @@ export function applyTripMessage(trips: LiveTrip[], msg: LiveServerMessage): Liv
     return [...msg.trips.map((t) => ({ ...t, driver_trail: prev.get(t.id)?.driver_trail })), ...trips.filter((t) => !ids.has(t.id))];
   }
   if (msg.type === 'trip') {
-    // queued, dispatch_charge_cents, delay and the no-show clock are only sent while they apply: a message without them clears them.
+    // queued, stops_before, dispatch_charge_cents, delay and the no-show clock are only sent while they apply: a message without them clears them.
     return trips.some((t) => t.id === msg.trip.id) ? trips.map((t) => (t.id === msg.trip.id ? {
-      ...t, ...msg.trip, queued: msg.trip.queued, dispatch_charge_cents: msg.trip.dispatch_charge_cents,
+      ...t, ...msg.trip, queued: msg.trip.queued, stops_before: msg.trip.stops_before, dispatch_charge_cents: msg.trip.dispatch_charge_cents,
       delay: msg.trip.delay, arrived_at: msg.trip.arrived_at, no_show_at: msg.trip.no_show_at, booked: msg.trip.booked,
     } : t)) : [msg.trip, ...trips];
   }
   if (msg.type === 'driver_location') {
     const at = { lat: msg.lat, lng: msg.lng };
     return trips.map((t) => (t.id === msg.trip_id
-      ? { ...t, driver_location: at, driver_heading: msg.heading ?? t.driver_heading ?? null, driver_trail: appendTrail(t.driver_trail ?? [], at), eta_sec: msg.eta_sec ?? t.eta_sec ?? null }
+      ? { ...t, driver_location: at, driver_heading: msg.heading ?? t.driver_heading ?? null, driver_trail: appendTrail(t.driver_trail ?? [], at), eta_sec: msg.eta_sec ?? t.eta_sec ?? null, stops_before: msg.stops_before }
       : t));
   }
   if (msg.type === 'meter') {
@@ -241,6 +251,26 @@ export function applyTripMessage(trips: LiveTrip[], msg: LiveServerMessage): Liv
     return trips.map((t) => (t.id === trip_id ? { ...t, meter } : t));
   }
   return trips;
+}
+
+/** One stop of a courier's run, with its parcel. */
+export interface RunStop extends RouteStop { trip: LiveTrip }
+
+/**
+ * The courier's stops left, next one first: the server's order, limited to parcels still under way.
+ * Stops the server hasn't ordered (yet) come last, a pickup before its drop-off.
+ */
+export function runStops(trips: LiveTrip[], route: RouteStop[] = []): RunStop[] {
+  const key = (s: RouteStop) => `${s.trip_id}:${s.kind}`;
+  const left = new Map<string, RunStop>();
+  for (const trip of trips) {
+    if (trip.service_type !== 'parcel' || !['matched', 'arrived', 'picked_up'].includes(trip.status)) continue;
+    const stops: RouteStop['kind'][] = trip.status === 'picked_up' ? ['dropoff'] : ['pickup', 'dropoff'];
+    for (const kind of stops) left.set(key({ trip_id: trip.id, kind }), { trip_id: trip.id, kind, trip });
+  }
+  const out: RunStop[] = [];
+  for (const s of route) { const hit = left.get(key(s)); if (hit) { out.push(hit); left.delete(key(s)); } }
+  return [...out, ...left.values()];
 }
 
 export const ACTIVE: TripStatus[] = ['requested', 'matched', 'arrived', 'in_progress', 'picked_up'];

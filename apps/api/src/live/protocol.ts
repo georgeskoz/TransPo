@@ -8,6 +8,9 @@ import type { TripStatus } from '@transpo/dispatch';
 /** A stop on the way: the driver lets the rider off or picks something up, then drives on. */
 export interface TripStop { lat: number; lng: number; address: string | null }
 
+/** Courier: one stop of their run, in the order to do them. */
+export interface RouteStop { trip_id: string; kind: 'pickup' | 'dropoff' }
+
 export interface LiveTrip {
   id: string;
   service_type: 'taxi' | 'parcel';
@@ -69,6 +72,9 @@ export interface LiveTrip {
     /** Pickup confirmed by the courier. */
     picked_up_at?: string;
     weight_kg?: number;
+    /** Boxes in this delivery, and the code written on each ("K7P4 1/3"). */
+    boxes?: number;
+    label_code?: string | null;
     recipient_name?: string | null;
     /** Once delivered. */
     pod_method?: 'pin' | 'photo' | null;
@@ -108,18 +114,22 @@ export interface LiveTrip {
   };
   /** Rider, while the driver is on the way: seconds to the pickup (also in every driver_location message). */
   eta_sec?: number | null;
+  /** Rider, parcels: stops the courier makes before this one (other customers' parcels). Absent = none. */
+  stops_before?: number;
   /** Status unfulfilled: why nobody took it (no driver online, none nearby, all busy, nobody answered, area closed). */
   unfulfilled_reason?: 'area_closed' | 'no_drivers_online' | 'no_drivers_nearby' | 'drivers_busy' | 'no_answer';
 }
 
 export type ServerMessage =
-  | { type: 'hello'; role: 'driver' | 'rider'; trips: LiveTrip[] }
+  | { type: 'hello'; role: 'driver' | 'rider'; trips: LiveTrip[]; route?: RouteStop[] }
+  /** Courier: the stops left on their run, next one first (sent whenever it changes). */
+  | { type: 'route'; stops: RouteStop[] }
   /** chained: the driver has a passenger aboard and would take this ride right after that drop-off. */
   /** expires_in_ms: time left when sent, so a phone whose clock differs from the server's still counts the full time. */
   | { type: 'offer'; trip: LiveTrip; eta_sec: number; batched: boolean; chained?: boolean; expires_at: number; expires_in_ms?: number; timeout_sec: number }
   | { type: 'offer_withdrawn'; trip_id: string; reason: 'timeout' | 'trip_cancelled' | 'disconnected' | 'taken' }
   | { type: 'trip'; trip: LiveTrip }
-  | { type: 'driver_location'; trip_id: string; lat: number; lng: number; heading: number | null; eta_sec: number | null }
+  | { type: 'driver_location'; trip_id: string; lat: number; lng: number; heading: number | null; eta_sec: number | null; stops_before?: number }
   /** Rider: the running meter of their taxi, relayed from the driver app (at most every few seconds). */
   | { type: 'meter'; trip_id: string; distance_m: number; wait_seconds: number; fare_cents: number; at: number; paused?: boolean }
   | { type: 'error'; error: string }

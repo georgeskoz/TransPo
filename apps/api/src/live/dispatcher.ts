@@ -1,13 +1,13 @@
 import { passengerStatusText } from '../passenger-texts';
 import type pg from 'pg';
 import {
-  CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, DEFAULT_CONFIG, chainDropoff, haversineM, noShowAllowedAt, offerFleetWide, ringsFor, SEARCH_RADIUS_MIN, SEARCH_RADIUS_MAX, pickupRules, seatsNeeded, fitsParty, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, dispatchParcel, dispatchTaxi, taxiLicensingFromEnv, taxiPermitRules,
+  CHAIN_RADIUS_MAX, CHAIN_RADIUS_MIN, DEFAULT_CONFIG, chainDropoff, haversineM, noShowAllowedAt, offerFleetWide, ringsFor, canCarry, SEARCH_RADIUS_MIN, SEARCH_RADIUS_MAX, pickupRules, seatsNeeded, fitsParty, OFFER_TIMEOUT_MAX, OFFER_TIMEOUT_MIN, dispatchParcel, dispatchTaxi, taxiLicensingFromEnv, taxiPermitRules,
   type DispatchConfig, type DispatchRequest, type DriverState, type TaxiLicensingConfig, type DispatchOutcome, type DriverStateStore,
 } from '@transpo/dispatch';
 import { allPermitsVerified } from '@transpo/onboarding';
 import type { Repo } from '../repo';
 import { bundledSchema } from '../schemas';
-import { SIZE_UNITS, VEHICLE_CAPACITY, type DriverProfileState, type LiveHub } from './hub';
+import { VEHICLE_CAPACITY, type DriverProfileState, type LiveHub } from './hub';
 
 /** Price line code of the out-of-city dispatch charge (labels in packages/pricing/src/labels.ts). */
 export const OUT_OF_CITY_CODE = 'OUT_OF_CITY_DISPATCH';
@@ -30,6 +30,7 @@ const DISPATCH_LEASE_MS = 20 * 60_000;
 /** Onboarding form chains whose permits a test driver gets (Quebec, Ottawa; TAXI_CLOSED_AREAS still applies). */
 const TEST_DRIVER_MARKETS = [['CA-QC', 'CA'], ['CA-ON-OTTAWA', 'CA-ON', 'CA']];
 import type { LiveTrip } from './protocol';
+import { parcelUnits } from '@transpo/pricing';
 import { driverRatingSql, publicRating, riderRatingSql } from '../ratings';
 import { shortNameSql } from '../ride-records';
 
@@ -79,6 +80,8 @@ export interface TripRow {
   pickup_instructions: string | null; proof_required: 'pin' | 'photo' | 'pin_or_photo' | null; is_heavy: boolean | null;
   pod_method: 'pin' | 'photo' | null; delivered_at: Date | null;
   /** Parcel handover: weight booked, the sender's confirmation, and the pickup time. */
+  /** Boxes, the size of each as the sender picked it, and the code written on them. */
+  boxes?: number | null; box_size?: 'small' | 'medium' | 'large' | null; label_code?: string | null;
   weight_kg?: number | string | null; contents?: string | null; sender_confirmed_at?: Date | null; picked_up_at?: Date | null;
   charged_cents: number | null; fare_status: string | null; has_tip: boolean;
   /** {average, count}: the driver's (shown to the rider) and the customer's (shown to the driver). */
@@ -139,6 +142,11 @@ export interface TripRow {
 export const matchedSql = (chained: boolean) =>
   `matched_at = now(), transit_started_at = ${chained ? 'NULL' : 'now()'}, arrived_at = NULL, delay_level = 0, delay_flagged_at = NULL`;
 
+/** What a parcel trip adds to a courier's load (room it takes, express). */
+export const parcelLoad = (r: Pick<TripRow, 'service_type' | 'parcel_size' | 'box_size' | 'boxes' | 'is_express'>) => (r.service_type === 'parcel'
+  ? { parcel_size: r.parcel_size, parcel_units: parcelUnits({ size: r.box_size ?? r.parcel_size ?? 'small', tier: r.parcel_size ?? 'small', boxes: r.boxes }), is_express: !!r.is_express }
+  : {});
+
 const TRIP_SQL = `
   SELECT t.id, t.service_type, t.status, COALESCE(t.customer_id::text, '') AS customer_id, t.driver_id, t.street_hail,
          ST_Y(t.pickup_point::geometry) AS pickup_lat, ST_X(t.pickup_point::geometry) AS pickup_lng,
@@ -148,7 +156,7 @@ const TRIP_SQL = `
          (t.quote->'driver_payout'->>'net_to_driver_cents')::int AS payout_cents,
          COALESCE(p.tier, p.size) AS parcel_size, p.is_express, p.recipient_name, p.instructions,
          p.pickup_instructions, p.proof_required, p.is_heavy, p.pod_method, p.delivered_at,
-         p.weight_kg, p.contents, p.sender_confirmed_at, p.picked_up_at,
+         p.weight_kg, p.boxes, p.size AS box_size, p.label_code, p.contents, p.sender_confirmed_at, p.picked_up_at,
          t.charged_cents, t.cancelled_by, t.dispatch_charge, t.passengers, t.delay_level, t.transit_started_at, t.arrived_at,
          t.scheduled_for, t.arrive_by, t.dispatched_at,
          t.group_id, t.group_seq, t.passenger_name, t.passenger_phone, t.rider_note, t.has_pet, t.extra_cargo,
@@ -184,6 +192,8 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
     t.parcel = { size: r.parcel_size, is_express: !!r.is_express, heavy: !!r.is_heavy, proof_required: r.proof_required ?? 'pin' };
     // The sender and the courier read the same description when the parcel changes hands.
     if (r.weight_kg != null) t.parcel.weight_kg = Number(r.weight_kg);
+    t.parcel.boxes = r.boxes ?? 1;
+    if (r.label_code) t.parcel.label_code = r.label_code;
     if (r.recipient_name) t.parcel.recipient_name = r.recipient_name;
     if (r.sender_confirmed_at) Object.assign(t.parcel, { contents: r.contents, sender_confirmed_at: new Date(r.sender_confirmed_at).toISOString() });
     if (r.picked_up_at) t.parcel.picked_up_at = new Date(r.picked_up_at).toISOString();
@@ -280,6 +290,12 @@ export class Dispatcher {
     // Minutes to the pickup from the first message on (not only once the car moves).
     if (r.driver_id && (r.status === 'matched' || r.status === 'arrived')) {
       t.eta_sec = etaSec !== undefined ? etaSec : r.status === 'matched' ? await this.hub.pickupEta(r.driver_id, r.id, { lat: r.pickup_lat, lng: r.pickup_lng }).catch(() => null) : 0;
+    }
+    // Other customers' stops before this parcel's, so a courier driving elsewhere makes sense.
+    if (r.driver_id && r.service_type === 'parcel' && (r.status === 'matched' || r.status === 'picked_up')) {
+      const run = await this.hub.runEta(r.driver_id, r.id).catch(() => null);
+      if (run?.stops_before) t.stops_before = run.stops_before;
+      if (run && r.status === 'picked_up') t.eta_sec = run.eta_sec;
     }
     return t;
   }
@@ -540,7 +556,7 @@ export class Dispatcher {
         ? await dispatchTaxi({ trip_id: tripId, service_type: 'taxi', pickup, required_permits: required, alternative_permits: alternatives, min_seats: seatsNeeded(row.passengers) }, deps, cfg)
         : await dispatchParcel({
           trip_id: tripId, service_type: 'parcel', pickup, required_permits: [], parcel_id: tripId,
-          dropoff: { lat: row.dropoff_lat, lng: row.dropoff_lng }, size_units: SIZE_UNITS[row.parcel_size ?? 'small'], is_express: !!row.is_express,
+          dropoff: { lat: row.dropoff_lat, lng: row.dropoff_lng }, size_units: parcelLoad(row).parcel_units!, is_express: !!row.is_express,
         }, deps, cfg);
 
       // Nobody free within the market's search radius (night, far pickup): the whole fleet at once, first to accept.
@@ -548,7 +564,8 @@ export class Dispatcher {
         const req: DispatchRequest = row.service_type === 'taxi'
           ? { trip_id: tripId, service_type: 'taxi', pickup, required_permits: required, alternative_permits: alternatives, min_seats: seatsNeeded(row.passengers) }
           : { trip_id: tripId, service_type: 'parcel', pickup, required_permits: [] };
-        const fleet = await this.fleetDrivers(skip);
+        const load = parcelLoad(row);
+        const fleet = (await this.fleetDrivers(skip)).filter((d) => load.parcel_units == null || canCarry(d, load.parcel_units, !!load.is_express));
         if (fleet.length) outcome = await offerFleetWide(req, fleet, deps, cfg);
       }
       if (outcome.status === 'matched') {
@@ -568,7 +585,7 @@ export class Dispatcher {
         const matched = (await this.trip(tripId))!;
         await this.hub.attachTrip(outcome.driver_id, {
           id: tripId, customer_id: row.customer_id, service_type: row.service_type, status: 'matched', pickup,
-          dropoff: { lat: row.dropoff_lat, lng: row.dropoff_lng }, parcel_size: row.parcel_size,
+          dropoff: { lat: row.dropoff_lat, lng: row.dropoff_lng }, ...parcelLoad(row),
         });
         await this.publish(matched);
         return outcome;

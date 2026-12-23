@@ -8,7 +8,7 @@ import { checkMeter, type CheckedMeter, type MeterPause, type MeterReading } fro
 import type { Repo } from '../repo';
 import { LiveHub } from './hub';
 import type { LiveKV } from './kv';
-import { Dispatcher, toLiveTrip, type DispatcherOptions, type TripRow } from './dispatcher';
+import { Dispatcher, parcelLoad, toLiveTrip, type DispatcherOptions, type TripRow } from './dispatcher';
 
 /** How often the late-driver check runs. */
 export const DELAY_CHECK_MS = 30_000;
@@ -120,11 +120,13 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     if (!active.length) return;
     if (latest) {
       for (const t of active) {
-        const eta = t.picked_up ? await hub.etaTo(driverId, t.dropoff) : await hub.pickupEta(driverId, t.trip_id, t.pickup);
-        await hub.toRider(t.customer_id, { type: 'driver_location', trip_id: t.trip_id, lat: latest.lat, lng: latest.lng, heading: latest.heading ?? null, eta_sec: eta });
+        // A parcel on a run of several: counted through the stops before it.
+        const run = t.service_type === 'parcel' ? await hub.runEta(driverId, t.trip_id) : null;
+        const eta = run ? run.eta_sec : t.picked_up ? await hub.etaTo(driverId, t.dropoff) : await hub.pickupEta(driverId, t.trip_id, t.pickup);
+        await hub.toRider(t.customer_id, { type: 'driver_location', trip_id: t.trip_id, lat: latest.lat, lng: latest.lng, heading: latest.heading ?? null, eta_sec: eta, ...(run?.stops_before ? { stops_before: run.stops_before } : {}) });
         // "Your driver is nearby", once, when they come within the market's distance of the pickup
-        // (not while a chained driver is still taking another passenger past it).
-        if (notifier && !t.picked_up && (latest.accuracy_m == null || latest.accuracy_m <= NEARBY_MAX_ACCURACY_M) && !(await hub.chainedBehind(driverId, t.trip_id))) {
+        // (not while a chained driver is still taking another passenger past it, or a courier has other stops first).
+        if (notifier && !t.picked_up && !run?.stops_before && (latest.accuracy_m == null || latest.accuracy_m <= NEARBY_MAX_ACCURACY_M) && !(await hub.chainedBehind(driverId, t.trip_id))) {
           const d = haversineM(latest, t.pickup);
           if (d <= NEARBY_MAX_M) {
             const limit = await nearbyDistance(t.trip_id);
@@ -264,13 +266,13 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
       for (const r of active) {
         await hub.attachTrip(who.id, {
           id: r.id, customer_id: r.customer_id, service_type: r.service_type, status: r.status,
-          pickup: { lat: r.pickup_lat, lng: r.pickup_lng }, dropoff: { lat: r.dropoff_lat, lng: r.dropoff_lng }, parcel_size: r.parcel_size,
+          pickup: { lat: r.pickup_lat, lng: r.pickup_lng }, dropoff: { lat: r.dropoff_lat, lng: r.dropoff_lng }, ...parcelLoad(r),
         });
       }
       if (gone) return;
       added = hub.addSocket('driver', who.id, socket);
       await added;
-      socket.send(JSON.stringify({ type: 'hello', role: 'driver', trips: active.map((r) => toLiveTrip(r, 'driver')) } satisfies ServerMessage));
+      socket.send(JSON.stringify({ type: 'hello', role: 'driver', trips: active.map((r) => toLiveTrip(r, 'driver')), route: await hub.route(who.id) } satisfies ServerMessage));
       await hub.setAppState(who.id, 'active');
       // An offer still open (the driver tapped its notification): show it again.
       for (const m of await hub.liveOfferMessages(who.id)) socket.send(JSON.stringify(m));
@@ -417,7 +419,10 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
       client.release();
     }
 
-    if (body.status === 'arrived') await hub.markNearby(id); // no "almost there" after "here"
+    if (body.status === 'arrived') {
+      await hub.markNearby(id); // no "almost there" after "here"
+      if (row.service_type === 'parcel') await hub.markArrived(driverId, id);
+    }
     if (body.status === 'picked_up' || body.status === 'in_progress') await hub.markPickedUp(driverId, id);
     if (body.status === 'completed') { await hub.detachTrip(driverId, id); await hub.clearNearby(id); }
     // Taxi: the fare is the meter. Check the phone's reading against the GPS trail recorded since "start trip".
@@ -628,12 +633,17 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
    */
   async function checkDelays(now: Date = new Date()): Promise<{ id: string; level: number }[]> {
     const { rows } = await db.query(
-      `SELECT t.id, t.transit_started_at, t.delay_level, m.pickup_rules
+      `SELECT t.id, t.service_type, t.driver_id, t.transit_started_at, t.delay_level, m.pickup_rules
          FROM trips t LEFT JOIN market_settings m ON m.id = t.market_setting_id
         WHERE t.status = 'matched' AND t.transit_started_at IS NOT NULL AND t.delay_level < 2
           AND t.transit_started_at < $1::timestamptz - interval '${DELAY_MIN} minutes'`, [now]);
     const out: { id: string; level: number }[] = [];
     for (const r of rows) {
+      // A courier with other stops to do first isn't late: this pickup's clock starts when it is next.
+      if (r.service_type === 'parcel' && r.driver_id && (await hub.runEta(r.driver_id, r.id))?.stops_before) {
+        await db.query(`UPDATE trips SET transit_started_at = $2 WHERE id = $1 AND status = 'matched'`, [r.id, now]);
+        continue;
+      }
       const rules = pickupRules(r.pickup_rules);
       const level = delayLevel(new Date(r.transit_started_at), now, rules);
       if (level <= r.delay_level) continue;

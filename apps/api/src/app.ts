@@ -66,7 +66,7 @@ const QuoteBody = z.object({
   tip_rate: z.number().min(0).max(1).default(0),
   /** Expected traffic/wait minutes on top of the route. */
   expected_wait_seconds: z.number().int().min(0).default(0),
-  /** Parcels: size and weight set the tier; express skips batching. */
+  /** Parcels: size and weight set the tier; express goes ahead of the courier's other parcels. */
   parcel: z.object({
     size: z.enum(['small', 'medium', 'large']),
     weight_kg: z.number().positive().max(MAX_PARCEL_KG),

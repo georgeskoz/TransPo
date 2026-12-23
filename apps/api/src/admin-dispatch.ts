@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { canTransition, haversineM, type TripStatus } from '@transpo/dispatch';
 import { requireRole } from './auth';
 import type { LiveHub } from './live/hub';
-import { matchedSql, toLiveTrip, type Dispatcher, type TripRow } from './live/dispatcher';
+import { matchedSql, parcelLoad, toLiveTrip, type Dispatcher, type TripRow } from './live/dispatcher';
 import type { PaymentsService } from './payments/service';
 
 /**
@@ -79,7 +79,7 @@ export function registerAdminDispatch(app: FastifyInstance, deps: { db: pg.Pool;
     await dispatcher.applyDispatchCharge(row, await hub.location(body.driver_id));
     await hub.attachTrip(body.driver_id, {
       id, customer_id: row.customer_id, service_type: row.service_type, status: 'matched',
-      pickup: { lat: row.pickup_lat, lng: row.pickup_lng }, dropoff: { lat: row.dropoff_lat, lng: row.dropoff_lng }, parcel_size: row.parcel_size,
+      pickup: { lat: row.pickup_lat, lng: row.pickup_lng }, dropoff: { lat: row.dropoff_lat, lng: row.dropoff_lng }, ...parcelLoad(row),
     });
     await log(id, me.userId, 'assign', row.driver_id, body.driver_id, body.reason);
     const next = (await dispatcher.trip(id))!;

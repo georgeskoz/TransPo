@@ -354,6 +354,94 @@ describe.skipIf(!url)('package delivery (PostGIS + websockets)', () => {
     expect(bike.offers()).toHaveLength(0);
   });
 
+  it('several pickups on one run: label codes, one stop order, express first, honest ETAs', async () => {
+    const sender = await connect(SENDER);
+    const courier = await connect(C.car, RIDEAU_CENTRE);
+    // Along one street east of the courier: a and b are on the way, x is express and further out.
+    const at = (km: number) => ({ lat: 45.4255, lng: -75.6925 + km * 0.0128 });
+    const add = async (from: number, to: number, over: object = {}) => {
+      const body = parcel({ proof_required: 'photo', ...over });
+      const res = await post('/v1/trips', { ...body, pickup: at(from), dropoff: at(to) }, SENDER);
+      expect(res.statusCode).toBe(201);
+      const trip = res.json();
+      const offer = await courier.next((m) => m.type === 'offer' && m.trip.id === trip.id);
+      courier.send({ type: 'offer_response', trip_id: trip.id, accept: true });
+      await courier.next((m) => m.type === 'trip' && m.trip.id === trip.id && m.trip.status === 'matched');
+      return { id: trip.id as string, trip, offer };
+    };
+    const step = async (id: string, status: 'arrived' | 'picked_up' | 'completed') => {
+      const photo = status === 'arrived' ? {} : { photo_key: await uploadPhoto(id) };
+      const r = await post(`/v1/trips/${id}/status`, { status, ...photo }, C.car);
+      expect(r.statusCode).toBe(200);
+    };
+    const names: Record<string, string> = {};
+    const run = async () => (await app.live.hub.route(C.car)).map((s) => `${s.kind === 'pickup' ? '+' : '-'}${names[s.trip_id]}`).join(' ');
+
+    const a = await add(0.2, 3, { boxes: 2 });
+    names[a.id] = 'a';
+    expect(a.trip.parcel).toMatchObject({ boxes: 2, label_code: expect.stringMatching(/^[A-Z]\d[A-Z]\d$/) });
+    expect(a.offer.trip.parcel).toMatchObject({ boxes: 2, label_code: a.trip.parcel.label_code });
+    const b = await add(0.5, 2);
+    names[b.id] = 'b';
+    expect(b.offer.batched).toBe(true);
+    expect(b.trip.parcel.label_code).not.toBe(a.trip.parcel.label_code);
+    expect(await run()).toBe('+a +b -b -a');
+    // The courier's app is told the order, and again on reconnect.
+    const last = courier.msgs.filter((m) => m.type === 'route').pop()!;
+    expect(last.stops.map((s: any) => s.trip_id)).toEqual([a.id, b.id, b.id, a.id]);
+
+    await step(a.id, 'arrived'); await step(a.id, 'picked_up');
+    await step(b.id, 'arrived'); await step(b.id, 'picked_up');
+    expect(await run()).toBe('-b -a');
+    // Customer a's ETA goes through b's drop-off, on their app and on the recipient's page.
+    sender.msgs.length = 0;
+    courier.send({ type: 'location', ...at(0.5) });
+    const loc = await sender.next((m) => m.type === 'driver_location' && m.trip_id === a.id);
+    expect(loc.stops_before).toBe(1);
+    expect(loc.eta_sec).toBeGreaterThan((await app.live.hub.etaTo(C.car, at(3)))!);
+    expect((await track(a.trip.tracking_token)).json()).toMatchObject({ stops_before: 1 });
+    expect((await track(b.trip.tracking_token)).json()).toMatchObject({ stops_before: 0 });
+
+    // An express parcel jumps ahead of both; a second express is not added to the same courier.
+    const x = await add(1, 4, { is_express: true });
+    names[x.id] = 'x';
+    expect(await run()).toBe('+x -x -a -b'); // on the way back from the express drop-off (km 4): a (km 3), then b (km 2)
+    const second = await post('/v1/trips', { ...parcel({ is_express: true }), pickup: at(1), dropoff: at(2) }, SENDER);
+    await app.live.dispatcher.settle();
+    expect((await get(`/v1/trips/${second.json().id}`, SENDER)).json().status).toBe('unfulfilled');
+
+    // Reconnecting keeps the same order.
+    const again = new WebSocket(`${base.replace('http', 'ws')}/v1/live`, ['transpo.v1', `bearer.${tokens[C.car]}`]);
+    open.push(again);
+    const hello = await new Feed(again).next((m) => m.type === 'hello');
+    expect(hello.route.map((s: any) => `${s.kind}:${names[s.trip_id]}`)).toEqual(['pickup:x', 'dropoff:x', 'dropoff:a', 'dropoff:b']);
+  });
+
+  it('a courier with other stops first is not flagged late for a later pickup', async () => {
+    const courier = await connect(C.car, RIDEAU_CENTRE);
+    const ids: string[] = [];
+    for (const km of [0.2, 0.6]) {
+      const t = (await post('/v1/trips', { ...parcel(), pickup: { lat: 45.4255, lng: -75.6925 + km * 0.0128 } }, SENDER)).json();
+      await courier.next((m) => m.type === 'offer' && m.trip.id === t.id);
+      courier.send({ type: 'offer_response', trip_id: t.id, accept: true });
+      await courier.next((m) => m.type === 'trip' && m.trip.id === t.id && m.trip.status === 'matched');
+      ids.push(t.id);
+    }
+    await db.query(`UPDATE trips SET transit_started_at = now() - interval '14 minutes' WHERE id = ANY($1)`, [ids]);
+    const flagged = (await app.live.checkDelays()).map((x) => x.id).filter((id) => ids.includes(id));
+    expect(flagged).toEqual([ids[0]]);
+  });
+
+  it('limits the boxes in one delivery to what a vehicle holds, and counts them as room', async () => {
+    const bike = await connect(C.bike, RIDEAU_CENTRE);
+    const car = await connect(C.car, PARLIAMENT);
+    const over = await post('/v1/trips', parcel({ size: 'large', boxes: 3 }), SENDER);
+    expect(over.json()).toMatchObject({ error: 'too_many_boxes', max_boxes: 2 });
+    await book({ size: 'small', boxes: 5 }); // 5 small boxes: too much for a bicycle
+    await car.next((m) => m.type === 'offer');
+    expect(bike.offers()).toHaveLength(0);
+  });
+
   it('rotates the tracking link, and old or expired links stop working', async () => {
     const trip = await book({ notify_recipient: false });
     expect(texts).toHaveLength(0);

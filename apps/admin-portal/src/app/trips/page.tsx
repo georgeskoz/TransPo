@@ -167,6 +167,7 @@ function TripPanel({ id, onClose, onChanged }: { id: string; onClose: () => void
         ) : null}
         <p className="sub">{x.gps(t.trail.points, t.trail.first_at ? `, ${when(t.trail.first_at)} → ${when(t.trail.last_at)}` : "")}</p>
         {t.parcel ? <p className="sub">{x.parcel(t.parcel.recipient_name ?? "—", t.parcel.pod_method ?? "—", when(t.parcel.delivered_at))}<br />
+          {t.parcel.label_code ? <>{x.parcelLabel(t.parcel.label_code, t.parcel.boxes ?? 1)}<br /></> : null}
           {t.parcel.sender_confirmed_at ? x.parcelDeclared(t.parcel.contents ?? "—", when(t.parcel.sender_confirmed_at)) : x.parcelNotDeclared}
           {t.parcel.pickup_photo_url ? <><br /><a href={adminClient().mediaUrl(t.parcel.pickup_photo_url)!} target="_blank" rel="noreferrer">{x.parcelPickupPhoto}</a></> : null}
           {t.parcel.dropoff_photo_url ? <><br /><a href={adminClient().mediaUrl(t.parcel.dropoff_photo_url)!} target="_blank" rel="noreferrer">{x.parcelDropoffPhoto}</a></> : null}</p> : null}

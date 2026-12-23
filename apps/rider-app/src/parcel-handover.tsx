@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Image, Linking, Pressable, Text, View } from 'react-native';
 import { Banner, Button, Field, Row, colors } from '@transpo/ui';
 import { errorText, type DeliveryProof, type LiveTrip } from '@transpo/client';
+import { BoxLabels } from './box-labels';
 import { useApp } from './app-context';
 
 /**
@@ -13,6 +14,7 @@ export function ParcelHandover({ trip }: { trip: LiveTrip }) {
   const h = s.handover;
   const [contents, setContents] = useState('');
   const [agreed, setAgreed] = useState(false);
+  const [labelled, setLabelled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   const p = trip.parcel!;
@@ -37,21 +39,29 @@ export function ParcelHandover({ trip }: { trip: LiveTrip }) {
         {trip.dropoff_address ? <Row label={s.to} value={trip.dropoff_address} /> : null}
         {confirmed && p.contents ? <Row strong label={h.contents} value={p.contents} /> : null}
       </View>
+      {p.label_code ? <BoxLabels code={p.label_code} boxes={p.boxes ?? 1} other={receiving} /> : null}
       {confirmed ? null : (
         <>
           <Field label={h.contentsAsk} placeholder={h.contentsHint} value={contents} onChangeText={setContents} maxLength={200} />
-          <Pressable onPress={() => setAgreed(!agreed)} accessibilityRole="checkbox" accessibilityState={{ checked: agreed }} accessibilityLabel={h.declare}
-            style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start' }}>
-            <View style={{ width: 26, height: 26, borderRadius: 6, borderWidth: 2, borderColor: colors.brand, backgroundColor: agreed ? colors.brand : '#fff', alignItems: 'center', justifyContent: 'center' }}>
-              {agreed ? <Text style={{ color: '#fff', fontWeight: '900' }}>✓</Text> : null}
-            </View>
-            <Text style={{ flex: 1 }}>{h.declare}</Text>
-          </Pressable>
+          {p.label_code ? <Check on={labelled} onChange={setLabelled} text={receiving ? s.label.wroteOther : s.label.wrote} /> : null}
+          <Check on={agreed} onChange={setAgreed} text={h.declare} />
           {error ? <Banner tone="danger" text={error} /> : null}
-          <Button title={h.confirm} onPress={() => { void confirm(); }} loading={busy} disabled={!agreed || contents.trim().length < 2} />
+          <Button title={h.confirm} onPress={() => { void confirm(); }} loading={busy} disabled={!agreed || (!!p.label_code && !labelled) || contents.trim().length < 2} />
         </>
       )}
     </View>
+  );
+}
+
+function Check({ on, onChange, text }: { on: boolean; onChange: (v: boolean) => void; text: string }) {
+  return (
+    <Pressable onPress={() => onChange(!on)} accessibilityRole="checkbox" accessibilityState={{ checked: on }} accessibilityLabel={text}
+      style={{ flexDirection: 'row', gap: 10, alignItems: 'flex-start' }}>
+      <View style={{ width: 26, height: 26, borderRadius: 6, borderWidth: 2, borderColor: colors.brand, backgroundColor: on ? colors.brand : '#fff', alignItems: 'center', justifyContent: 'center' }}>
+        {on ? <Text style={{ color: '#fff', fontWeight: '900' }}>✓</Text> : null}
+      </View>
+      <Text style={{ flex: 1 }}>{text}</Text>
+    </Pressable>
   );
 }
 

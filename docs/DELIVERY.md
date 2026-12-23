@@ -25,12 +25,32 @@ minimum surges too, so a short trip at 1.5x costs $6.75. Settings: `DEFAULT_SURG
 decides which vehicles can take it: large and heavy parcels never go to bikes. To charge by size
 later, add surcharges to the parcel tariff (see `EXAMPLE_PARCEL_SURCHARGES`) from the Admin Portal.
 
+## Several pickups per run
+
+A courier can carry several customers' parcels and collect more on the way, up to the vehicle's room
+(car 6 small boxes, van 10, bike 2; medium counts 2, large 4). Never with a taxi passenger aboard.
+
+- **Who gets a new parcel.** A courier already on a run is offered it when it adds at most 15 minutes of
+  driving and pushes no other stop back by more than 30 (`DEFAULT_CONFIG` in `packages/dispatch`).
+- **Order of the stops** (`planRun` in `packages/dispatch/src/run.ts`), worked out by the server when a
+  parcel is added: the pickup the courier is standing at, then express (collected and dropped off before
+  anything else), then the shortest sensible order for the rest. One express parcel per courier at a time.
+- **Driver app.** The list of stops in order with each box's code; navigation goes to the next one. At the
+  pickup the courier ticks that the code is on every box. At a drop-off with other boxes in the car, they
+  tap the code on the box in their hand: a wrong one is refused and the app says whose it is.
+- **Customer and recipient.** The ETA counts the stops before theirs, and says how many there are.
+  A courier with other stops first is not flagged late.
+
 ## Flow
 
 1. Sender books with pickup and drop-off instructions, the recipient's name and phone, and the
    proof they want: PIN (hand over), photo (leave at the door), or either.
 2. With payments on, the price is held on the sender's card. The recipient then gets a text with
    the tracking link (and the PIN).
+   **Label.** The booking gets a short code (`K7P4`). The customer writes it on every box (`K7P4 1/3`...)
+   and ticks that it is done. One delivery holds up to 10 small, 5 medium or 2 large boxes, same price.
+   **Time.** Before confirming, the app says the delivery time is not guaranteed (an hour or less, or
+   sometimes 6 hours or more after pickup).
 3. Live dispatch offers it to the nearest courier with room; couriers cross the Ottawa/Gatineau border freely.
 4. Handover. As soon as a courier is on the way, the sender's screen shows the package details and asks
    what is inside and to confirm nothing in it is prohibited (`POST /v1/trips/:id/parcel/confirm`; kept with

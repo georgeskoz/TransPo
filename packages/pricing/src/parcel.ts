@@ -53,6 +53,19 @@ export function parcelTier(p: ParcelSpec): ParcelTier {
   return { tier, heavy, upgraded: tier !== p.size, conditions };
 }
 
+/** Room one box takes in a vehicle, by size (car 6, van 10, bike 2). */
+export const SIZE_UNITS: Record<ParcelSize, number> = { small: 1, medium: 2, large: 4 };
+/** The largest vehicle's room: one delivery can't need more. */
+export const MAX_PARCEL_UNITS = 10;
+
+/** Most boxes of one size in a single delivery. */
+export const maxBoxes = (size: ParcelSize) => Math.floor(MAX_PARCEL_UNITS / SIZE_UNITS[size]);
+
+/** Room a delivery takes: its boxes, or its weight tier when that is more (one heavy small box counts as large). */
+export function parcelUnits(p: { size: ParcelSize; tier: ParcelSize; boxes?: number | null }): number {
+  return Math.max(SIZE_UNITS[p.tier], SIZE_UNITS[p.size] * (p.boxes ?? 1));
+}
+
 /**
  * Optional tier surcharges. The launch tariff (v2) charges none: price is by distance only.
  * To charge by size later, add these to the parcel tariff's `surcharges` from the Admin Portal.

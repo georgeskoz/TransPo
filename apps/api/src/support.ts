@@ -118,7 +118,7 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool; store
               ST_Y(t.dropoff_point::geometry) AS dropoff_lat, ST_X(t.dropoff_point::geometry) AS dropoff_lng,
               v.plate, v.make, v.model,
               p.tier AS parcel_tier, p.recipient_name, p.pod_method, p.picked_up_at, p.delivered_at,
-              p.contents AS parcel_contents, p.sender_confirmed_at, p.pickup_photo_key, p.pod_storage_key,
+              p.contents AS parcel_contents, p.boxes AS parcel_boxes, p.label_code AS parcel_label, p.sender_confirmed_at, p.pickup_photo_key, p.pod_storage_key,
               r.receipt_number,
               (SELECT jsonb_build_object('stars', stars, 'comment', comment, 'created_at', created_at) FROM trip_ratings WHERE trip_id = t.id) AS rider_rated_driver,
               (SELECT jsonb_build_object('stars', stars, 'comment', comment, 'created_at', created_at) FROM rider_ratings WHERE trip_id = t.id) AS driver_rated_rider
@@ -162,7 +162,7 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool; store
       vehicle: extra.plate ? { plate: extra.plate, make: extra.make, model: extra.model } : null,
       parcel: extra.parcel_tier ? { tier: extra.parcel_tier, recipient_name: extra.recipient_name, pod_method: extra.pod_method, picked_up_at: extra.picked_up_at, delivered_at: extra.delivered_at,
         /** The sender's declaration and the two photos (short-lived links), for disputes. */
-        contents: extra.parcel_contents, sender_confirmed_at: extra.sender_confirmed_at,
+        boxes: extra.parcel_boxes, label_code: extra.parcel_label, contents: extra.parcel_contents, sender_confirmed_at: extra.sender_confirmed_at,
         pickup_photo_url: await photoUrl(extra.pickup_photo_key), dropoff_photo_url: await photoUrl(extra.pod_storage_key) } : null,
       meter: extra.meter, distance_m: extra.distance_m, wait_seconds: extra.wait_seconds,
       estimate: extra.quote, final: extra.final_quote, conditions: extra.conditions,

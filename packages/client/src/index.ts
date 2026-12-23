@@ -9,7 +9,7 @@ import type { OnboardingSchema, FieldError, SubmissionValue } from '@transpo/onb
 import { GAZETTEER, haversineM, resolveJurisdiction, type GeoPlace, type LatLng } from '@transpo/geo';
 
 export type { Quote } from '@transpo/pricing';
-export { lineLabel, LINE_LABELS } from '@transpo/pricing';
+export { lineLabel, LINE_LABELS, maxBoxes } from '@transpo/pricing';
 export type { OnboardingSchema, Field, FieldError, SubmissionValue } from '@transpo/onboarding';
 export * from './i18n';
 export * from './errors';
@@ -22,7 +22,7 @@ export * from './cancel-reasons';
 export * from './go-offline';
 export * from './driver-profile';
 import { connectLive, type LiveConnection, type LiveHandlers, type LiveTrip, type LocationFix } from './live';
-import { DemoLive } from './demo-live';
+import { DemoLive, demoLabel } from './demo-live';
 import { demoDriverTrips, demoEarnings, demoTripDetail } from './demo-earnings';
 import { driverCancelEndsTrip, type CancelReason, type DriverCancelReason, type RiderCancelReason } from './cancel-reasons';
 
@@ -152,7 +152,10 @@ export type ProofRequired = 'pin' | 'photo' | 'pin_or_photo';
 
 export interface ParcelDetails {
   size: ParcelSize;
+  /** All the boxes together. */
   weight_kg: number;
+  /** Boxes in this delivery, each of `size` (default 1; at most maxBoxes(size)). */
+  boxes?: number;
   recipient_name: string;
   recipient_phone: string;
   pickup_instructions?: string;
@@ -179,6 +182,8 @@ export interface TrackingView {
   /** Only once the parcel is on its way. */
   courier_location: LatLng | null;
   eta_sec: number | null;
+  /** Other customers' stops the courier makes before this one. */
+  stops_before?: number;
   proof_method: 'pin' | 'photo' | null;
   needs_pin: boolean;
   timeline: { requested_at: string; picked_up_at: string | null; delivered_at: string | null; cancelled_at: string | null };
@@ -306,7 +311,8 @@ export interface Trip {
   /** Parcels only: public link to share with the recipient. */
   tracking_url?: string;
   tracking_token?: string;
-  parcel?: ParcelTierInfo & { size: ParcelSize; proof_required: ProofRequired };
+  /** label_code: the customer writes it on every box. */
+  parcel?: ParcelTierInfo & { size: ParcelSize; proof_required: ProofRequired; boxes?: number; label_code?: string };
   /** The price as booked (demand pricing can move between quote and booking). */
   estimate?: Quote;
   /** The hold on the rider's card. requires_action: finish 3-D Secure with client_secret, then confirmTripPayment. */
@@ -668,7 +674,7 @@ export interface AdminTripDetail extends AdminTripRow {
   vehicle: { plate: string; make: string; model: string } | null;
   parcel: { tier: string; recipient_name: string | null; pod_method: string | null; picked_up_at: string | null; delivered_at: string | null;
     /** The sender's declaration and the two photos (see mediaUrl). */
-    contents?: string | null; sender_confirmed_at?: string | null; pickup_photo_url?: string | null; dropoff_photo_url?: string | null } | null;
+    boxes?: number; label_code?: string | null; contents?: string | null; sender_confirmed_at?: string | null; pickup_photo_url?: string | null; dropoff_photo_url?: string | null } | null;
   meter: { distance_m: number; wait_seconds: number; source: string; device: { distance_m: number; wait_seconds: number } | null; trail: { distance_m: number; wait_seconds: number } | null } | null;
   distance_m: number; wait_seconds: number;
   receipt_number: number | null;
@@ -1478,10 +1484,10 @@ export function createClient(opts: ClientOptions = {}) {
           delivery_pin: req.parcel && proof !== 'photo' ? String(1000 + Math.floor(Math.random() * 9000)) : undefined,
           ...(req.parcel && q.parcel_tier ? {
             tracking_token: id, tracking_url: `/track/${id}`,
-            parcel: { size: req.parcel.size, proof_required: proof, ...q.parcel_tier },
+            parcel: { size: req.parcel.size, proof_required: proof, ...q.parcel_tier, boxes: req.parcel.boxes ?? 1, label_code: demoLabel() },
           } : {}),
         };
-        setTimeout(() => demoLive!.riderRequested(trip, req.pickup, req.dropoff, req.parcel ? { proof: trip.parcel!.proof_required, recipient: req.parcel.recipient_name, dropoff_address: req.dropoff_address ?? null, size: trip.parcel!.tier } : undefined,
+        setTimeout(() => demoLive!.riderRequested(trip, req.pickup, req.dropoff, req.parcel ? { proof: trip.parcel!.proof_required, recipient: req.parcel.recipient_name, dropoff_address: req.dropoff_address ?? null, size: trip.parcel!.tier, express: !!req.parcel.is_express, boxes: trip.parcel!.boxes ?? 1, label_code: trip.parcel!.label_code ?? 'K7P4' } : undefined,
           req.stops?.map((x) => ({ lat: x.lat, lng: x.lng, address: x.address ?? null }))), 0);
         return Promise.resolve(trip);
       }

@@ -2,11 +2,11 @@
  * Package delivery: parcel details at booking, proof of delivery (PIN or photo), and the public
  * tracking link the sender shares with the recipient.
  */
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomInt, randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
-import { MAX_PARCEL_KG, TRANSPO_BRAND, poweredByLine, type MarketBrand } from '@transpo/pricing';
+import { MAX_PARCEL_KG, MAX_PARCEL_UNITS, TRANSPO_BRAND, poweredByLine, type MarketBrand } from '@transpo/pricing';
 import { requireDriver, requireRole } from './auth';
 import type { ObjectStore } from './storage';
 import type { LiveHub } from './live/hub';
@@ -18,7 +18,10 @@ export type ProofRequired = z.infer<typeof ProofRequired>;
 /** Parcel part of a booking (POST /v1/trips with service_type 'parcel'). */
 export const ParcelBody = z.object({
   size: z.enum(['small', 'medium', 'large']),
+  /** All the boxes together. */
   weight_kg: z.number().positive().max(MAX_PARCEL_KG),
+  /** Boxes in this delivery, each of `size`. */
+  boxes: z.number().int().min(1).max(MAX_PARCEL_UNITS).default(1),
   recipient_name: z.string().trim().min(1).max(120),
   recipient_phone: z.string().min(7).max(30),
   /** Where and how to collect it: "Buzz 204, parcel is with the concierge". */
@@ -36,6 +39,17 @@ export const ParcelBody = z.object({
 export type ParcelBody = z.infer<typeof ParcelBody>;
 
 export const needsPin = (p: ProofRequired) => p !== 'photo';
+
+/**
+ * Code the customer writes on every box ("K7P4 1/3"): letter, digit, letter, digit, without the ones
+ * that look alike by hand (I/1, O/0, S/5, Z/2, B/8, G/6, Q). Two parcels share a code about once in
+ * 9,000.
+ */
+export function newLabelCode(): string {
+  const pick = (set: string) => set[randomInt(set.length)]!;
+  const letter = () => pick('ACDEFHJKLMNPRTUVWXY'), digit = () => pick('34679');
+  return `${letter()}${digit()}${letter()}${digit()}`;
+}
 
 // ----------------------------------------------------------------------------- tracking tokens
 
@@ -359,6 +373,8 @@ export function registerParcels(app: FastifyInstance, deps: { db: pg.Pool; store
     const dropoff = { lat: r.dropoff_lat, lng: r.dropoff_lng };
     const enRoute = r.status === 'picked_up' && r.driver_id;
     const courier = enRoute ? await hub.location(r.driver_id) : null;
+    // Counted through the other customers' stops that come first.
+    const run = enRoute ? await hub.runEta(r.driver_id, r.id) : null;
     const brand: MarketBrand = { ...TRANSPO_BRAND, ...(r.brand ?? {}) };
     return {
       /** The market's name on the page (Pro Taxi in Quebec, with "Powered by TransPo"). */
@@ -374,7 +390,8 @@ export function registerParcels(app: FastifyInstance, deps: { db: pg.Pool; store
       dropoff_address: r.dropoff_address,
       dropoff,
       courier_location: courier,
-      eta_sec: enRoute ? await hub.etaTo(r.driver_id, dropoff) : null,
+      eta_sec: run ? run.eta_sec : enRoute ? await hub.etaTo(r.driver_id, dropoff) : null,
+      stops_before: run?.stops_before ?? 0,
       proof_method: r.delivered_at ? r.pod_method : null,
       needs_pin: r.proof_required !== 'photo' && !r.delivered_at && !ended,
       timeline: {
