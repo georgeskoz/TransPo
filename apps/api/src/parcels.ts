@@ -15,6 +15,22 @@ import type { Dispatcher } from './live/dispatcher';
 export const ProofRequired = z.enum(['pin', 'photo', 'pin_or_photo']);
 export type ProofRequired = z.infer<typeof ProofRequired>;
 
+const StopDetails = z.object({
+  place: z.enum(['house', 'apartment', 'office', 'hotel', 'other']).optional(),
+  /** Apartment, suite, room, buzzer: "204, code 12". */
+  unit: z.string().trim().max(120).optional(),
+});
+export const PickupDetails = StopDetails.extend({
+  /** Where the package is handed to the courier. */
+  spot: z.enum(['curb', 'door']).default('door'),
+  /** Who hands it over, for the courier to call: the sender, or the person on site when it is ordered by the recipient. */
+  contact_name: z.string().trim().min(1).max(120),
+  contact_phone: z.string().min(7).max(30),
+});
+export type PickupDetails = z.infer<typeof PickupDetails>;
+export const DropoffDetails = StopDetails.extend({ spot: z.enum(['curb', 'door', 'leave']).default('door') });
+export type DropoffDetails = z.infer<typeof DropoffDetails>;
+
 /** Parcel part of a booking (POST /v1/trips with service_type 'parcel'). */
 export const ParcelBody = z.object({
   size: z.enum(['small', 'medium', 'large']),
@@ -30,12 +46,17 @@ export const ParcelBody = z.object({
   dropoff_instructions: z.string().max(500).optional(),
   /** Older apps send `instructions`; it means drop-off instructions. */
   instructions: z.string().max(500).optional(),
+  pickup_details: PickupDetails.optional(),
+  dropoff_details: DropoffDetails.optional(),
+  /** What is inside, with the sender's declaration that nothing in it is prohibited. Older apps ask later (POST .../parcel/confirm). */
+  contents: z.string().trim().min(2).max(200).optional(),
+  declared: z.literal(true).optional(),
   is_express: z.boolean().default(false),
   /** PIN: hand to the recipient. Photo: leave at the door. pin_or_photo: PIN if someone answers. */
   proof_required: ProofRequired.default('pin'),
   /** Text the recipient the tracking link (and PIN). On by default. */
   notify_recipient: z.boolean().default(true),
-});
+}).refine((p) => !p.contents === !p.declared, { message: 'contents and declared go together', path: ['declared'] });
 export type ParcelBody = z.infer<typeof ParcelBody>;
 
 export const needsPin = (p: ProofRequired) => p !== 'photo';
@@ -130,6 +151,16 @@ export function recipientText(p: { sender: string | null; url: string; pin?: str
   const pinFr = p.pin ? ` Code de remise : ${p.pin}.` : '';
   const pinEn = p.pin ? ` Delivery code: ${p.pin}.` : '';
   return `${brand} : ${who} vous envoie un colis.${pinFr} Suivi : ${p.url}\n${brand}: ${who} is sending you a parcel.${pinEn} Track: ${p.url}`;
+}
+
+/** To the person handing the package over, when someone else ordered the pickup: what to expect and the code to write. */
+export function pickupContactText(p: { orderer: string | null; brand?: string; code: string; boxes: number }) {
+  const brand = p.brand || 'TransPo';
+  const who = firstName(p.orderer) || brand;
+  const fr = p.boxes === 1 ? 'la boîte' : `chacune des ${p.boxes} boîtes`;
+  const en = p.boxes === 1 ? 'the box' : `each of the ${p.boxes} boxes`;
+  return `${brand} : ${who} envoie un livreur chercher un colis auprès de vous. Écrivez le code ${p.code} sur ${fr}.\n`
+    + `${brand}: ${who} is sending a courier to collect a package from you. Write the code ${p.code} on ${en}.`;
 }
 
 /** E.164 for North American numbers typed loosely ("819 555-0100"). Others are passed as typed. */

@@ -12,7 +12,7 @@ import { DocumentError, persistDocuments } from './documents';
 import type { ObjectStore } from './storage';
 import { maxBoxes, operatorFor, parcelTier } from '@transpo/pricing';
 import { MAX_SEATS, MAX_TAXIS_LIMIT, maxTaxis, dispatchAt, scheduleError, schedulingRules, suggestPickup } from '@transpo/dispatch';
-import { ParcelBody, needsPin, newLabelCode, newTrackingToken, recipientText, toE164, trackingUrl, type TextSender } from './parcels';
+import { ParcelBody, needsPin, newLabelCode, newTrackingToken, recipientText, toE164, trackingUrl, type TextSender, SENDER_DECLARATION, pickupContactText } from './parcels';
 import { passengerBookedText } from './passenger-texts';
 import { randomUUID } from 'node:crypto';
 import type { PaymentsService } from './payments/service';
@@ -226,22 +226,31 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
         const pin = needsPin(parcel.proof_required) ? String(Math.floor(1000 + Math.random() * 9000)) : null;
         const tracking = newTrackingToken();
         const label = newLabelCode();
+        const pickupDetails = parcel.pickup_details ? { ...parcel.pickup_details, contact_phone: toE164(parcel.pickup_details.contact_phone) } : null;
         await client.query(
           `INSERT INTO parcels (trip_id, size, weight_kg, is_express, recipient_name, recipient_phone, instructions, pickup_instructions,
-                                otp_hash, tier, is_heavy, proof_required, tracking_token_hash, boxes, label_code)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9::text IS NULL THEN NULL ELSE crypt($9, gen_salt('bf')) END, $10, $11, $12, $13, $14, $15)`,
+                                otp_hash, tier, is_heavy, proof_required, tracking_token_hash, boxes, label_code,
+                                pickup_details, dropoff_details, contents, sender_confirmed_at, sender_declaration)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, CASE WHEN $9::text IS NULL THEN NULL ELSE crypt($9, gen_salt('bf')) END, $10, $11, $12, $13, $14, $15,
+                   $16, $17, $18, CASE WHEN $18::text IS NULL THEN NULL ELSE now() END, $19)`,
           [trip.id, parcel.size, parcel.weight_kg, parcel.is_express, parcel.recipient_name, parcel.recipient_phone,
             parcel.dropoff_instructions ?? parcel.instructions ?? null, parcel.pickup_instructions ?? null,
-            pin, tier.tier, tier.heavy, parcel.proof_required, tracking.hash, parcel.boxes, label],
+            pin, tier.tier, tier.heavy, parcel.proof_required, tracking.hash, parcel.boxes, label,
+            pickupDetails, parcel.dropoff_details ?? null, parcel.contents ?? null, parcel.contents ? SENDER_DECLARATION : null],
         );
         if (pin) trip.delivery_pin = pin; // shown once to the sender; also texted to the recipient
         trip.tracking_token = tracking.token;
         trip.tracking_url = trackingUrl(tracking.token);
         trip.parcel = { size: parcel.size, tier: tier.tier, heavy: tier.heavy, upgraded: tier.upgraded, proof_required: parcel.proof_required, boxes: parcel.boxes, label_code: label };
-        if (parcel.notify_recipient && deps.texts) {
-          const sender = (await client.query(`SELECT full_name FROM users WHERE id = $1`, [userId])).rows[0]?.full_name ?? null;
+        if (deps.texts && (parcel.notify_recipient || pickupDetails)) {
+          const orderer = (await client.query(`SELECT full_name, phone_e164 FROM users WHERE id = $1`, [userId])).rows[0];
+          const sender = orderer?.full_name ?? null;
           const texts = deps.texts;
-          notify.push(() => texts.send({ to: toE164(parcel.recipient_phone), body: recipientText({ sender, url: trip.tracking_url, pin: pin ?? undefined, brand: p.market.brand.name }) }));
+          // Someone else hands the package over: tell them a courier is coming, and the code to write.
+          if (pickupDetails && pickupDetails.contact_phone !== orderer?.phone_e164) {
+            notify.push(() => texts.send({ to: pickupDetails.contact_phone, body: pickupContactText({ orderer: sender, brand: p.market.brand.name, code: label, boxes: parcel.boxes }) }));
+          }
+          if (parcel.notify_recipient) notify.push(() => texts.send({ to: toE164(parcel.recipient_phone), body: recipientText({ sender, url: trip.tracking_url, pin: pin ?? undefined, brand: p.market.brand.name }) }));
         }
       }
       if (deps.texts && trips.some((t) => t.passenger_phone)) {

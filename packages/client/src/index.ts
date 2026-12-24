@@ -152,6 +152,12 @@ export interface AdminScheduledTrip {
 /** PIN: hand it over. Photo: leave at the door. pin_or_photo: PIN if someone answers, photo otherwise. */
 export type ProofRequired = 'pin' | 'photo' | 'pin_or_photo';
 
+export type ParcelPlace = 'house' | 'apartment' | 'office' | 'hotel' | 'other';
+/** curb: outside, at the vehicle. door: at the door. leave: left at the door (drop-off only). */
+export type ParcelSpot = 'curb' | 'door' | 'leave';
+/** One end of a delivery: what kind of place, the apartment / suite / room, and where the hand-over happens. */
+export interface ParcelStopDetails { place?: ParcelPlace; unit?: string; spot?: ParcelSpot }
+
 export interface ParcelDetails {
   size: ParcelSize;
   /** All the boxes together. */
@@ -162,6 +168,12 @@ export interface ParcelDetails {
   recipient_phone: string;
   pickup_instructions?: string;
   dropoff_instructions?: string;
+  /** Who hands the package to the courier, and where. Someone else than the customer gets a text. */
+  pickup_details?: ParcelStopDetails & { spot: 'curb' | 'door'; contact_name: string; contact_phone: string };
+  dropoff_details?: ParcelStopDetails;
+  /** What is inside, with `declared`: nothing in it is prohibited. */
+  contents?: string;
+  declared?: true;
   /** @deprecated use dropoff_instructions. */
   instructions?: string;
   is_express?: boolean;
@@ -677,7 +689,7 @@ export interface AdminTripDetail extends AdminTripRow {
   /** Several taxis in one order: each taxi of it, taxi 1 first. */
   group?: { id: string; seq: number; status: TripStatusName; passenger_name: string | null; driver_number: number | null; driver_name: string | null }[] | null;
   vehicle: { plate: string; make: string; model: string } | null;
-  parcel: { tier: string; recipient_name: string | null; pod_method: string | null; picked_up_at: string | null; delivered_at: string | null;
+  parcel: { tier: string; recipient_name: string | null; recipient_phone?: string | null; pickup_contact?: { name: string; phone: string | null } | null; pod_method: string | null; picked_up_at: string | null; delivered_at: string | null;
     /** The sender's declaration and the two photos (see mediaUrl). */
     boxes?: number; label_code?: string | null; contents?: string | null; sender_confirmed_at?: string | null; pickup_photo_url?: string | null; dropoff_photo_url?: string | null } | null;
   meter: { distance_m: number; wait_seconds: number; source: string; device: { distance_m: number; wait_seconds: number } | null; trail: { distance_m: number; wait_seconds: number } | null } | null;
@@ -1513,7 +1525,7 @@ export function createClient(opts: ClientOptions = {}) {
             parcel: { size: req.parcel.size, proof_required: proof, ...q.parcel_tier, boxes: req.parcel.boxes ?? 1, label_code: demoLabel() },
           } : {}),
         };
-        setTimeout(() => demoLive!.riderRequested(trip, req.pickup, req.dropoff, req.parcel ? { proof: trip.parcel!.proof_required, recipient: req.parcel.recipient_name, dropoff_address: req.dropoff_address ?? null, size: trip.parcel!.tier, express: !!req.parcel.is_express, boxes: trip.parcel!.boxes ?? 1, label_code: trip.parcel!.label_code ?? 'K7P4' } : undefined,
+        setTimeout(() => demoLive!.riderRequested(trip, req.pickup, req.dropoff, req.parcel ? { proof: trip.parcel!.proof_required, recipient: req.parcel.recipient_name, dropoff_address: req.dropoff_address ?? null, size: trip.parcel!.tier, express: !!req.parcel.is_express, boxes: trip.parcel!.boxes ?? 1, contents: req.parcel.contents, label_code: trip.parcel!.label_code ?? 'K7P4' } : undefined,
           req.stops?.map((x) => ({ lat: x.lat, lng: x.lng, address: x.address ?? null }))), 0);
         return Promise.resolve(trip);
       }

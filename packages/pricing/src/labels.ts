@@ -21,7 +21,7 @@ export const LINE_LABELS: Record<string, { fr: string; en: string }> = {
   PARCEL_MEDIUM: { fr: 'Colis moyen', en: 'Medium parcel' },
   PARCEL_LARGE: { fr: 'Grand colis', en: 'Large parcel' },
   PARCEL_HEAVY: { fr: 'Colis lourd (plus de 30 kg)', en: 'Heavy parcel (over 30 kg)' },
-  PARCEL_EXPRESS: { fr: 'Express (direct, sans autre arrêt)', en: 'Express (direct, no other stops)' },
+  PARCEL_EXPRESS: { fr: 'Express (prioritaire)', en: 'Express (priority)' },
 };
 
 /**

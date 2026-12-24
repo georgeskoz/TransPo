@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { Banner, Button, Card, Label, colors } from '@transpo/ui';
 import { UserMessage, errorText, type PaymentAccount, type PaymentsConfig, type SavedCard, type StripeAccountKey } from '@transpo/client';
 import { useApp } from './app-context';
@@ -38,9 +39,60 @@ export function PaymentCards() {
   );
 }
 
-function AccountCards({ account, provider, title, note }: { account?: StripeAccountKey; provider: 'stripe' | 'fake'; title: string; note?: string }) {
+/**
+ * The card a delivery is paid with, on the review screen: tap to change it or add one without leaving
+ * the order. `onReady(false)` = payments are on and no card is saved yet.
+ */
+export function PayLine({ onReady }: { onReady: (ok: boolean) => void }) {
+  const { s, api } = useApp();
+  const [acct, setAcct] = useState<{ key?: StripeAccountKey; provider: 'stripe' | 'fake' }>();
+  const [cards, setCards] = useState<SavedCard[]>();
+  const [open, setOpen] = useState(false);
+  const ready = useRef(onReady);
+  ready.current = onReady;
+
+  // If this can't load, don't block the order: the server still asks for a card when one is needed.
+  useEffect(() => {
+    let gone = false;
+    (async () => {
+      const cfg = await api.payments.config();
+      if (!cfg.enabled || gone) return;
+      const split = (cfg.accounts?.length ?? 0) > 1;
+      const a = split ? cfg.accounts!.find((x) => x.services.includes('parcel')) : undefined;
+      const list = await api.payments.cards(a?.key);
+      if (!gone) { setAcct({ key: a?.key, provider: a?.provider ?? cfg.provider ?? 'fake' }); setCards(list); }
+    })().catch(() => undefined);
+    return () => { gone = true; };
+  }, [api]);
+  useEffect(() => { if (cards) ready.current(cards.length > 0); }, [cards]);
+
+  if (!acct || !cards) return null;
+  const c = cards.find((x) => x.is_default) ?? cards[0];
+  return (
+    <>
+      <Pressable onPress={() => setOpen(!open)} accessibilityRole="button" accessibilityState={{ expanded: open }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+          <Ionicons name="card-outline" size={24} color={c ? colors.brand : colors.danger} />
+          <View style={{ flex: 1 }}>
+            <Text style={{ color: colors.muted, fontSize: 13 }}>{s.send.payWith}</Text>
+            <Text style={{ fontSize: 16, fontWeight: '700', color: c ? colors.ink : colors.danger }}>{c ? `${BRAND[c.brand] ?? c.brand} •••• ${c.last4}` : s.send.addCardFirst}</Text>
+          </View>
+          <Ionicons name={open ? 'chevron-up' : 'chevron-forward'} size={20} color={colors.muted} />
+        </View>
+      </Pressable>
+      {open ? (
+        <ScrollView style={{ maxHeight: 300 }} keyboardShouldPersistTaps="handled">
+          <AccountCards account={acct.key} provider={acct.provider} title={s.paymentMethods} onCards={setCards} />
+        </ScrollView>
+      ) : null}
+    </>
+  );
+}
+
+function AccountCards({ account, provider, title, note, onCards }: { account?: StripeAccountKey; provider: 'stripe' | 'fake'; title: string; note?: string; onCards?: (c: SavedCard[]) => void }) {
   const { s, api, locale } = useApp();
-  const [cards, setCards] = useState<SavedCard[]>([]);
+  const [cards, setList] = useState<SavedCard[]>([]);
+  const setCards = useCallback((c: SavedCard[]) => { setList(c); onCards?.(c); }, [onCards]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
 

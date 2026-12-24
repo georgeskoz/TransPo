@@ -12,14 +12,25 @@ import { colors, radius, space } from './theme';
 
 export { colors, radius, space };
 
-export function Screen({ children, scroll = true }: { children: React.ReactNode; scroll?: boolean }) {
+export function Screen({ children, scroll = true, footer }: { children: React.ReactNode; scroll?: boolean;
+  /** Stays at the bottom while the content scrolls (the main button of a long page). */
+  footer?: React.ReactNode }) {
   const content = <View style={s.screenInner}>{children}</View>;
-  return scroll ? (
+  const body = scroll ? (
     <ScrollView style={s.screen} contentContainerStyle={{ paddingBottom: space(10) }} keyboardShouldPersistTaps="handled">
       {content}
     </ScrollView>
   ) : (
     <View style={s.screen}>{content}</View>
+  );
+  if (!footer) return body;
+  return (
+    <View style={s.screen}>
+      {body}
+      <View style={{ backgroundColor: colors.card, borderTopWidth: 1, borderColor: colors.line }}>
+        <View style={{ padding: space(4), gap: space(2), maxWidth: 640, width: '100%', alignSelf: 'center' }}>{footer}</View>
+      </View>
+    </View>
   );
 }
 

@@ -272,6 +272,38 @@ describe.skipIf(!url)('package delivery (PostGIS + websockets)', () => {
     expect((await get(`/v1/trips/${trip.id}/proof`, SENDER)).json()).toMatchObject({ method: 'pin', photo_url: expect.any(String) });
   });
 
+  it('takes the whole delivery at booking: contact and place at each end, contents declared', async () => {
+    const details = {
+      contents: 'Clés', declared: true,
+      pickup_details: { place: 'office', unit: 'Suite 300', spot: 'door', contact_name: 'Paul Roy', contact_phone: '819 555-0177' },
+      dropoff_details: { place: 'apartment', unit: '204, code 12', spot: 'curb' },
+    };
+    expect((await post('/v1/trips', parcel({ ...details, declared: undefined }), SENDER)).statusCode).toBe(400);
+
+    const { trip, courier, offer } = await carrying(details);
+    // The person handing it over is told a courier is coming, with the code to write.
+    expect(texts.map((x) => x.to)).toEqual(['+18195550177', '+18195550100']);
+    expect(texts[0]!.body).toContain(trip.parcel.label_code);
+    expect(texts[0]!.body).not.toContain(trip.delivery_pin);
+
+    // The offer has no unit, entry code or phone number: only the courier who takes it gets them.
+    expect(offer.trip.parcel).toMatchObject({ contents: 'Clés', sender_confirmed_at: expect.any(String) });
+    expect(JSON.stringify(offer)).not.toMatch(/Suite 300|code 12|5550177|555-0100/);
+    const arrived = await courier.next((m) => m.type === 'trip' && m.trip.status === 'arrived');
+    expect(arrived.trip.parcel).toMatchObject({
+      contact: { name: 'Paul Roy', phone: '+18195550177' }, pickup_details: { place: 'office', unit: 'Suite 300', spot: 'door' },
+      dropoff_details: details.dropoff_details,
+    });
+    const aboard = await courier.next((m) => m.type === 'trip' && m.trip.status === 'picked_up');
+    expect(aboard.trip.parcel.contact).toEqual({ name: 'Marie Tremblay', phone: '+18195550100' });
+    expect(JSON.stringify((await track(trip.tracking_token)).json())).not.toMatch(/Paul|Suite|code 12|555/);
+  });
+
+  it('sends no pickup text when the customer hands the package over themselves', async () => {
+    await book({ pickup_details: { spot: 'curb', contact_name: 'Sam', contact_phone: PHONES[0] } });
+    expect(texts.map((x) => x.to)).toEqual(['+18195550100']);
+  });
+
   it('confirms the handover: sender declares the contents, courier photographs the parcel, sender sees it', async () => {
     const sender = await connect(SENDER);
     const courier = await connect(C.car, RIDEAU_CENTRE);
