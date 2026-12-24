@@ -921,6 +921,8 @@ export interface DriverTripItem {
   payment_method: string | null; card_cents: number; cash_cents: number;
   /** Company account: the driver's share, paid apart from card payouts. */
   invoice_cents?: number;
+  /** The driver's share of a finished trip whose payment hasn't gone through yet (missing from older servers). */
+  pending_cents?: number;
   /** Below: null or missing from older servers. fare_cents = what the customer paid (null = nothing charged). */
   fare_cents?: number | null; rider_first_name?: string | null; street_hail?: boolean;
   cancelled_by?: 'rider' | 'driver' | 'staff' | 'system' | null; cancel_reason?: CancelReason | null;
@@ -933,8 +935,8 @@ export interface EarningsReport {
   period: EarningsPeriodName; from: string; to: string;
   /** The period under way: there is no next one. */
   current: boolean;
-  total_cents: number; card_cents: number; cash_cents: number; invoice_cents: number; tips_cents: number;
-  services: { service: 'taxi' | 'parcel'; trips: number; card_cents: number; cash_cents: number; invoice_cents: number; tips_cents: number; distance_m: number }[];
+  total_cents: number; card_cents: number; cash_cents: number; invoice_cents: number; /** Finished trips not paid yet; in the total. Missing from older servers. */ pending_cents?: number; tips_cents: number;
+  services: { service: 'taxi' | 'parcel'; trips: number; card_cents: number; cash_cents: number; invoice_cents: number; pending_cents?: number; tips_cents: number; distance_m: number }[];
   /** Per day (week, month) or per month (year); empty for a day. */
   bars: { from: string; total_cents: number; trips: number }[];
   fare_breakdown: EarningsTotals['fare_breakdown'];
@@ -957,7 +959,7 @@ export interface DriverTripDetail {
   distance_m: number; wait_seconds: number; to_pickup_seconds: number | null; ride_seconds: number | null;
   estimate_cents: number | null; fare_cents: number | null;
   /** Lines add up to total_cents. */
-  earnings: { total_cents: number; lines: { code: EarningLineCode; amount_cents: number }[] };
+  earnings: { total_cents: number; lines: { code: EarningLineCode; amount_cents: number }[]; /** Earned, but the customer's payment hasn't gone through yet. */ pending?: boolean };
   fare_breakdown: EarningsTotals['fare_breakdown'] | null;
   my_stars: number | null; can_rate: boolean; report: TripReportState | null;
 }

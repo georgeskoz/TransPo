@@ -23,7 +23,7 @@ export default function TripScreen() {
 
   if (!t) return <Screen>{error ? <Banner tone="danger" text={error} /> : <ActivityIndicator />}</Screen>;
   const taxi = t.service_type === 'taxi', cancelled = t.status === 'cancelled', cash = t.payment_method === 'cash';
-  const pay = cash ? r.paymentCash : t.payment_method === 'invoice' ? r.paymentInvoice : r.paymentCard;
+  const pay = t.earnings.pending ? s.earn.pending : cash ? r.paymentCash : t.payment_method === 'invoice' ? r.paymentInvoice : r.paymentCard;
   const mins = (sec: number | null) => (sec == null ? undefined : x.mins(Math.max(1, Math.round(sec / 60))));
   const clock = (iso: string | null) => (iso ? new Date(iso).toLocaleTimeString(locale === 'fr' ? 'fr-CA' : 'en-CA', { hour: '2-digit', minute: '2-digit' }) : '');
 
@@ -35,6 +35,8 @@ export default function TripScreen() {
         <Text style={{ color: colors.muted, fontWeight: '600' }}>{cash ? x.cashReceived : x.yourEarnings} · {taxi ? s.taxi : s.parcel}</Text>
       </View>
       {cancelled ? <Banner tone="warn" text={t.cancelled_by ? r.by[t.cancelled_by] : r.cancelled} /> : null}
+
+      {t.earnings.pending ? <Banner tone="warn" text={s.earn.pendingHint} /> : null}
 
       <Card>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>

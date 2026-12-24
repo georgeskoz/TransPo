@@ -148,8 +148,8 @@ export function textSenderFromEnv(env = process.env, log: (msg: string) => void 
 export function recipientText(p: { sender: string | null; url: string; pin?: string; brand?: string }) {
   const brand = p.brand || 'TransPo';
   const who = firstName(p.sender) || brand; // first name only: the text may be forwarded
-  const pinFr = p.pin ? ` Code de remise : ${p.pin}.` : '';
-  const pinEn = p.pin ? ` Delivery code: ${p.pin}.` : '';
+  const pinFr = p.pin ? ` NIP de livraison : ${p.pin}.` : '';
+  const pinEn = p.pin ? ` Delivery PIN: ${p.pin}.` : '';
   return `${brand} : ${who} vous envoie un colis.${pinFr} Suivi : ${p.url}\n${brand}: ${who} is sending you a parcel.${pinEn} Track: ${p.url}`;
 }
 

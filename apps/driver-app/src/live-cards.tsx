@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Image, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Keyboard, Linking, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import * as ImagePicker from 'expo-image-picker';
 import { Banner, Button, CancelReasonPicker, Field, RatingBadge, Row, colors } from '@transpo/ui';
@@ -189,7 +189,9 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
   // Parcels: a photo at the pickup (in front of the sender) and at every drop-off.
   const collecting = !taxi && step === 'picked_up';
   const photoNeeded = (collecting || delivering) && !trip.queued;
-  const hasProof = !!photo && (!delivering || rule !== 'pin' || pin.length === 4);
+  // Photo or PIN: no PIN at all is fine, but a half-typed one is never dropped silently.
+  const pinOk = pin.length === 4 || (rule !== 'pin' && !pin);
+  const hasProof = !!photo && (!delivering || pinOk);
   // Label codes: on every box at the pickup; the right box at the drop-off when others are in the car.
   const code = trip.parcel?.label_code;
   const others = aboard.filter((t) => t.parcel?.label_code);
@@ -211,6 +213,13 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
   const routeChange = useRouteChange(trip);
   const stop = !beforePickup && nextStop.index != null ? trip.stops![nextStop.index]! : null;
   const headedTo = beforePickup ? trip.pickup : stop ?? trip.dropoff;
+
+  // The number pad has no "Done" key: the 4th digit closes it, so the photo and deliver buttons show again.
+  const typePin = (v: string) => {
+    const digits = v.replace(/\D/g, '').slice(0, 4);
+    setPin(digits);
+    if (digits.length === 4) Keyboard.dismiss();
+  };
 
   const explain = (e: unknown) => {
     const code = e instanceof ApiError ? e.code : (e as Error).message;
@@ -309,7 +318,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
         : !(beforePickup ? trip.pickup_address : trip.dropoff_address) && !hail ? <Text style={{ color: colors.muted }}>→ {fmt(headedTo)}</Text> : null}
       {stop && !taxiLive ? <Button variant="secondary" title={s.stopDone} onPress={nextStop.done} /> : null}
       {!taxiLive && onNavigate && !trip.queued && !(hail && !trip.dropoff_address) ? <Button variant="secondary" title={`🧭 ${s.startNavigation}`} onPress={onNavigate} /> : null}
-      {pinAllowed ? <Field label={s.deliveryPin} hint={rule === 'pin_or_photo' ? s.proofEitherHint : undefined} value={pin} onChangeText={setPin} keyboardType="number-pad" maxLength={4} /> : null}
+      {pinAllowed ? <Field label={s.deliveryPin} hint={pin && !pinOk && rule === 'pin_or_photo' ? s.pinPartial : [s.pinIs(code), rule === 'pin_or_photo' ? s.proofEitherHint : null].filter(Boolean).join(' ')} value={pin} onChangeText={typePin} keyboardType="number-pad" maxLength={4} /> : null}
       {collecting && code ? <LabelCheck trip={trip} checked={labelSeen} onChange={setLabelSeen} s={s} /> : null}
       {photoNeeded ? (
         <View style={{ gap: 8 }}>

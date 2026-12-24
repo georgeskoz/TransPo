@@ -72,6 +72,9 @@ A courier can carry several customers' parcels and collect more on the way, up t
 6. Drop-off. The courier compares with the pickup photo, asks for the PIN when the sender chose hand
    delivery, takes a photo (always) and confirms. The sender sees "Drop-off confirmed". Photos are in
    private storage with short-lived links; staff see both on the trip page.
+   A wrong PIN is always refused. With "photo if nobody answers", an empty PIN is accepted (the photo is the
+   proof), a half-typed one is not. The PIN is 4 digits; the box code has letters.
+   The delivery shows in the driver's Earnings at once, as "Not paid yet" until the card payment goes through.
    `PARCEL_PHOTOS=optional` on the API lets driver apps older than this rule work without photos.
 7. Public tracking page `/track/<token>`: status, drop-off, and the courier's position only once
    the parcel is collected. Links stop working 48 hours after the delivery ends.

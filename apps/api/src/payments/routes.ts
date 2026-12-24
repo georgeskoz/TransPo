@@ -134,7 +134,7 @@ export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; paym
     const trips = (await db.query(
       `SELECT tr.id, tr.service_type, tr.status, COALESCE(tr.completed_at, tr.cancelled_at, tr.requested_at) AS ended_at,
               tr.pickup_address, tr.dropoff_address, tr.distance_m, tr.tip_cents + ${paidSql('tr').lateTip} AS tip_cents, tr.payment_method,
-              ${paidSql('tr').invoice} AS invoice_cents,
+              ${paidSql('tr').invoice} AS invoice_cents, ${paidSql('tr').pending} AS pending_cents,
               tr.cancelled_by, tr.street_hail, split_part(btrim(cu.full_name), ' ', 1) AS rider_first_name,
               CASE WHEN tr.status = 'completed' THEN COALESCE(tr.charged_cents, tr.cash_collected_cents, tr.total_cents) ELSE tr.charged_cents END AS fare_cents,
               CASE WHEN tr.status = 'cancelled' THEN (SELECT c.reason FROM trip_cancellations c WHERE c.trip_id = tr.id ORDER BY c.created_at DESC LIMIT 1) END AS cancel_reason,

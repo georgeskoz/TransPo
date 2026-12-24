@@ -13,9 +13,9 @@ export function RideLine({ t }: { t: DriverTripItem }) {
   const { s, locale } = useDriver();
   const r = s.rides;
   const taxi = t.service_type === 'taxi';
-  const paid = t.card_cents + t.cash_cents + (t.invoice_cents ?? 0);
+  const paid = t.card_cents + t.cash_cents + (t.invoice_cents ?? 0) + (t.pending_cents ?? 0);
   const cancelled = t.status === 'cancelled';
-  const pay = t.payment_method === 'cash' ? r.paymentCash : t.payment_method === 'invoice' ? r.paymentInvoice : r.paymentCard;
+  const pay = t.pending_cents ? s.earn.pending : t.payment_method === 'cash' ? r.paymentCash : t.payment_method === 'invoice' ? r.paymentInvoice : r.paymentCard;
   return (
     <Pressable onPress={() => router.push(`/trip/${t.id}` as Href)} accessibilityRole="button"
       style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 12, borderTopWidth: 1, borderTopColor: colors.line, opacity: pressed ? 0.6 : 1 })}>

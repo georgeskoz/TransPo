@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Image, KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from 'react-native';
+import { Image, Pressable, Text, View } from 'react-native';
 import * as Speech from 'expo-speech';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Button, colors } from '@transpo/ui';
+import { Button, KeyboardScroll, colors } from '@transpo/ui';
 import { km, type LiveTrip, type Locale, type LocationFix, type Strings, type TransPoClient } from '@transpo/client';
 import { haversineM, toScreen, type LatLng, type RouteStep, type Viewport } from '@transpo/geo';
 import { useDriver } from './driver-context';
@@ -224,13 +224,11 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
   if (meterOpen && taxiRunning) {
     // Full meter: the same panel as the trip card (meter, Pause / back to the map / Destination, end of ride).
     return (
-      <KeyboardAvoidingView style={{ flex: 1, backgroundColor: colors.ink }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{ flexGrow: 1, padding: 16, justifyContent: 'center' }}>
+      <KeyboardScroll style={{ flex: 1, backgroundColor: colors.ink }} contentContainerStyle={{ flexGrow: 1, padding: 16, justifyContent: 'center' }}>
         <MeterPanel dark trip={trip} m={meter} api={api} s={s} locale={locale}
           onNavigate={() => setMeterOpen(false)} navigateLabel={s.backToMap} navigateIcon="map"
           actionLabel={actionLabel} onAction={onAction} actionBusy={actionBusy} onCash={onCash} cashError={cashError} />
-      </ScrollView>
-      </KeyboardAvoidingView>
+      </KeyboardScroll>
     );
   }
 

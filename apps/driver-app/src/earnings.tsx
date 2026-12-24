@@ -103,13 +103,15 @@ export function EarningsTab() {
             <Card>
               <Label>{s.earningsByService}</Label>
               {r.services.map((x) => (
-                <Row key={x.service} label={`${x.service === 'taxi' ? s.earningsTaxi : s.earningsParcel} · ${x.trips}`} value={money(x.card_cents + x.cash_cents + x.invoice_cents, locale)} />
+                <Row key={x.service} label={`${x.service === 'taxi' ? s.earningsTaxi : s.earningsParcel} · ${x.trips}`} value={money(x.card_cents + x.cash_cents + x.invoice_cents + (x.pending_cents ?? 0), locale)} />
               ))}
               <View style={{ height: 1, backgroundColor: colors.line }} />
               <Row label={e.card} value={money(r.card_cents, locale)} />
               {r.cash_cents > 0 ? <Row label={e.cash} value={money(r.cash_cents, locale)} /> : null}
               {r.invoice_cents > 0 ? <Row label={e.invoice} value={money(r.invoice_cents, locale)} /> : null}
               {r.invoice_cents > 0 ? <Text style={{ color: colors.muted }}>{e.invoiceHint}</Text> : null}
+              {r.pending_cents ? <Row label={e.pending} value={money(r.pending_cents, locale)} /> : null}
+              {r.pending_cents ? <Text style={{ color: colors.muted }}>{e.pendingHint}</Text> : null}
             </Card>
           ) : null}
 
