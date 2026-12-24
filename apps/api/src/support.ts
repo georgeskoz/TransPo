@@ -117,7 +117,7 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool; store
               ST_Y(t.pickup_point::geometry) AS pickup_lat, ST_X(t.pickup_point::geometry) AS pickup_lng,
               ST_Y(t.dropoff_point::geometry) AS dropoff_lat, ST_X(t.dropoff_point::geometry) AS dropoff_lng,
               v.plate, v.make, v.model,
-              p.tier AS parcel_tier, p.recipient_name, p.pod_method, p.picked_up_at, p.delivered_at,
+              p.tier AS parcel_tier, p.recipient_name, p.recipient_phone, p.pickup_details, p.pod_method, p.picked_up_at, p.delivered_at,
               p.contents AS parcel_contents, p.boxes AS parcel_boxes, p.label_code AS parcel_label, p.sender_confirmed_at, p.pickup_photo_key, p.pod_storage_key,
               r.receipt_number,
               (SELECT jsonb_build_object('stars', stars, 'comment', comment, 'reasons', reasons, 'created_at', created_at) FROM trip_ratings WHERE trip_id = t.id) AS rider_rated_driver,
@@ -160,7 +160,10 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool; store
       /** Rider changed the destination on the way: each change with the new estimate, oldest first. */
       destination_changes: extra.destination_changes ?? [],
       vehicle: extra.plate ? { plate: extra.plate, make: extra.make, model: extra.model } : null,
-      parcel: extra.parcel_tier ? { tier: extra.parcel_tier, recipient_name: extra.recipient_name, pod_method: extra.pod_method, picked_up_at: extra.picked_up_at, delivered_at: extra.delivered_at,
+      parcel: extra.parcel_tier ? { tier: extra.parcel_tier, recipient_name: extra.recipient_name, recipient_phone: extra.recipient_phone,
+        /** Who hands the package over. */
+        pickup_contact: extra.pickup_details?.contact_name ? { name: extra.pickup_details.contact_name, phone: extra.pickup_details.contact_phone ?? null } : null,
+        pod_method: extra.pod_method, picked_up_at: extra.picked_up_at, delivered_at: extra.delivered_at,
         /** The sender's declaration and the two photos (short-lived links), for disputes. */
         boxes: extra.parcel_boxes, label_code: extra.parcel_label, contents: extra.parcel_contents, sender_confirmed_at: extra.sender_confirmed_at,
         pickup_photo_url: await photoUrl(extra.pickup_photo_key), dropoff_photo_url: await photoUrl(extra.pod_storage_key) } : null,

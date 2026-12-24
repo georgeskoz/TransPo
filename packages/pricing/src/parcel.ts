@@ -74,7 +74,7 @@ export const EXAMPLE_PARCEL_SURCHARGES: Surcharge[] = [
   { code: 'PARCEL_MEDIUM', label: 'Medium parcel', amount_cents: 300, applies_when: PARCEL_CONDITIONS.medium, taxable: true },
   { code: 'PARCEL_LARGE', label: 'Large parcel', amount_cents: 700, applies_when: PARCEL_CONDITIONS.large, taxable: true },
   { code: 'PARCEL_HEAVY', label: 'Heavy parcel (over 30 kg)', amount_cents: 1000, applies_when: PARCEL_CONDITIONS.heavy, taxable: true },
-  { code: 'PARCEL_EXPRESS', label: 'Express (direct, no other stops)', amount_cents: 600, applies_when: PARCEL_CONDITIONS.express, taxable: true },
+  { code: 'PARCEL_EXPRESS', label: 'Express (priority)', amount_cents: 600, applies_when: PARCEL_CONDITIONS.express, taxable: true },
 ];
 
 // ----------------------------------------------------------------------------- demand pricing

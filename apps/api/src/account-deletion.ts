@@ -131,6 +131,7 @@ export async function deleteAccount(
     // (not needed for tax records).
     const pods = await client.query(
       `UPDATE parcels p SET recipient_name = NULL, recipient_phone = NULL, instructions = NULL, pickup_instructions = NULL,
+              pickup_details = NULL, dropoff_details = NULL,
               tracking_token_hash = NULL, pod_storage_key = NULL, pickup_photo_key = NULL, contents = NULL,
               pod_erased_at = CASE WHEN COALESCE(old.pod_storage_key, old.pickup_photo_key) IS NOT NULL THEN $2::timestamptz ELSE p.pod_erased_at END
          FROM trips t, parcels old

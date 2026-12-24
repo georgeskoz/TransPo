@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import type { TripStatus } from '@transpo/dispatch';
 
+export interface ParcelStopDetails { place?: 'house' | 'apartment' | 'office' | 'hotel' | 'other'; unit?: string; spot?: 'curb' | 'door' | 'leave' }
+
 /**
  * Websocket protocol for GET /v1/live. JSON text frames, one message per frame.
  * The same shapes are exported from @transpo/client for the apps.
@@ -82,6 +84,11 @@ export interface LiveTrip {
     /** Once delivered. */
     pod_method?: 'pin' | 'photo' | null;
     delivered_at?: string;
+    /** Driver only: what kind of place each end is, the unit, and where the hand-over happens. */
+    pickup_details?: ParcelStopDetails;
+    dropoff_details?: ParcelStopDetails;
+    /** Driver only, once the trip is theirs: who to call at the stop they are heading to. */
+    contact?: { name: string | null; phone: string | null };
     /** Driver messages only. */
     pickup_instructions?: string | null;
     dropoff_instructions?: string | null;

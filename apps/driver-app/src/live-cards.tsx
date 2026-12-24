@@ -291,9 +291,10 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
       {trip.passengers ? <Row strong label={s.passengers} value={s.passengerCount(trip.passengers)} /> : null}
       {trip.has_pet || trip.extra_cargo ? <Row strong label={s.rideOptions} value={[trip.has_pet && petText(trip, s), trip.extra_cargo && s.optionCargo].filter(Boolean).join(' · ')} /> : null}
       {trip.group ? <Row label={s.groupTaxi(trip.group.seq, trip.group.size)} value="" /> : null}
-      {trip.passenger_contact ? <PassengerContact c={trip.passenger_contact} s={s} /> : null}
+      {trip.passenger_contact ? <PassengerContact c={trip.passenger_contact} s={s} label={s.passengerLabel} /> : null}
       {trip.billed_to ? <Banner tone="info" text={`${s.billedTo} ${trip.billed_to.name}. ${s.billedToHint}`} /> : null}
-      {trip.parcel?.recipient_name ? <Row label={s.recipient} value={trip.parcel.recipient_name} /> : null}
+      {trip.parcel ? <StopDetails trip={trip} s={s} /> : null}
+      {trip.parcel?.recipient_name && !(trip.status === 'picked_up' && trip.parcel.contact) ? <Row label={s.recipient} value={trip.parcel.recipient_name} /> : null}
       {trip.parcel?.weight_kg ? <Row label={s.handover.weight} value={`${trip.parcel.weight_kg.toLocaleString(locale === 'fr' ? 'fr-CA' : 'en-CA')} kg`} /> : null}
       {trip.parcel?.contents ? <Row strong label={s.handover.contents} value={trip.parcel.contents} /> : null}
       {collecting ? (trip.parcel?.sender_confirmed_at ? <Banner tone="info" text={`✓ ${s.handover.senderConfirmed}`} /> : <Banner tone="warn" text={s.handover.senderNotYet} />) : null}
@@ -402,11 +403,26 @@ function WaitBar({ left, total, label }: { left: number; total: number; label: s
 
 const fmt = (p: { lat: number; lng: number }) => `${p.lat.toFixed(4)}, ${p.lng.toFixed(4)}`;
 
-/** Taxi ordered for someone else: who to pick up, with Call and Text (the person who ordered isn't riding). */
-function PassengerContact({ c, s }: { c: NonNullable<LiveTrip['passenger_contact']>; s: Strings }) {
+/** Parcel: the kind of place, the unit and where to meet at the stop the courier is heading to, and who to call there. */
+function StopDetails({ trip, s }: { trip: LiveTrip; s: Strings }) {
+  const p = trip.parcel!;
+  const collecting = trip.status === 'matched' || trip.status === 'arrived';
+  const d = collecting ? p.pickup_details : p.dropoff_details;
+  const where = d ? [d.place && s.send.places[d.place], d.unit, d.spot && s.send.spots[d.spot]].filter(Boolean).join(' · ') : '';
+  const title = collecting ? s.send.pickup : s.send.dropoff;
+  return (
+    <>
+      {where ? <Row strong label={title} value={where} /> : null}
+      {p.contact ? <PassengerContact c={p.contact} s={s} label={collecting ? s.handover.contactPickup : s.recipient} /> : null}
+    </>
+  );
+}
+
+/** Who to meet, with Call and Text: a taxi passenger someone else ordered for, or the contact at a parcel stop. */
+function PassengerContact({ c, s, label }: { c: { name: string | null; phone: string | null }; s: Strings; label: string }) {
   return (
     <View style={{ gap: 6 }}>
-      <Row strong label={s.passengerLabel} value={c.name ?? '—'} />
+      <Row strong label={label} value={c.name ?? '—'} />
       {c.phone ? (
         <View style={{ flexDirection: 'row', gap: 8 }}>
           <View style={{ flex: 1 }}><Button variant="secondary" title={s.callPassenger} onPress={() => Linking.openURL(`tel:${c.phone}`)} /></View>

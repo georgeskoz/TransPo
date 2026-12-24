@@ -43,8 +43,19 @@ A courier can carry several customers' parcels and collect more on the way, up t
 
 ## Flow
 
-1. Sender books with pickup and drop-off instructions, the recipient's name and phone, and the
-   proof they want: PIN (hand over), photo (leave at the door), or either.
+1. The customer sends or receives in four steps: addresses; pickup and drop-off; the package; review.
+   - **Pickup and drop-off.** For each end: the exact spot on the map, the kind of place (house, apartment,
+     office, hotel, other) with the unit or entry code, who the courier meets and their phone, where
+     (outside at the vehicle, at the door), and instructions. The customer's own name and phone are filled
+     in at their end. The proof follows from the drop-off: met in person = PIN; left at the door = photo;
+     "leave at the door if nobody answers" = either.
+   - **Package.** What is inside, size, number of boxes, weight.
+   - **Review.** Everything with a link to change it, standard and express with their prices, price details,
+     package rules, the "nothing prohibited" declaration, promo code, the card, then Confirm. No tip here:
+     it is offered after the delivery. The same delivery ordered twice within minutes asks first.
+   Stored in `parcels.pickup_details` / `dropoff_details` (migration 0050). Units, entry codes and phones go
+   only to the courier who took the delivery; they can call or text the contact of the stop they are heading to.
+   When someone else hands the package over, they get a text with the code to write on it.
 2. With payments on, the price is held on the sender's card. The recipient then gets a text with
    the tracking link (and the PIN).
    **Label.** The booking gets a short code (`K7P4`). The customer writes it on every box (`K7P4 1/3`...)
@@ -53,7 +64,7 @@ A courier can carry several customers' parcels and collect more on the way, up t
    sometimes 6 hours or more after pickup).
 3. Live dispatch offers it to the nearest courier with room; couriers cross the Ottawa/Gatineau border freely.
 4. Handover. As soon as a courier is on the way, the sender's screen shows the package details and asks
-   what is inside and to confirm nothing in it is prohibited (`POST /v1/trips/:id/parcel/confirm`; kept with
+   what is inside and to confirm nothing in it is prohibited, unless that was done at booking (new apps; `POST /v1/trips/:id/parcel/confirm`; kept with
    the time and the version of the wording). The courier sees the answer. Without it they are warned,
    not blocked, because the parcel may be with a concierge.
 5. Pickup. The courier follows the steps on their screen, takes a photo of the parcel in front of the

@@ -101,7 +101,7 @@ export const DEFAULT_EXPRESS_RATE = 0.3;
 export function expressSurcharge(m: Pick<MarketSettings, 'parcel'>): Surcharge | null {
   const rate = m.parcel?.express_rate ?? DEFAULT_EXPRESS_RATE;
   if (!(rate > 0)) return null;
-  return { code: 'PARCEL_EXPRESS', label: 'Express (direct, no other stops)', amount_cents: 0, rate, applies_when: 'parcel_express', taxable: true, taxes_included: false };
+  return { code: 'PARCEL_EXPRESS', label: 'Express (priority)', amount_cents: 0, rate, applies_when: 'parcel_express', taxable: true, taxes_included: false };
 }
 
 export interface MarketSettings {

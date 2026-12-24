@@ -2,7 +2,7 @@
  * Live feed for the apps: one websocket to GET /v1/live that carries offers, trip status and
  * driver positions. Reconnects with backoff; the server re-sends active trips on every connect.
  */
-import type { LatLng, ServiceType, Trip } from './index';
+import type { LatLng, ParcelStopDetails, ServiceType, Trip } from './index';
 import type { PetSize } from './pets';
 
 export type TripStatus = Trip['status'];
@@ -51,6 +51,11 @@ export interface LiveTrip {
     proof_required?: 'pin' | 'photo' | 'pin_or_photo';
     pod_method?: 'pin' | 'photo' | null;
     delivered_at?: string;
+    /** Driver only: what kind of place each end is, the unit, and where the hand-over happens. */
+    pickup_details?: ParcelStopDetails;
+    dropoff_details?: ParcelStopDetails;
+    /** Driver only, once the trip is theirs: who to call at the stop they are heading to. */
+    contact?: { name: string | null; phone: string | null };
     /** Driver only. */
     pickup_instructions?: string | null;
     dropoff_instructions?: string | null;

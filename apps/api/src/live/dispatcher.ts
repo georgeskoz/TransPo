@@ -30,6 +30,7 @@ const DISPATCH_LEASE_MS = 20 * 60_000;
 /** Onboarding form chains whose permits a test driver gets (Quebec, Ottawa; TAXI_CLOSED_AREAS still applies). */
 const TEST_DRIVER_MARKETS = [['CA-QC', 'CA'], ['CA-ON-OTTAWA', 'CA-ON', 'CA']];
 import type { LiveTrip } from './protocol';
+import { toE164, type DropoffDetails, type PickupDetails } from '../parcels';
 import { parcelUnits } from '@transpo/pricing';
 import { driverRatingSql, publicRating, riderRatingSql } from '../ratings';
 import { shortNameSql } from '../ride-records';
@@ -85,6 +86,7 @@ export interface TripRow {
   /** Parcel handover: weight booked, the sender's confirmation, and the pickup time. */
   /** Boxes, the size of each as the sender picked it, and the code written on them. */
   boxes?: number | null; box_size?: 'small' | 'medium' | 'large' | null; label_code?: string | null;
+  pickup_details?: PickupDetails | null; dropoff_details?: DropoffDetails | null; recipient_phone?: string | null;
   weight_kg?: number | string | null; contents?: string | null; sender_confirmed_at?: Date | null; picked_up_at?: Date | null;
   charged_cents: number | null; fare_status: string | null; has_tip: boolean;
   /** {average, count}: the driver's (shown to the rider) and the customer's (shown to the driver). */
@@ -161,6 +163,7 @@ const TRIP_SQL = `
          (t.quote->'driver_payout'->>'net_to_driver_cents')::int AS payout_cents,
          COALESCE(p.tier, p.size) AS parcel_size, p.is_express, p.recipient_name, p.instructions,
          p.pickup_instructions, p.proof_required, p.is_heavy, p.pod_method, p.delivered_at,
+         p.pickup_details, p.dropoff_details, p.recipient_phone,
          p.weight_kg, p.boxes, p.size AS box_size, p.label_code, p.contents, p.sender_confirmed_at, p.picked_up_at,
          t.charged_cents, t.cancelled_by, t.dispatch_charge, t.passengers, t.delay_level, t.transit_started_at, t.arrived_at,
          t.scheduled_for, t.arrive_by, t.dispatched_at,
@@ -208,6 +211,15 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
         instructions: r.instructions,
         pickup_instructions: r.pickup_instructions, dropoff_instructions: r.instructions,
       });
+      // Units, entry codes and phone numbers: only the courier who took it (not on the offer), and only
+      // the contact of the stop they are heading to (the pickup, then the recipient).
+      if (r.driver_id && r.pickup_details) {
+        const { contact_name, contact_phone, ...pickup } = r.pickup_details;
+        t.parcel.pickup_details = pickup;
+        if (r.status === 'matched' || r.status === 'arrived') t.parcel.contact = { name: contact_name, phone: contact_phone };
+      }
+      if (r.driver_id && r.dropoff_details) t.parcel.dropoff_details = r.dropoff_details;
+      if (r.driver_id && r.status === 'picked_up' && r.recipient_phone) t.parcel.contact = { name: r.recipient_name, phone: toE164(r.recipient_phone) };
     }
   }
   if (audience === 'driver') t.payout_cents = r.payout_cents ?? undefined;

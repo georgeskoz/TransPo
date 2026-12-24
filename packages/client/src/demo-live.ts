@@ -6,7 +6,7 @@
 import type { LiveConnection, LiveHandlers, LiveServerMessage, LiveTrip, TripStatus } from './live';
 import type { DeliveryProof, LatLng, ProofRequired, TrackingView } from './index';
 
-interface DemoParcel { proof: ProofRequired; recipient: string; dropoff_address: string | null; size: 'small' | 'medium' | 'large'; express: boolean; boxes: number; label_code: string }
+interface DemoParcel { proof: ProofRequired; recipient: string; dropoff_address: string | null; size: 'small' | 'medium' | 'large'; express: boolean; boxes: number; label_code: string; contents?: string }
 
 /** Demo couriers get these three pickups one after the other, to show a run of several parcels. */
 const DEMO_RUN = [
@@ -63,7 +63,7 @@ export class DemoLive {
     const t = this.trips.get(id);
     if (!t) return;
     Object.assign(t, extra, { status });
-    if (status === 'picked_up') { t.picked_up_at = new Date().toISOString(); if (t.parcel) t.parcel.picked_up_at = t.picked_up_at; }
+    if (status === 'picked_up') { t.picked_up_at = new Date().toISOString(); if (t.parcel) { t.parcel.picked_up_at = t.picked_up_at; if (t.parcel.contact) t.parcel.contact = { name: t.parcel.recipient_name ?? null, phone: '+18195550111' }; } }
     this.emit({ type: 'trip', trip: this.public(t) });
   }
 
@@ -90,6 +90,8 @@ export class DemoLive {
           size: 'small', is_express: run.express, boxes: run.boxes, label_code: run.label, proof_required: 'pin_or_photo', recipient_name: run.to, weight_kg: 2, contents: 'Documents', sender_confirmed_at: new Date().toISOString(),
           pickup_instructions: 'Comptoir du service à la clientèle, niveau 1', dropoff_instructions: 'Porte de côté, sonner deux fois',
           instructions: 'Porte de côté, sonner deux fois',
+          pickup_details: { place: 'office', unit: 'Bureau 120', spot: 'door' }, dropoff_details: { place: 'apartment', unit: '204', spot: 'door' },
+          contact: { name: 'Sam', phone: '+18195550100' },
         } : undefined,
       };
       this.trips.set(id, { ...trip, pin: parcel ? '1234' : undefined });
@@ -165,7 +167,8 @@ export class DemoLive {
       requested_at: new Date().toISOString(), recipient: parcel?.recipient,
       ...(stops?.length ? { stops } : {}),
       ...(group ? { group } : {}),
-      parcel: parcel ? { size: parcel.size, is_express: parcel.express, boxes: parcel.boxes, label_code: parcel.label_code, proof_required: parcel.proof, recipient_name: parcel.recipient } : undefined,
+      parcel: parcel ? { size: parcel.size, is_express: parcel.express, boxes: parcel.boxes, label_code: parcel.label_code, proof_required: parcel.proof, recipient_name: parcel.recipient,
+        ...(parcel.contents ? { contents: parcel.contents, sender_confirmed_at: new Date().toISOString() } : {}) } : undefined,
     });
     this.emit({ type: 'trip', trip: this.public(this.trips.get(trip.id)!) });
     this.later(3000, () => this.set(trip.id, 'matched', { driver_id: 'demo-driver', driver_location: start, driver_rating: { average: 4.9, count: 214 } }));

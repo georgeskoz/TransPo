@@ -46,7 +46,7 @@ export function PromoField({ service, quote, promo, onChange }: {
         <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center' }}>
           <TextInput value={text} onChangeText={(v) => { setText(v); setError(undefined); }} placeholder={s.promoCode} accessibilityLabel={s.promoCode}
             autoCapitalize="characters" autoCorrect={false} maxLength={20}
-            style={{ flex: 1, borderWidth: 1, borderColor: colors.line, borderRadius: 10, padding: 10, fontSize: 15 }} />
+            style={{ flex: 1, minWidth: 0, borderWidth: 1, borderColor: colors.line, borderRadius: 10, padding: 10, fontSize: 15 }} />
           <Button title={s.promoApply} onPress={apply} loading={busy} disabled={!text.trim()} />
         </View>
       )}
