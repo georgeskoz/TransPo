@@ -1,8 +1,8 @@
-import { useCallback, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, Pressable, Text, View } from 'react-native';
 import { useFocusEffect } from 'expo-router';
 import { Banner, Button, Card, Label, ReportProblem, Row, colors } from '@transpo/ui';
-import { driverNumber, errorText, money, type RiderTripItem } from '@transpo/client';
+import { driverNumber, errorText, isActive, money, type RiderTripItem } from '@transpo/client';
 import { useApp } from './app-context';
 import { RatePrompt } from './rate';
 import { TripReceipt } from './receipt';
@@ -11,22 +11,37 @@ const PAGE = 20;
 
 /** The rider's past rides and deliveries: driver, car, fare; tap for the receipt, the rating (14 days) and "Report a problem". */
 export function RideHistory({ hide }: { hide: string[] }) {
-  const { s, api, locale } = useApp();
+  const { s, api, locale, live, dismissed } = useApp();
   const [trips, setTrips] = useState<RiderTripItem[]>();
   const [more, setMore] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
 
-  useFocusEffect(useCallback(() => {
-    api.myTrips({ limit: PAGE }).then((r) => { setTrips(r.trips); setMore(r.trips.length >= PAGE); setError(undefined); }).catch((e) => setError(errorText(e, locale)));
-  }, [api, locale]));
+  const asked = useRef(0);
+  const load = useCallback(() => {
+    const n = ++asked.current; // only the last request counts
+    api.myTrips({ limit: PAGE })
+      .then((r) => { if (n === asked.current) { setTrips(r.trips); setMore(r.trips.length >= PAGE); setError(undefined); } })
+      .catch((e) => { if (n === asked.current) setError(errorText(e, locale)); });
+  }, [api, locale]);
+  // Read again when the tab shows, and while it stays open: when a ride ends or its card is closed (it
+  // moves from the card to this list), and when the app comes back to the front.
+  const ended = Object.values(live).filter((t) => !isActive(t)).map((t) => `${t.id}:${t.status}`).sort().join();
+  const closed = dismissed.join();
+  useFocusEffect(useCallback(() => { load(); }, [load, ended, closed])); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    const sub = AppState.addEventListener('change', (next) => { if (next === 'active') load(); });
+    return () => sub.remove();
+  }, [load]);
 
   async function loadMore() {
     const last = trips?.[trips.length - 1];
     if (!trips || !last) return;
     setBusy(true);
+    const n = asked.current;
     try {
       const r = await api.myTrips({ limit: PAGE, before: last.ended_at });
+      if (n !== asked.current) return; // the list was read again meanwhile
       setTrips([...trips, ...r.trips.filter((x) => !trips.some((y) => y.id === x.id))]);
       setMore(r.trips.length >= PAGE);
     } catch (e) { setError(errorText(e, locale)); } finally { setBusy(false); }

@@ -9,7 +9,7 @@ const fixedRoute: RouteProvider = { async route() { return { distance_m: 5_000, 
 const U = { driver: '10000000-0000-0000-0000-0000000009f1', other: '10000000-0000-0000-0000-0000000009f2', rider: '10000000-0000-0000-0000-0000000009f3' };
 const DRIVER = '20000000-0000-0000-0000-0000000009f1', OTHER = '20000000-0000-0000-0000-0000000009f2';
 const id = (n: number) => `30000000-0000-4000-8000-0000000009f${n}`;
-const CARD = id(1), CASH = id(2), COMPANY = id(3), CANCELLED = id(4), DEC31 = id(5), JAN1 = id(6), PACKAGE = id(7), UNPAID_HAIL = id(8);
+const CARD = id(1), CASH = id(2), COMPANY = id(3), CANCELLED = id(4), DEC31 = id(5), JAN1 = id(6), PACKAGE = id(7), UNPAID_HAIL = id(8), UNPAID_TAXI = id(9);
 const PHONE = { driver: '+18195550921', other: '+18195550922', rider: '+18195550923' };
 
 /** $20.00 fare + $0.90 levy, 25% fee: GST 1.05 + QST 2.08 on 20.90 (fare part 1.00 + 2.00), fee 5.00 + GST 0.25 + QST 0.50. */
@@ -63,7 +63,7 @@ describe.skipIf(!url)('driver earnings by period and ride details (PostGIS)', ()
   const db = createPool(url);
   const app = buildApp({ db, routes: fixedRoute, push: null, auth: { secret: 'test-secret-test-secret-test-secret-1234', sender: { async send() {} }, exposeCodes: true } });
   let driver = '', other = '', rider = '';
-  const trips = [1, 2, 3, 4, 5, 6, 7, 8].map(id);
+  const trips = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(id);
 
   async function signIn(phone: string, role: 'rider' | 'driver') {
     const { challenge_id, dev_code } = (await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { phone, role } })).json();
@@ -151,6 +151,13 @@ describe.skipIf(!url)('driver earnings by period and ride details (PostGIS)', ()
     // Once it is paid, only the transfer counts.
     await paid(PACKAGE, 'fare', 2403, 1725, BREAKDOWN);
     expect(await period('day', '2024-05-07')).toMatchObject({ total_cents: 1725, card_cents: 1725, pending_cents: 0 });
+  });
+
+  it('a taxi ride with no cash and no card payment (payments off) counts too, and is in the customer\'s list', async () => {
+    await trip(UNPAID_TAXI, '2024-06-04 21:46', null);
+    expect(await period('day', '2024-06-04')).toMatchObject({ total_cents: 1500, pending_cents: 1500, trips: [{ id: UNPAID_TAXI, service_type: 'taxi', pending_cents: 1500 }] });
+    const mine = (await call('GET', '/v1/me/trips?limit=100', rider)).json();
+    expect(mine.trips.find((t: { id: string }) => t.id === UNPAID_TAXI)).toMatchObject({ status: 'completed', service_type: 'taxi', fare_cents: 2403 });
   });
 
   it('week from Monday, month and year, with their bars', async () => {
