@@ -9,7 +9,7 @@ const fixedRoute: RouteProvider = { async route() { return { distance_m: 5_000, 
 const U = { driver: '10000000-0000-0000-0000-0000000009f1', other: '10000000-0000-0000-0000-0000000009f2', rider: '10000000-0000-0000-0000-0000000009f3' };
 const DRIVER = '20000000-0000-0000-0000-0000000009f1', OTHER = '20000000-0000-0000-0000-0000000009f2';
 const id = (n: number) => `30000000-0000-4000-8000-0000000009f${n}`;
-const CARD = id(1), CASH = id(2), COMPANY = id(3), CANCELLED = id(4), DEC31 = id(5), JAN1 = id(6);
+const CARD = id(1), CASH = id(2), COMPANY = id(3), CANCELLED = id(4), DEC31 = id(5), JAN1 = id(6), PACKAGE = id(7), UNPAID_HAIL = id(8);
 const PHONE = { driver: '+18195550921', other: '+18195550922', rider: '+18195550923' };
 
 /** $20.00 fare + $0.90 levy, 25% fee: GST 1.05 + QST 2.08 on 20.90 (fare part 1.00 + 2.00), fee 5.00 + GST 0.25 + QST 0.50. */
@@ -47,6 +47,10 @@ describe('how a ride\'s pay is worked out', () => {
     expect(r.lines.map((x) => x.code)).toEqual(['fare', 'platform_fee', 'fee_gst', 'fee_qst']);
     expect(total(r.lines)).toBe(1425);
   });
+  it('a finished trip whose payment has not gone through shows what the driver earned', () => {
+    const r = earningLines({ ...base, payment_method: null, pending_cents: 1500, transfers: [] });
+    expect(r).toEqual({ total_cents: 1500, lines: [{ code: 'fare', amount_cents: 2000 }, { code: 'platform_fee', amount_cents: -500 }] });
+  });
   it('company accounts and cash', () => {
     const inv = earningLines({ ...base, payment_method: 'invoice', invoice_cents: 1725, transfers: [] });
     expect(inv.lines.at(-1)).toEqual({ code: 'taxes_net', amount_cents: 225 });
@@ -59,7 +63,7 @@ describe.skipIf(!url)('driver earnings by period and ride details (PostGIS)', ()
   const db = createPool(url);
   const app = buildApp({ db, routes: fixedRoute, push: null, auth: { secret: 'test-secret-test-secret-test-secret-1234', sender: { async send() {} }, exposeCodes: true } });
   let driver = '', other = '', rider = '';
-  const trips = [1, 2, 3, 4, 5, 6].map(id);
+  const trips = [1, 2, 3, 4, 5, 6, 7, 8].map(id);
 
   async function signIn(phone: string, role: 'rider' | 'driver') {
     const { challenge_id, dev_code } = (await app.inject({ method: 'POST', url: '/v1/auth/otp/start', payload: { phone, role } })).json();
@@ -129,6 +133,24 @@ describe.skipIf(!url)('driver earnings by period and ride details (PostGIS)', ()
     expect(d.trips[0]).toMatchObject({ card_cents: 2025, tip_cents: 300 });
     // Driver 1500 + 300 tip - 75; taxes 313 + 75; levy 90. The parts add up to what the customer paid.
     expect(d.fare_breakdown).toEqual({ customer_cents: 2703, driver_cents: 1725, fee_cents: 500, tax_cents: 388, other_cents: 90 });
+  });
+
+  it('a delivered package counts even when its payment has not gone through (payments off)', async () => {
+    await trip(PACKAGE, '2024-05-07 10:00', null);
+    await db.query(`UPDATE trips SET service_type = 'parcel' WHERE id = $1`, [PACKAGE]);
+    await trip(UNPAID_HAIL, '2024-05-07 11:00', null);
+    await db.query(`UPDATE trips SET street_hail = true WHERE id = $1`, [UNPAID_HAIL]);
+    const d = await period('day', '2024-05-07');
+    expect(d).toMatchObject({ total_cents: 1500, card_cents: 0, pending_cents: 1500 });
+    expect(d.services).toContainEqual(expect.objectContaining({ service: 'parcel', trips: 1, pending_cents: 1500 }));
+    expect(d.trips.map((t: { id: string; pending_cents: number }) => [t.id, t.pending_cents])).toEqual([[UNPAID_HAIL, 0], [PACKAGE, 1500]]);
+    expect((await period('week', '2024-05-07')).bars[1]).toMatchObject({ total_cents: 1500 });
+    const list = (await call('GET', '/v1/drivers/me/trips', driver)).json();
+    expect(list.trips.find((t: { id: string }) => t.id === PACKAGE)).toMatchObject({ pending_cents: 1500 });
+    expect((await call('GET', `/v1/drivers/me/trips/${PACKAGE}`, driver)).json()).toMatchObject({ service_type: 'parcel', earnings: { total_cents: 1500, pending: true } });
+    // Once it is paid, only the transfer counts.
+    await paid(PACKAGE, 'fare', 2403, 1725, BREAKDOWN);
+    expect(await period('day', '2024-05-07')).toMatchObject({ total_cents: 1725, card_cents: 1725, pending_cents: 0 });
   });
 
   it('week from Monday, month and year, with their bars', async () => {

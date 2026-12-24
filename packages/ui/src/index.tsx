@@ -4,34 +4,27 @@
  */
 import React from 'react';
 import {
-  ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, TextInput, View,
+  ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View,
   type StyleProp, type TextInputProps, type ViewStyle,
 } from 'react-native';
 
+import { KeyboardScroll } from './keyboard';
 import { colors, radius, space } from './theme';
 
 export { colors, radius, space };
+export { KeyboardScroll, useKeyboardOverlap, useRevealInput } from './keyboard';
 
 export function Screen({ children, scroll = true, footer }: { children: React.ReactNode; scroll?: boolean;
   /** Stays at the bottom while the content scrolls (the main button of a long page). */
   footer?: React.ReactNode }) {
   const content = <View style={s.screenInner}>{children}</View>;
-  const body = scroll ? (
-    <ScrollView style={s.screen} contentContainerStyle={{ paddingBottom: space(10) }} keyboardShouldPersistTaps="handled">
-      {content}
-    </ScrollView>
-  ) : (
-    <View style={s.screen}>{content}</View>
-  );
-  if (!footer) return body;
-  return (
-    <View style={s.screen}>
-      {body}
-      <View style={{ backgroundColor: colors.card, borderTopWidth: 1, borderColor: colors.line }}>
-        <View style={{ padding: space(4), gap: space(2), maxWidth: 640, width: '100%', alignSelf: 'center' }}>{footer}</View>
-      </View>
+  const foot = footer ? (
+    <View style={{ backgroundColor: colors.card, borderTopWidth: 1, borderColor: colors.line }}>
+      <View style={{ padding: space(4), gap: space(2), maxWidth: 640, width: '100%', alignSelf: 'center' }}>{footer}</View>
     </View>
-  );
+  ) : null;
+  if (!scroll) return <View style={s.screen}><View style={{ flex: 1 }}>{content}</View>{foot}</View>;
+  return <KeyboardScroll style={s.screen} contentContainerStyle={{ paddingBottom: space(10) }} footer={foot}>{content}</KeyboardScroll>;
 }
 
 export function Title({ children, sub }: { children: React.ReactNode; sub?: string }) {

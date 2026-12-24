@@ -3,8 +3,9 @@
  * bar), with the language switch in its corner, and a white sheet with the form that overlaps it.
  */
 import React from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { UI_STRINGS } from '@transpo/client';
+import { KeyboardScroll } from './keyboard';
 import { colors, radius, space } from './theme';
 
 /** Navy of the TransPo logo. */
@@ -21,29 +22,27 @@ export interface AuthShellProps {
 
 export function AuthShell({ hero, insetTop = 0, language, children }: AuthShellProps) {
   return (
-    <KeyboardAvoidingView style={{ flex: 1, backgroundColor: NAVY }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-      <ScrollView
-        style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1 }} keyboardShouldPersistTaps="handled"
-        // Pulling down shows more of the band, never a white gap.
-        bounces={false}
-      >
-        <View style={[st.hero, { paddingTop: insetTop + space(3) }]}>
-          <View style={st.decorA} />
-          <View style={st.decorB} />
-          {language ? (
-            <View style={st.langRow}><LanguagePill value={language.value} onChange={language.onChange} /></View>
-          ) : null}
-          <View style={st.heroBody}>{hero}</View>
+    <KeyboardScroll
+      style={{ flex: 1, backgroundColor: NAVY }} contentContainerStyle={{ flexGrow: 1 }}
+      // Pulling down shows more of the band, never a white gap.
+      bounces={false}
+    >
+      <View style={[st.hero, { paddingTop: insetTop + space(3) }]}>
+        <View style={st.decorA} />
+        <View style={st.decorB} />
+        {language ? (
+          <View style={st.langRow}><LanguagePill value={language.value} onChange={language.onChange} /></View>
+        ) : null}
+        <View style={st.heroBody}>{hero}</View>
+      </View>
+      <View style={st.sheet}>
+        <View style={st.sheetInner}>
+          {children}
+          {/* Credit at the foot of every sign-in and sign-up screen. */}
+          <Text style={st.credit}>{UI_STRINGS[language?.value ?? 'fr'].builtBy}</Text>
         </View>
-        <View style={st.sheet}>
-          <View style={st.sheetInner}>
-            {children}
-            {/* Credit at the foot of every sign-in and sign-up screen. */}
-            <Text style={st.credit}>{UI_STRINGS[language?.value ?? 'fr'].builtBy}</Text>
-          </View>
-        </View>
-      </ScrollView>
-    </KeyboardAvoidingView>
+      </View>
+    </KeyboardScroll>
   );
 }
 

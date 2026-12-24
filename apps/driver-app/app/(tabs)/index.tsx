@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ComponentRef } from 'react';
 import { router, useFocusEffect } from 'expo-router';
 import { Animated, Easing, Linking, Modal, Pressable, ScrollView, StyleSheet, Switch, Text, View, useWindowDimensions } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Banner, Button, Card, Label, RatingPrompt, Screen, Segmented, colors } from '@transpo/ui';
+import { Banner, Button, Card, Label, RatingPrompt, Screen, Segmented, colors, useKeyboardOverlap, useRevealInput } from '@transpo/ui';
 import { ApiError, errorText, money, nextStep, runStops, type DriverMode, type DriverReadiness, type InspectionForm, type LiveTrip } from '@transpo/client';
 import { activateKeepAwakeAsync, deactivateKeepAwake } from 'expo-keep-awake';
 import { inspectionStatusText, needsInspection } from '@/src/inspection-status';
@@ -113,6 +113,9 @@ export default function HomeScreen() {
 
   // Today's earnings, on top of the map (opens Earnings): read again after each ride and when Home shows.
   const [today, setToday] = useState<number>();
+  const bottomRef = useRef<ComponentRef<typeof View>>(null);
+  const { overlap: keyboard, onLayout: keyboardLayout } = useKeyboardOverlap(bottomRef);
+  const reveal = useRevealInput(keyboard);
   const tripCount = live.trips.length;
   useFocusEffect(useCallback(() => {
     api.payments.earningsReport('day').then((e) => setToday(e.total_cents)).catch(() => undefined);
@@ -296,8 +299,10 @@ export default function HomeScreen() {
       </View>
 
       {/* Bottom: the offer, the trip, or GO / the status bar. */}
-      <View style={st.bottom} pointerEvents="box-none" onLayout={(e) => setSheetH(Math.round(e.nativeEvent.layout.height))}>
-        {!live.offer ? (
+      <View ref={bottomRef} style={[st.bottom, keyboard > 0 && { paddingTop: insets.top, paddingBottom: keyboard }]} pointerEvents="box-none"
+        // Typing (PIN, tip, note) lifts the sheet over the keyboard; the map behind keeps its framing.
+        onLayout={(e) => { keyboardLayout(); if (!keyboard) setSheetH(Math.round(e.nativeEvent.layout.height)); }}>
+        {!live.offer && !keyboard ? (
           // Over the map: safety on the left, GO in the middle, the street-hail meter on the right.
           <View style={st.floating} pointerEvents="box-none">
             <SafetyButton position={live.position} night={night} />
@@ -315,7 +320,7 @@ export default function HomeScreen() {
             <OfferCard key={live.offer.trip.id} offer={live.offer} s={s} locale={locale} onRespond={live.respond} routes={routes} position={live.position} />
           </View>
         ) : sheetUp ? (
-          <ScrollView style={[st.sheet, { maxHeight: height * 0.62 }]} contentContainerStyle={{ padding: 12, gap: 12 }} keyboardShouldPersistTaps="handled">
+          <ScrollView {...reveal} style={[st.sheet, { maxHeight: height * 0.62, flexShrink: 1 }]} contentContainerStyle={{ padding: 12, gap: 12 }} keyboardShouldPersistTaps="handled">
             <View style={st.grip} />
             {parcels.length > 1 ? <RunList stops={run} openId={openParcel?.id} onOpen={setOpenStop} s={s} /> : null}
             {parcels.length > 1 && openParcel && next && openParcel.id !== next.trip_id ? <Banner tone="warn" text={s.run.notNext} /> : null}
@@ -467,7 +472,7 @@ const st = StyleSheet.create({
     shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 6, shadowOffset: { width: 0, height: 2 }, elevation: 5 },
   warnings: { position: 'absolute', left: 12, right: 12, gap: 6 },
   address: { flexDirection: 'row', alignItems: 'center', gap: 12, backgroundColor: colors.ink, borderRadius: 14, paddingHorizontal: 16, paddingVertical: 12 },
-  bottom: { position: 'absolute', left: 0, right: 0, bottom: 0 },
+  bottom: { position: 'absolute', left: 0, right: 0, bottom: 0, maxHeight: '100%' },
   sheet: { backgroundColor: '#fff', borderTopLeftRadius: 20, borderTopRightRadius: 20,
     shadowColor: '#000', shadowOpacity: 0.2, shadowRadius: 10, shadowOffset: { width: 0, height: -2 }, elevation: 12 },
   grip: { alignSelf: 'center', width: 40, height: 5, borderRadius: 3, backgroundColor: colors.line },
