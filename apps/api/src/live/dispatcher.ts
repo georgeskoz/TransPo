@@ -27,6 +27,10 @@ export function outOfCity(origin: string | null, pickup: string | null, dropoff:
 
 /** Longest a dispatch can run (rounds x offers); the shared lease expires after it if an instance dies. */
 const DISPATCH_LEASE_MS = 20 * 60_000;
+/** After the last round, how long a trip keeps waiting while a driver it could go to is answering another offer. */
+const HOLD_MAX_MS = 3 * 60_000;
+/** Fallback re-check during that wait; normally the driver's answer wakes the trip at once. */
+const HOLD_RECHECK_MS = 15_000;
 /** Onboarding form chains whose permits a test driver gets (Quebec, Ottawa; TAXI_CLOSED_AREAS still applies). */
 const TEST_DRIVER_MARKETS = [['CA-QC', 'CA'], ['CA-ON-OTTAWA', 'CA-ON', 'CA']];
 import type { LiveTrip } from './protocol';
@@ -59,7 +63,7 @@ export interface DispatcherOptions {
   config?: Partial<DispatchConfig>;
   /** Matching rounds before a trip is marked unfulfilled. */
   rounds?: number;
-  /** Pause between rounds, so drivers coming online or finishing a trip get a chance. */
+  /** Longest pause between rounds (a driver freed by another trip ends it at once), so drivers coming online or finishing a trip get a chance. */
   retryDelayMs?: number;
   /** Called when nobody took the trip (e.g. to release the rider's card hold). */
   onUnfulfilled?: (tripId: string) => void;
@@ -289,12 +293,17 @@ export class Dispatcher {
   readonly cfg: DispatchConfig;
   readonly licensing: TaxiLicensingConfig;
   private running = new Set<string>();
+  /** Trips being dispatched here, oldest first: told when a driver becomes free. */
+  private waiting = new Map<string, FreeSignal>();
   private idle: Promise<unknown>[] = [];
 
   constructor(private db: pg.Pool, private repo: Repo, private hub: LiveHub, private opts: DispatcherOptions = {}) {
     this.cfg = { ...DEFAULT_CONFIG, ...opts.config };
     this.licensing = opts.licensing ?? taxiLicensingFromEnv(process.env);
     hub.isDispatching = (id) => this.running.has(id);
+    hub.onDriverFree = (driverId, by) => {
+      for (const [tripId, signal] of this.waiting) if (tripId !== by) signal.free(driverId);
+    };
     // An offer withdrawn because the rider cancelled is not the driver's answer: not kept.
     hub.onOfferResult = async (driverId, tripId, result, offeredAt) => {
       await this.db.query(
@@ -472,6 +481,7 @@ export class Dispatcher {
       if (!(await this.hub.kv.set(key, this.hub.instanceId, { nx: true, px: DISPATCH_LEASE_MS }))) return null;
       try { return await this.run(tripId, exclude); } finally {
         this.running.delete(tripId);
+        this.waiting.delete(tripId);
         this.hub.broker.forget(tripId);
         await this.hub.offerDone(tripId).catch(() => undefined);
         await this.hub.kv.delIfEquals(key, this.hub.instanceId);
@@ -561,18 +571,22 @@ export class Dispatcher {
     // Neither do drivers who turned off pets or extra cargo, when the ride has one.
     const optedOut = await this.optionFiltered(row);
     const skip = { has: (id: string) => tried.has(id) || filtered.has(id) || optedOut.has(id) };
-    const store = scopedStore(this.hub.store, skip);
+    // Drivers this trip could go to who are answering another trip's offer right now.
+    let held = false;
+    const store = scopedStore(this.hub.store, skip, { held: () => { held = true; }, freed: (id) => this.hub.driverFree(id, tripId) });
+    const signal = new FreeSignal(skip);
+    this.waiting.set(tripId, signal);
     const deps = { store, eta: this.hub.eta, channel: this.hub.channel };
     const cfg = await this.configFor(tripId);
     const rounds = this.opts.rounds ?? 3;
 
     let diagnosis: DispatchDiagnosis | undefined;
-    for (let round = 0; round < rounds; round++) {
-      if (round > 0) {
-        await sleep(this.opts.retryDelayMs ?? 15_000);
-        const now = await this.trip(tripId);
-        if (!now || now.status !== 'requested') return null;
-      }
+    let round = 0;
+    let roundEnds: number | undefined;
+    let holdUntil = 0;
+    for (;;) {
+      held = false;
+      signal.reset();
       let outcome = row.service_type === 'taxi'
         ? await dispatchTaxi({ trip_id: tripId, service_type: 'taxi', pickup, required_permits: required, alternative_permits: alternatives, min_seats: seatsNeeded(row.passengers) }, deps, cfg)
         : await dispatchParcel({
@@ -597,6 +611,7 @@ export class Dispatcher {
           // Rider cancelled while the driver was accepting: free the driver.
           await this.hub.store.setActiveTrip(outcome.driver_id, (await this.hub.activeTrips(outcome.driver_id)).length ? 'parcel' : 'none');
           await this.hub.toDriver(outcome.driver_id, { type: 'offer_withdrawn', trip_id: tripId, reason: 'trip_cancelled' });
+          await this.hub.driverFree(outcome.driver_id, tripId);
           return null;
         }
         // Where the driver sets off from: their position, or the drop-off they finish first (chained ride).
@@ -615,6 +630,20 @@ export class Dispatcher {
       // Nobody matched this round: look at every online driver (this also refreshes a driver whose
       // cached profile is out of date, e.g. inspection signed since they connected).
       diagnosis = await this.diagnose(row, tried, filtered, optedOut).catch((e) => { console.error('dispatch diagnosis failed', tripId, e); return undefined; });
+
+      // Wait for the next round, or until another trip lets go of a driver, whichever comes first.
+      // An attempt made because a driver came free is extra: it doesn't use up a round.
+      if (round < rounds - 1) {
+        roundEnds ??= Date.now() + (this.opts.retryDelayMs ?? 15_000);
+        if (!(await signal.wait(roundEnds - Date.now()))) { round++; roundEnds = undefined; }
+      } else {
+        // Out of rounds. A driver still answering another offer (up to 40 s) may be free in a moment: don't give up on them yet.
+        holdUntil ||= Date.now() + HOLD_MAX_MS;
+        if (!(held || signal.fired) || Date.now() >= holdUntil) break;
+        await signal.wait(HOLD_RECHECK_MS);
+      }
+      const now = await this.trip(tripId);
+      if (!now || now.status !== 'requested') return null;
     }
     return this.finishUnfulfilled(row, diagnosis);
   }
@@ -813,15 +842,48 @@ export class Dispatcher {
 }
 
 /** Same store, but drivers who already passed on this trip are treated as busy in later rounds. */
-function scopedStore(store: DriverStateStore, skip: { has(id: string): boolean }): DriverStateStore {
+function scopedStore(store: DriverStateStore, skip: { has(id: string): boolean }, on: { held(): void; freed(driverId: string): Promise<void> }): DriverStateStore {
   return {
     driversInCells: (c) => store.driversInCells(c),
     getStates: (ids) => store.getStates(ids),
-    isLocked: async (id) => skip.has(id) || store.isLocked(id),
-    tryLock: (id, trip, ttl) => store.tryLock(id, trip, ttl),
-    unlock: (id, trip) => store.unlock(id, trip),
+    isLocked: async (id) => {
+      if (skip.has(id)) return true;
+      const locked = await store.isLocked(id);
+      if (locked) on.held();
+      return locked;
+    },
+    tryLock: async (id, trip, ttl) => {
+      const got = await store.tryLock(id, trip, ttl);
+      if (!got) on.held();
+      return got;
+    },
+    unlock: async (id, trip) => { await store.unlock(id, trip); await on.freed(id); },
     setActiveTrip: (id, type) => store.setActiveTrip(id, type),
   };
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** Tells one waiting trip that a driver it may still go to is free. Remembers it when that happens mid-attempt. */
+class FreeSignal {
+  fired = false;
+  private wake?: () => void;
+  constructor(private skip: { has(id: string): boolean }) {}
+
+  free(driverId: string) {
+    if (this.skip.has(driverId)) return;
+    this.fired = true;
+    this.wake?.();
+  }
+
+  reset() { this.fired = false; }
+
+  /** True as soon as a driver is free, false after `ms`. */
+  async wait(ms: number): Promise<boolean> {
+    if (this.fired) return true;
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(resolve, Math.max(0, ms));
+      this.wake = () => { clearTimeout(timer); resolve(); };
+    });
+    this.wake = undefined;
+    return this.fired;
+  }
+}
