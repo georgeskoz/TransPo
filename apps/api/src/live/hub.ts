@@ -36,6 +36,7 @@ type BusMsg =
   | { op: 'respond'; from: string; driver_id: string; trip_id: string; accept: boolean }
   | { op: 'gone'; from: string; driver_id: string }
   | { op: 'cancel'; from: string; trip_id: string }
+  | { op: 'free'; from: string; driver_id: string; trip_id: string }
   | { op: 'disconnect'; from: string; role: 'driver' | 'rider'; id: string; reason: string };
 
 /**
@@ -70,6 +71,8 @@ export class LiveHub {
   onOfferResult?: (driverId: string, tripId: string, result: 'accepted' | 'declined' | 'timeout', offeredAt: Date) => Promise<void>;
   /** Whether this instance runs dispatch for a trip (set by the Dispatcher). */
   isDispatching: (tripId: string) => boolean = () => false;
+  /** A driver may take a new offer again; wakes the trips waiting on this instance (set by the Dispatcher). */
+  onDriverFree?: (driverId: string, tripId: string) => void;
   private heartbeat?: ReturnType<typeof setInterval>;
   private closed = false;
   private log: (msg: string, e?: unknown) => void;
@@ -131,6 +134,7 @@ export class LiveHub {
       case 'respond': this.broker.respond(m.driver_id, m.trip_id, m.accept); break;
       case 'gone': this.broker.driverGone(m.driver_id); break;
       case 'cancel': if (this.isDispatching(m.trip_id)) this.broker.cancelTrip(m.trip_id); break;
+      case 'free': this.onDriverFree?.(m.driver_id, m.trip_id); break;
       case 'disconnect': {
         const map = this.sockets(m.role);
         for (const ws of map.get(m.id) ?? []) ws.close(4403, m.reason);
@@ -299,6 +303,15 @@ export class LiveHub {
     await this.bus({ op: 'cancel', from: this.instanceId, trip_id: tripId });
   }
 
+  /**
+   * This driver is done with `tripId` (offer declined, expired or withdrawn; trip cancelled or finished):
+   * trips waiting for a driver, on any instance, try again now instead of at their next round.
+   */
+  async driverFree(driverId: string, tripId: string) {
+    // Only speeds things up (the next round still comes), so a failure must not fail the caller.
+    await this.bus({ op: 'free', from: this.instanceId, driver_id: driverId, trip_id: tripId }).catch((e) => this.log('driver free signal failed', e));
+  }
+
   /** Dispatch for a trip is over. */
   async offerDone(tripId: string) {
     await this.kv.del(this.k(`offertrip:${tripId}`), this.k(`pushed:${tripId}`));
@@ -465,9 +478,11 @@ export class LiveHub {
   async detachTrip(driverId: string, tripId: string) {
     await this.kv.hdel(this.k(`trips:${driverId}`), tripId);
     await this.syncLoad(driverId);
-    if ((await this.activeTrips(driverId)).length) return;
-    const p = await this.profile(driverId);
-    if (p?.active_mode === 'offline' || !(await this.isConnected(driverId))) await this.store.remove(driverId);
+    if (!(await this.activeTrips(driverId)).length) {
+      const p = await this.profile(driverId);
+      if (p?.active_mode === 'offline' || !(await this.isConnected(driverId))) { await this.store.remove(driverId); return; }
+    }
+    await this.driverFree(driverId, tripId);
   }
 
   async activeTrips(driverId: string): Promise<ActiveTrip[]> {
