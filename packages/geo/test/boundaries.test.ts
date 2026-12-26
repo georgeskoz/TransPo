@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { SERVICE_AREAS, SERVICE_BBOX, resolveJurisdiction } from '../src/index';
+import { SERVICE_AREAS, inCanadaBox, resolveJurisdiction } from '../src/index';
 
 // Real addresses on each side of the river (coordinates from the cities' address points).
 export const PLACES = {
@@ -58,14 +58,16 @@ describe('official city boundaries', () => {
     expect(at(45.5276, -76.0257)).toEqual(['Pontiac', 'QC', 'CA-QC-PONTIAC>CA-QC>CA']); // Luskville
   });
 
-  it('keeps every served place inside the address search box', () => {
-    const [minLng, minLat, maxLng, maxLat] = SERVICE_BBOX;
-    for (const a of SERVICE_AREAS) for (const poly of a.polygons) for (const [lng, lat] of poly[0]!) {
-      if (lng < minLng || lng > maxLng || lat < minLat || lat > maxLat) throw new Error(`${a.city}: ${lat},${lng} is outside the search box`);
-    }
+  it('takes addresses from coast to coast, not abroad', () => {
+    for (const a of SERVICE_AREAS) expect(a.polygons.every((poly) => poly[0]!.every(([lng, lat]) => inCanadaBox({ lat, lng }))), a.city).toBe(true);
+    expect(inCanadaBox({ lat: 47.5615, lng: -52.7126 })).toBe(true); // St. John's
+    expect(inCanadaBox({ lat: 42.3149, lng: -83.0364 })).toBe(true); // Windsor
+    expect(inCanadaBox({ lat: 48.4284, lng: -123.3656 })).toBe(true); // Victoria
+    expect(inCanadaBox({ lat: 40.7128, lng: -74.006 })).toBe(false); // New York
+    expect(inCanadaBox({ lat: 48.8566, lng: 2.3522 })).toBe(false); // Paris
   });
 
-  it('leaves places beyond the service area out', () => {
+  it('leaves places beyond the municipalities on file to the API', () => {
     expect(resolveJurisdiction({ lat: 45.9, lng: -76.05 })).toBeNull(); // north of La Pêche (Low)
     expect(resolveJurisdiction({ lat: 45.2008, lng: -76.1997 })).toBeNull(); // Almonte, ON
   });

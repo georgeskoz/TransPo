@@ -119,6 +119,9 @@ describe('google provider', () => {
     ]);
     const geo = googleProvider('key', f);
     const [s] = await geo.search('rideau');
+    const sent = JSON.parse(calls[0]!.init!.body as string);
+    expect(sent).toMatchObject({ includedRegionCodes: ['ca'], locationBias: { circle: { radius: 50_000 } } });
+    expect(sent.locationRestriction).toBeUndefined(); // the whole country, nearby first
     expect(s).toMatchObject({ id: 'p1', label: 'Rideau Centre', secondary: 'Ottawa, ON' });
     expect(await geo.resolve(s!)).toMatchObject({ lat: 45.4255, lng: -75.6925 });
     expect((calls[1]!.init!.headers as Record<string, string>)['X-Goog-FieldMask']).toContain('location');

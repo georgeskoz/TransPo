@@ -7,7 +7,7 @@
  *   GET /v1/geo/route?from=lat,lng&to=lat,lng[&steps=1&locale=fr]  driving route (steps: turn-by-turn for drivers)
  *   GET /v1/geo/map?lat=&lng=&zoom=&w=&h=               base map image (bytes, proxied)
  *
- * Public (the rider picks addresses before signing in), but limited to the service area and
+ * Public (the rider picks addresses before signing in), but limited to Canada and
  * rate-limited per client IP, so a copied URL can't run up the bill the way a copied key could.
  *
  * GEO_PROVIDER = google | mapbox | demo. Default: google when GOOGLE_MAPS_API_KEY is set, else demo.
@@ -16,7 +16,7 @@
  */
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
-import { GeoError, SERVICE_BBOX, createGeoProvider, type GeoProvider, type LatLng } from '@transpo/geo';
+import { GeoError, createGeoProvider, inCanadaBox, type GeoProvider, type LatLng } from '@transpo/geo';
 
 export interface GeoOptions {
   provider: GeoProvider;
@@ -52,11 +52,6 @@ class RateLimiter {
     return ++h.n <= this.perMinute;
   }
 }
-
-// Service area plus a margin (a rider may search for a place just outside the two cities).
-const [minLng, minLat, maxLng, maxLat] = SERVICE_BBOX;
-const M = 0.25;
-const inArea = (p: LatLng) => p.lat >= minLat - M && p.lat <= maxLat + M && p.lng >= minLng - M && p.lng <= maxLng + M;
 
 const num = z.coerce.number().finite();
 const Locale = z.enum(['fr', 'en']).optional();
@@ -107,8 +102,9 @@ export function registerGeo(app: FastifyInstance, opts: GeoOptions) {
   app.get('/v1/geo/search', async (req, reply) => {
     const p = guard(req, reply, SearchQ);
     if (!p) return reply;
-    const near = p.lat !== undefined && p.lng !== undefined ? { lat: p.lat, lng: p.lng } : undefined;
-    if (near && !inArea(near)) return outside(reply);
+    // A phone abroad still searches Canada, just without "near me".
+    const at = p.lat !== undefined && p.lng !== undefined ? { lat: p.lat, lng: p.lng } : undefined;
+    const near = at && inCanadaBox(at) ? at : undefined;
     return vendor(reply, () => geo.search(p.q, { near, locale: p.locale, session: p.session }));
   });
 
@@ -123,21 +119,21 @@ export function registerGeo(app: FastifyInstance, opts: GeoOptions) {
   app.get('/v1/geo/reverse', async (req, reply) => {
     const p = guard(req, reply, ReverseQ);
     if (!p) return reply;
-    if (!inArea(p)) return outside(reply);
+    if (!inCanadaBox(p)) return outside(reply);
     return vendor(reply, () => geo.reverse({ lat: p.lat, lng: p.lng }, { locale: p.locale }));
   });
 
   app.get('/v1/geo/route', async (req, reply) => {
     const p = guard(req, reply, RouteQ);
     if (!p) return reply;
-    if (!inArea(p.from) || !inArea(p.to)) return outside(reply);
+    if (!inCanadaBox(p.from) || !inCanadaBox(p.to)) return outside(reply);
     return vendor(reply, () => geo.route(p.from, p.to, p.steps ? { steps: true, locale: p.locale } : {}));
   });
 
   app.get('/v1/geo/map', async (req, reply) => {
     const p = guard(req, reply, MapQ);
     if (!p) return reply;
-    if (!inArea(p)) return outside(reply);
+    if (!inCanadaBox(p)) return outside(reply);
     const url = geo.mapImageUrl({ center: { lat: p.lat, lng: p.lng }, zoom: p.zoom, width: p.w, height: p.h, night: p.night === '1' });
     if (!url) return reply.status(404).send({ error: 'no_map_tiles' });
     let res: Response;

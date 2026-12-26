@@ -6,6 +6,7 @@ Inputs (committed under data/boundaries/source/, see data/boundaries/README.md):
   gatineau-decoupage-administratif.geojson Ville de Gatineau, "Découpage administratif" (5 sectors)
   collines-municipalites.geojson          Quebec "Découpages administratifs" 1/20 000, the 6 municipalities
                                           of the MRC des Collines-de-l'Outaouais (La Pêche/Wakefield, Chelsea...)
+  quebec-province.geojson                 same dataset, all administrative regions merged (database only)
 
 Outputs (generated, do not edit by hand):
   packages/geo/src/boundaries.ts          rings used by resolveJurisdiction() in the apps
@@ -76,6 +77,12 @@ gatineau = clean(gatineau.difference(ottawa))
 assert ottawa.is_valid and gatineau.is_valid
 assert gatineau.intersection(ottawa).area < 1e-12, 'cities must not overlap'
 
+# All of Quebec, for the database only: anywhere outside the municipalities above is plain CA-QC
+# (Quebec tariff, taxes and market). ~50 m is enough for a provincial border, and the apps ask the API.
+quebec = unary_union(load('quebec-province.geojson')).simplify(0.0005, preserve_topology=True)
+quebec = clean(unary_union([quebec, gatineau]).difference(ottawa))
+assert quebec.is_valid
+
 CODES = {'La Pêche': 'LA-PECHE', 'Chelsea': 'CHELSEA', 'Cantley': 'CANTLEY', 'Val-des-Monts': 'VAL-DES-MONTS',
          'Pontiac': 'PONTIAC', "L'Ange-Gardien": 'LANGE-GARDIEN'}
 features = json.loads((SRC / 'collines-municipalites.geojson').read_text(encoding='utf-8'))['features']
@@ -124,25 +131,26 @@ def sql(s):
 collines_rows = ',\n'.join(f"  ({sql(c)}, {sql(n)}, '{wkt(g)}')" for c, n, g in collines)
 block = f"""-- BEGIN GENERATED BOUNDARIES (scripts/build-boundaries.py; do not edit by hand)
 -- Official municipal limits: City of Ottawa "City Boundary" and Ville de Gatineau
--- "Découpage administratif" (all five sectors). The provinces carry the same polygons.
--- Then the municipalities of the MRC des Collines-de-l'Outaouais (Gouvernement du Québec,
+-- "Découpage administratif" (all five sectors). Quebec is the whole province
+-- (Gouvernement du Québec, "Découpages administratifs"); Ontario carries Ottawa's polygon because
+-- taxi rates there are set city by city and Ottawa's is the only one on file. Then the municipalities of the MRC des Collines-de-l'Outaouais (Gouvernement du Québec,
 -- "Découpages administratifs" 1/20 000), which take Quebec's tariff, taxes and market from
 -- CA-QC. Re-running the seed refreshes them all.
 WITH poly AS (
   SELECT
-    ST_GeomFromText('{wkt(gatineau)}', 4326) AS gatineau,
+    ST_GeomFromText('{wkt(quebec)}', 4326) AS quebec,
     ST_GeomFromText('{wkt(ottawa)}', 4326) AS ottawa
 )
 INSERT INTO jurisdictions (code, level, name, timezone, boundary, parent_id)
 SELECT * FROM (
-  SELECT 'CA-QC', 'province', 'Québec', 'America/Toronto', (SELECT gatineau FROM poly), (SELECT id FROM jurisdictions WHERE code = 'CA')
+  SELECT 'CA-QC', 'province', 'Québec', 'America/Toronto', (SELECT quebec FROM poly), (SELECT id FROM jurisdictions WHERE code = 'CA')
   UNION ALL
   SELECT 'CA-ON', 'province', 'Ontario', 'America/Toronto', (SELECT ottawa FROM poly), (SELECT id FROM jurisdictions WHERE code = 'CA')
 ) v
 ON CONFLICT (code) DO UPDATE SET boundary = EXCLUDED.boundary;
 
 INSERT INTO jurisdictions (code, level, name, timezone, boundary, parent_id)
-SELECT 'CA-QC-GATINEAU', 'municipality', 'Gatineau', 'America/Toronto', boundary, id FROM jurisdictions WHERE code = 'CA-QC'
+SELECT 'CA-QC-GATINEAU', 'municipality', 'Gatineau', 'America/Toronto', ST_GeomFromText('{wkt(gatineau)}', 4326), id FROM jurisdictions WHERE code = 'CA-QC'
 ON CONFLICT (code) DO UPDATE SET boundary = EXCLUDED.boundary;
 INSERT INTO jurisdictions (code, level, name, timezone, boundary, parent_id)
 SELECT 'CA-ON-OTTAWA', 'municipality', 'Ottawa', 'America/Toronto', boundary, id FROM jurisdictions WHERE code = 'CA-ON'
@@ -160,6 +168,7 @@ if n != 1:
 seed_path.write_text(new, encoding='utf-8')
 
 count = lambda mp: sum(len(r) for poly in rings(mp) for r in poly)
+print(f'quebec: {len(quebec.geoms)} polygon(s), {count(quebec)} points')
 print(f'river border: {len(river_coords)} points; ottawa: {len(ottawa.geoms)} polygon(s), {count(ottawa)} points; gatineau: {len(gatineau.geoms)} polygon(s), {count(gatineau)} points')
 for c, n, g in collines:
     print(f'{c} ({n}): {len(g.geoms)} polygon(s), {count(g)} points')

@@ -70,9 +70,12 @@ describe('maps through the API', () => {
     expect(img.rawPayload.subarray(0, 4)).toEqual(Buffer.from([0x89, 0x50, 0x4e, 0x47]));
   });
 
-  it('refuses requests outside the service area and bad input', async () => {
-    expect((await app.inject({ url: '/v1/geo/reverse?lat=43.65&lng=-79.38' })).statusCode).toBe(422); // Toronto
-    expect((await app.inject({ url: '/v1/geo/route?from=45.42,-75.69&to=43.65,-79.38' })).statusCode).toBe(422);
+  it('serves all of Canada, refuses requests abroad and bad input', async () => {
+    expect((await app.inject({ url: '/v1/geo/reverse?lat=43.65&lng=-79.38' })).statusCode).toBe(200); // Toronto
+    expect((await app.inject({ url: '/v1/geo/route?from=45.42,-75.69&to=43.65,-79.38' })).statusCode).toBe(200);
+    expect((await app.inject({ url: '/v1/geo/reverse?lat=40.71&lng=-74.01' })).statusCode).toBe(422); // New York
+    expect((await app.inject({ url: '/v1/geo/route?from=45.42,-75.69&to=40.71,-74.01' })).statusCode).toBe(422);
+    expect((await app.inject({ url: '/v1/geo/search?q=rideau&lat=48.85&lng=2.35' })).statusCode).toBe(200); // phone abroad
     expect((await app.inject({ url: '/v1/geo/map?lat=45.42&lng=-75.69&zoom=13&w=5000&h=300' })).statusCode).toBe(400);
     expect((await app.inject({ url: '/v1/geo/search?q=' })).statusCode).toBe(400);
   });

@@ -115,7 +115,7 @@ export function AddressField({ label, value, near, active, onFocus, onPick, onEr
         ) : null}
       </View>
       {!dirty && value ? (
-        <Text style={{ color: colors.muted, fontSize: 13 }}>{value.address ?? `${value.city}, ${value.side}`}</Text>
+        <Text style={{ color: colors.muted, fontSize: 13 }}>{value.address ?? [value.city, value.side].filter(Boolean).join(', ')}</Text>
       ) : null}
       {dirty && !focused && rows.length > 0 ? <Text style={{ color: colors.brand, fontSize: 13 }}>{s.pickFromList}</Text> : null}
       {dirty && rows.length > 0 ? (

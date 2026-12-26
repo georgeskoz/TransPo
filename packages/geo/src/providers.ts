@@ -1,4 +1,4 @@
-import { SERVICE_BBOX, SERVICE_CENTER, resolveJurisdiction } from './jurisdiction';
+import { SERVICE_CENTER, resolveJurisdiction } from './jurisdiction';
 import { decodePolyline, haversineM, thin } from './viewport';
 import type { GeoPlace, GeoProvider, LatLng, MapImageRequest, RouteOptions, RoutePreview, RouteStep, SearchOptions, Suggestion } from './types';
 
@@ -147,7 +147,6 @@ export function demoProvider(): GeoProvider {
 export function mapboxProvider(token: string, f: Fetch = fetch): GeoProvider {
   const api = 'https://api.mapbox.com';
   const session = sessions();
-  const bbox = SERVICE_BBOX.join(',');
   type Feature = { geometry: { coordinates: [number, number] }; properties: { name: string; full_address?: string; place_formatted?: string } };
   const toPlace = (x: Feature): GeoPlace => ({
     label: x.properties.name, address: x.properties.full_address ?? x.properties.place_formatted,
@@ -161,7 +160,7 @@ export function mapboxProvider(token: string, f: Fetch = fetch): GeoProvider {
       const near = o.near ?? SERVICE_CENTER;
       const u = new URLSearchParams({
         q, access_token: token, session_token: o.session ?? session.get(), language: o.locale ?? 'fr', country: 'ca', limit: '6',
-        proximity: `${near.lng},${near.lat}`, bbox, types: 'poi,address,street,place,neighborhood',
+        proximity: `${near.lng},${near.lat}`, types: 'poi,address,street,place,neighborhood',
       });
       const r = await json<{ suggestions: { mapbox_id: string; name: string; full_address?: string; place_formatted?: string }[] }>(
         f, `${api}/search/searchbox/v1/suggest?${u}`, { signal: o.signal });
@@ -221,7 +220,6 @@ const GOOGLE_NIGHT = [
 /** Google Places API (New) autocomplete + details, Geocoding (reverse), Routes API, Static Maps. */
 export function googleProvider(key: string, f: Fetch = fetch): GeoProvider {
   const session = sessions();
-  const [minLng, minLat, maxLng, maxLat] = SERVICE_BBOX;
   const headers = (mask?: string): Record<string, string> => ({
     'content-type': 'application/json', 'X-Goog-Api-Key': key, ...(mask ? { 'X-Goog-FieldMask': mask } : {}),
   });
@@ -237,7 +235,8 @@ export function googleProvider(key: string, f: Fetch = fetch): GeoProvider {
           body: JSON.stringify({
             input: q, sessionToken: o.session ?? session.get(), languageCode: o.locale ?? 'fr', includedRegionCodes: ['ca'],
             origin: { latitude: near.lat, longitude: near.lng },
-            locationRestriction: { rectangle: { low: { latitude: minLat, longitude: minLng }, high: { latitude: maxLat, longitude: maxLng } } },
+            // Nearby places first, but any address in Canada can be found.
+            locationBias: { circle: { center: { latitude: near.lat, longitude: near.lng }, radius: 50_000 } },
           }),
         });
       return (r.suggestions ?? []).flatMap((x) => {

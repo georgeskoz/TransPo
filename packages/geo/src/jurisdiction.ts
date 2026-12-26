@@ -65,7 +65,10 @@ function distanceM(p: LatLng, polygons: readonly Rings[]): number {
 
 const toJurisdiction = (a: ServiceArea): Jurisdiction => ({ city: a.city, side: a.side, codes: [...a.codes] });
 
-/** Which city/province a point falls in, or null when it is outside the service area. */
+/**
+ * Which city a point falls in, or null outside the municipalities on file. Null does not mean "not
+ * served": the API also knows all of Quebec (too big to ship in the apps) and has the last word.
+ */
 export function resolveJurisdiction(p: LatLng): Jurisdiction | null {
   for (const a of SERVICE_AREAS) if (inPolygons(p, a.polygons)) return toJurisdiction(a);
   // Strip between two municipalities' files: the nearest one, if close to at least two.
@@ -77,5 +80,8 @@ export function resolveJurisdiction(p: LatLng): Jurisdiction | null {
 
 /** Centre of the service area (between Parliament Hill and the Gatineau shore). */
 export const SERVICE_CENTER: LatLng = { lat: 45.4275, lng: -75.7 };
-/** [minLng, minLat, maxLng, maxLat] around the whole service area, for search restriction. */
-export const SERVICE_BBOX = [-76.36, 44.96, -75.24, 45.84] as const;
+/** [minLng, minLat, maxLng, maxLat] around Canada (rough: it also takes in the northern US). */
+export const CANADA_BBOX = [-141.1, 41.6, -52.5, 83.2] as const;
+/** Addresses, routes and maps work anywhere in Canada; the API decides where a ride may start. */
+export const inCanadaBox = (p: LatLng) =>
+  p.lng >= CANADA_BBOX[0] && p.lat >= CANADA_BBOX[1] && p.lng <= CANADA_BBOX[2] && p.lat <= CANADA_BBOX[3];

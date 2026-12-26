@@ -140,9 +140,10 @@ describe('formatting', () => {
 });
 
 describe('jurisdiction from coordinates', () => {
-  it('attaches city and chain to places, and rejects points outside the service area', async () => {
+  it('attaches city and chain to places, and rejects points outside Canada', async () => {
     expect(toPlace({ label: 'x', lat: 45.4416, lng: -75.7314 })).toMatchObject({ side: 'QC', city: 'Gatineau', jurisdiction: ['CA-QC-GATINEAU', 'CA-QC', 'CA'] });
-    expect(toPlace({ label: 'Montréal', lat: 45.5017, lng: -73.5673 })).toBeNull();
+    expect(toPlace({ label: 'Montréal', lat: 45.5017, lng: -73.5673 })).toMatchObject({ label: 'Montréal', side: null, jurisdiction: [] });
+    expect(toPlace({ label: 'New York', lat: 40.7128, lng: -74.006 })).toBeNull();
     const c = createClient();
     await expect(c.quote({ service_type: 'taxi', pickup: { lat: 45.5017, lng: -73.5673 }, dropoff: place('Casino') }))
       .rejects.toMatchObject({ code: 'outside_service_area' });

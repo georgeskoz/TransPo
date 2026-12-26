@@ -6,7 +6,7 @@
 import { quote as priceQuote, expressSurcharge, DEFAULT_EXPRESS_RATE, mergeTaxRules, meterEstimateRange, meterHoldCents, parcelTier, selectTariff, presets, type Quote, type TariffProfile, type TaxRules } from '@transpo/pricing';
 import type { driverStatement, LedgerEntry, reconcile, SummaryRow, TaxAmounts, TaxLine } from '@transpo/pricing';
 import type { OnboardingSchema, FieldError, SubmissionValue } from '@transpo/onboarding';
-import { GAZETTEER, haversineM, resolveJurisdiction, type GeoPlace, type LatLng } from '@transpo/geo';
+import { GAZETTEER, haversineM, inCanadaBox, resolveJurisdiction, type GeoPlace, type LatLng } from '@transpo/geo';
 
 export type { Quote } from '@transpo/pricing';
 export { lineLabel, LINE_LABELS, maxBoxes } from '@transpo/pricing';
@@ -35,15 +35,18 @@ export { createGeoProvider, type GeoPlace as GeoResult, type Suggestion as GeoSu
 export interface Place extends LatLng {
   label: string;
   address?: string;
-  side: 'QC' | 'ON';
+  /** Null outside the municipalities the app knows; the API resolves the rest. */
+  side: 'QC' | 'ON' | null;
+  /** '' when unknown. */
   city: string;
   jurisdiction: string[];
 }
 
-/** Attaches the jurisdiction to a searched or tapped place; null when it is outside the service area. */
+/** Attaches the jurisdiction, when known, to a searched or tapped place; null outside Canada. */
 export function toPlace(p: GeoPlace): Place | null {
   const j = resolveJurisdiction(p);
-  return j ? { label: p.label, address: p.address, lat: p.lat, lng: p.lng, side: j.side, city: j.city, jurisdiction: j.codes } : null;
+  if (!j && !inCanadaBox(p)) return null;
+  return { label: p.label, address: p.address, lat: p.lat, lng: p.lng, side: j?.side ?? null, city: j?.city ?? '', jurisdiction: j?.codes ?? [] };
 }
 
 export type ServiceType = 'taxi' | 'parcel';
