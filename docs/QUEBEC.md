@@ -160,7 +160,7 @@ Settings live in the database, per market (most specific jurisdiction wins), mig
 - **`operators`**: legal name, display name, GST/QST numbers, NEQ, CTQ number. Pro Taxi's row only
   has its name for now: enter its legal name, NEQ and CTQ number before launch.
 - **`market_settings`** for `CA-QC`: brand (name "Pro Taxi", French and English tagline, "Powered by
-  TransPo" on, logo URL empty so the app draws "PT" on taxi yellow until you send a logo), the
+  TransPo" on, logo URL empty so the app shows its built-in Pro Taxi logo; a URL set in the portal replaces it), the
   operator, whether receipts print it, and the **platform fee** per service.
 - **Platform fee**: a percentage of the pre-tax fare and/or a flat amount per trip, separately for
   taxis and deliveries. **Quebec: 25 % of the pre-tax taxi fare and 25 % of the pre-tax delivery price, no flat amount**
