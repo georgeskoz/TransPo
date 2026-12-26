@@ -28,7 +28,7 @@ const strings = {
     searchAddress: 'Adresse ou lieu', noResults: 'Aucun résultat',
     noResultsDemo: 'Mode démo : seuls quelques lieux connus (ex. Casino du Lac-Leamy, Rideau Centre). Ou touchez « Choisir sur la carte ».', searchFailed: 'Recherche indisponible, réessayez',
     pickOnMap: 'Choisir sur la carte', tapMapPickup: 'Touchez la carte pour placer le départ', tapMapDropoff: 'Touchez la carte pour placer la destination',
-    myLocation: 'Ma position', zoomIn: 'Zoom avant', zoomOut: 'Zoom arrière', rqQrCode: 'Code QR de Revenu Québec', locationDenied: 'Accès à la position refusé',
+    myLocation: 'Ma position', zoomIn: 'Zoom avant', zoomOut: 'Zoom arrière', rqQrCode: 'Code QR de Revenu Québec', locationDenied: 'Accès à la position refusé', locating: 'Recherche de votre position…', locationFailed: 'Position introuvable. Réessayez ou tapez l’adresse.',
     outsideArea: 'Cet endroit est à l’extérieur du Canada', routeFailed: 'Itinéraire indisponible', tripTotal: 'Trajet', approxDistance: 'estimation à vol d’oiseau',
     // driver
     goOnline: 'Disponibilité', offline: 'Hors ligne', taxi: 'Taxi', parcel: 'Livraison', both: 'Les deux',
@@ -514,7 +514,7 @@ const strings = {
     searchAddress: 'Address or place', noResults: 'No results',
     noResultsDemo: 'Demo mode: only a few sample places (e.g. Casino du Lac-Leamy, Rideau Centre). Or tap “Pick on map”.', searchFailed: 'Search unavailable, try again',
     pickOnMap: 'Pick on map', tapMapPickup: 'Tap the map to set the pickup', tapMapDropoff: 'Tap the map to set the drop-off',
-    myLocation: 'My location', zoomIn: 'Zoom in', zoomOut: 'Zoom out', rqQrCode: 'Revenu Québec QR code', locationDenied: 'Location access denied',
+    myLocation: 'My location', zoomIn: 'Zoom in', zoomOut: 'Zoom out', rqQrCode: 'Revenu Québec QR code', locationDenied: 'Location access denied', locating: 'Finding your location…', locationFailed: 'We can’t find your location. Try again or type the address.',
     outsideArea: 'This place is outside Canada', routeFailed: 'Route unavailable', tripTotal: 'Trip', approxDistance: 'straight-line estimate',
     goOnline: 'Availability', offline: 'Offline', taxi: 'Taxi', parcel: 'Delivery', both: 'Both',
     taxiLocked: 'Taxi locked', taxiLockedDelivery: 'Your account is delivery-only.',
