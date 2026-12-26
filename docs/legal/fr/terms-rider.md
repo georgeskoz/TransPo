@@ -47,7 +47,7 @@ Les paiements sont traités par **Stripe**. Le pourboire est facultatif et va en
 
 ## 9. Objets perdus, plaintes et sécurité
 
-Signalez un objet perdu ou une plainte dans l'application (onglet Courses) ou à [courriel du soutien]. Au Québec, vous pouvez aussi vous plaindre à Pro Taxi ou à la Commission des transports du Québec. En cas d'urgence, composez le 911.
+Signalez un objet perdu ou une plainte dans l'application (onglet Courses) ou à transpoeze@gmail.com. Au Québec, vous pouvez aussi vous plaindre à Pro Taxi ou à la Commission des transports du Québec. En cas d'urgence, composez le 911.
 
 ## 10. Responsabilité
 
@@ -67,4 +67,4 @@ Ces conditions sont régies par les lois de la province où vous résidez et les
 
 ## 14. Nous joindre
 
-TransPo, [adresse], [courriel du soutien].
+TransPo, [adresse], transpoeze@gmail.com.

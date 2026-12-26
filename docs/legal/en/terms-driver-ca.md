@@ -34,7 +34,7 @@ Keep in force the automobile insurance required for your activity (taxi or comme
 
 ## 7. Deactivation
 
-TransPo may suspend access immediately for safety, missing documents, fraud or a serious complaint. Otherwise you receive notice and reasons, and you may answer within [7 days]. You may ask for a review at [driver support email].
+TransPo may suspend access immediately for safety, missing documents, fraud or a serious complaint. Otherwise you receive notice and reasons, and you may answer within [7 days]. You may ask for a review at transpoeze@gmail.com.
 
 ## 8. Data
 

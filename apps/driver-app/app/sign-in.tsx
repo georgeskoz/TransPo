@@ -3,7 +3,7 @@ import { SignInScreen } from '@transpo/ui';
 import { useDriver } from '@/src/driver-context';
 import { DriverAuthHero } from '@/src/auth-hero';
 
-const SUPPORT_EMAIL = process.env.EXPO_PUBLIC_SUPPORT_EMAIL;
+const SUPPORT_EMAIL = process.env.EXPO_PUBLIC_SUPPORT_EMAIL || 'transpoeze@gmail.com';
 
 /** Sign-in and sign-up by phone, with recovery by email for a lost number. Shown while signed out. */
 export default function SignIn() {

@@ -78,4 +78,4 @@ We will notify you in the app before a change takes effect and ask you to accept
 
 ## 12. Contact
 
-[Person in charge], [email], [address]. TransPo support: [support email].
+[Person in charge], [email], [address]. TransPo support: transpoeze@gmail.com.

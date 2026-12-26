@@ -85,7 +85,7 @@ Le chauffeur peut afficher la marque Pro Taxi et la mention « propulsé par Tra
 
 1. Pro Taxi ou TransPo peut suspendre le chauffeur **immédiatement** pour un risque à la sécurité, un document ou une assurance invalide ou manquant, une fraude, la conduite avec les facultés affaiblies, de la violence ou du harcèlement, ou une plainte grave.
 2. Pour tout autre manquement, le chauffeur reçoit un avis écrit motivé et peut répondre dans les [7] jours avant une décision.
-3. Le chauffeur peut demander la révision de toute suspension ou décision à [courriel du soutien chauffeurs]. Une suspension décidée par Pro Taxi en vertu de ses autorisations s'applique sur la plateforme TransPo pour les courses de Pro Taxi.
+3. Le chauffeur peut demander la révision de toute suspension ou décision à transpoeze@gmail.com. Une suspension décidée par Pro Taxi en vertu de ses autorisations s'applique sur la plateforme TransPo pour les courses de Pro Taxi.
 
 ## 13. Durée et résiliation
 

@@ -61,7 +61,7 @@ Respectez le Code de la sécurité routière, gardez votre véhicule propre et s
 
 ## 9. Désactivation
 
-Nous ou Pro Taxi pouvons suspendre votre accès **immédiatement** pour un problème de sécurité, un document manquant ou invalide, une fraude ou une plainte grave. Pour les autres manquements, nous vous avisons avec les motifs et vous pouvez répondre dans les [7 jours] avant une décision finale. Vous pouvez demander la révision de toute décision en écrivant à [courriel du soutien chauffeurs].
+Nous ou Pro Taxi pouvons suspendre votre accès **immédiatement** pour un problème de sécurité, un document manquant ou invalide, une fraude ou une plainte grave. Pour les autres manquements, nous vous avisons avec les motifs et vous pouvez répondre dans les [7 jours] avant une décision finale. Vous pouvez demander la révision de toute décision en écrivant à transpoeze@gmail.com.
 
 ## 10. Vos données
 

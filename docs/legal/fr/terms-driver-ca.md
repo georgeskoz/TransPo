@@ -34,7 +34,7 @@ Maintenez en vigueur l'assurance automobile exigée pour votre activité (taxi o
 
 ## 7. Désactivation
 
-TransPo peut suspendre l'accès immédiatement pour un motif de sécurité, un document manquant, une fraude ou une plainte grave. Sinon, vous recevez un avis avec motifs et pouvez répondre dans les [7 jours]. Vous pouvez demander une révision à [courriel du soutien chauffeurs].
+TransPo peut suspendre l'accès immédiatement pour un motif de sécurité, un document manquant, une fraude ou une plainte grave. Sinon, vous recevez un avis avec motifs et pouvez répondre dans les [7 jours]. Vous pouvez demander une révision à transpoeze@gmail.com.
 
 ## 8. Données
 

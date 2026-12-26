@@ -78,4 +78,4 @@ Nous vous aviserons dans l'application avant qu'une modification prenne effet et
 
 ## 12. Nous joindre
 
-[Responsable], [courriel], [adresse]. Soutien TransPo : [courriel du soutien].
+[Responsable], [courriel], [adresse]. Soutien TransPo : transpoeze@gmail.com.

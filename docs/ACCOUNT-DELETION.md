@@ -89,7 +89,7 @@ the account shared with another person go too: they are past retention for every
 
 `POST /v1/admin/users/:id/delete` (admins, not reviewers), body `{ "ignore_unpaid_payouts": false }`.
 Use it for requests by email or phone; confirm the requester controls the account's phone or email
-first. Set `NEXT_PUBLIC_SUPPORT_EMAIL` (admin portal build) to show that address on the web page.
+first. Set `NEXT_PUBLIC_SUPPORT_EMAIL` (admin portal build) to change the address on the web page (default transpoeze@gmail.com).
 
 ## Code
 

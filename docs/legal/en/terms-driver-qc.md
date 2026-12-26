@@ -61,7 +61,7 @@ Respect the Highway Safety Code, keep your vehicle clean and safe, never drive i
 
 ## 9. Deactivation
 
-We or Pro Taxi may suspend your access **immediately** for a safety issue, a missing or invalid document, fraud or a serious complaint. For other issues we give you notice and the reasons, and you may answer within [7 days] before a final decision. You may ask for a review of any decision by writing to [driver support email].
+We or Pro Taxi may suspend your access **immediately** for a safety issue, a missing or invalid document, fraud or a serious complaint. For other issues we give you notice and the reasons, and you may answer within [7 days] before a final decision. You may ask for a review of any decision by writing to transpoeze@gmail.com.
 
 ## 10. Your data
 

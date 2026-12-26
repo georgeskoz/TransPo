@@ -4,7 +4,7 @@
 /** Where the public legal and account-deletion pages live (served by the portal host); the site has no admin link. Override per deployment in Vercel if they move. */
 export const LINKS = {
   admin: process.env.NEXT_PUBLIC_ADMIN_URL ?? "https://admin.transpo.site",
-  contactEmail: process.env.NEXT_PUBLIC_CONTACT_EMAIL ?? "",
+  contactEmail: process.env.NEXT_PUBLIC_CONTACT_EMAIL || "transpoeze@gmail.com",
 };
 
 const fr = {

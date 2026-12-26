@@ -41,7 +41,7 @@ Run it locally: `NEXT_PUBLIC_DEMO_MODE=1 pnpm --filter @transpo/admin-portal dev
 | --- | --- |
 | `NEXT_PUBLIC_API_URL` | API base URL, e.g. `https://api.transpo.site`. Required in production. |
 | `NEXT_PUBLIC_DEMO_MODE` | `1` = demo mode (ignored on Vercel production). |
-| `NEXT_PUBLIC_SUPPORT_EMAIL` | Shown on the public account deletion page. |
+| `NEXT_PUBLIC_SUPPORT_EMAIL` | Shown on the public account deletion page (default transpoeze@gmail.com). |
 | `NEXT_PUBLIC_MAP_TILES` | Map tiles for the live map, `{z}/{x}/{y}` URL. Default = OpenStreetMap's public tiles, which allow light use only: for a dispatch screen open all day, use a paid tile provider (MapTiler, Stadia, Mapbox raster tiles). |
 | `NEXT_PUBLIC_MAP_TILES_CREDIT` | Attribution shown on the map for those tiles. |
 

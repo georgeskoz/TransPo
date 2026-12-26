@@ -85,7 +85,7 @@ The Driver may display the Pro Taxi brand and "powered by TransPo" as Pro Taxi d
 
 1. Pro Taxi or TransPo may suspend the Driver **immediately** for a safety risk, an invalid or missing document or insurance, fraud, impaired driving, violence or harassment, or a serious complaint.
 2. For any other breach, the Driver receives written notice with the reasons and may answer within [7] days before a decision.
-3. The Driver may ask for a review of any suspension or decision at [driver support email]. A suspension decided by Pro Taxi under its authorizations applies on the TransPo platform for Pro Taxi rides.
+3. The Driver may ask for a review of any suspension or decision at transpoeze@gmail.com. A suspension decided by Pro Taxi under its authorizations applies on the TransPo platform for Pro Taxi rides.
 
 ## 13. Term and termination
 
