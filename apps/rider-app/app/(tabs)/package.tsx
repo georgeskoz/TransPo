@@ -77,8 +77,8 @@ export default function PackageScreen() {
   }
 
   // Another address: the apartment and entry code typed for the old one no longer apply.
-  function chooseFrom(p: Place) { if (p.label !== from?.label) setPickup((x) => ({ ...x, unit: '' })); setFrom(p); }
-  function chooseTo(p: Place) { if (p.label !== to?.label) setDropoff((x) => ({ ...x, unit: '' })); setTo(p); }
+  function chooseFrom(p?: Place) { if (p?.label !== from?.label) setPickup((x) => ({ ...x, unit: '' })); setFrom(p); }
+  function chooseTo(p?: Place) { if (p?.label !== to?.label) setDropoff((x) => ({ ...x, unit: '' })); setTo(p); }
 
   async function next() {
     if (step !== 'parcel') { setError(undefined); setStep(STEPS[STEPS.indexOf(step) + 1]!); return; }

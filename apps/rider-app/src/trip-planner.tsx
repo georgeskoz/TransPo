@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ComponentRef } from 'react';
 import { ActivityIndicator, Keyboard, Platform, Pressable, Text, TextInput, View } from 'react-native';
 import * as Location from 'expo-location';
 import { Banner, Chip, Label, colors } from '@transpo/ui';
@@ -70,10 +70,12 @@ async function phonePosition(): Promise<LatLng> {
  * What the rider typed stays in the field when the keyboard closes (with its suggestions under
  * it) until they pick a place; the return key picks the first suggestion.
  */
-export function AddressField({ label, value, near, active, onFocus, onPick, onError, onLocate, onRemove, autoFocus }: {
+export function AddressField({ label, value, near, active, onFocus, onPick, onError, onLocate, onRemove, onClear, autoFocus }: {
   label: string; value?: Place; near?: LatLng; active: boolean;
   /** Open the keyboard on this field when the screen opens. */
   autoFocus?: boolean;
+  /** Pickup and drop-off: "✕" empties the box in one tap and keeps the cursor in it. */
+  onClear?: () => void;
   /** Stop fields: "✕" removes the stop. */
   onRemove?: () => void;
   onFocus: () => void; onPick: (p: GeoPlace) => Promise<void>; onError: (m?: string) => void;
@@ -89,6 +91,7 @@ export function AddressField({ label, value, near, active, onFocus, onPick, onEr
   const [loading, setLoading] = useState(false);
   const seq = useRef(0);
   const [locating, setLocating] = useState(false);
+  const input = useRef<ComponentRef<typeof TextInput>>(null);
   /** Bumped when the rider types or picks a place, so a slow GPS answer never overwrites it. */
   const touched = useRef(0);
   useEffect(() => () => { touched.current++; }, []); // the field is gone (trip reset): drop the answer
@@ -112,6 +115,13 @@ export function AddressField({ label, value, near, active, onFocus, onPick, onEr
     seq.current++; // drop any search still in flight
     setDirty(false); setText(''); setRows([]);
     Keyboard.dismiss();
+  }
+
+  function clear() {
+    touched.current++; seq.current++;
+    setDirty(false); setText(''); setRows([]); setLoading(false);
+    onError(); onClear?.();
+    input.current?.focus();
   }
 
   async function locate() {
@@ -141,6 +151,7 @@ export function AddressField({ label, value, near, active, onFocus, onPick, onEr
       <Label>{label}</Label>
       <View style={{ flexDirection: 'row', alignItems: 'center', borderWidth: 1.5, borderColor: active ? colors.brand : colors.line, borderRadius: 12, backgroundColor: '#fff', paddingHorizontal: 12 }}>
         <TextInput
+          ref={input}
           value={dirty ? text : value?.label ?? ''}
           placeholder={s.searchAddress}
           placeholderTextColor={colors.muted}
@@ -156,6 +167,13 @@ export function AddressField({ label, value, near, active, onFocus, onPick, onEr
           style={{ flex: 1, paddingVertical: 12, fontSize: 16, color: colors.ink }}
         />
         {loading ? <ActivityIndicator /> : null}
+        {onClear && (value || text) ? (
+          <Pressable onPress={clear} accessibilityRole="button" accessibilityLabel={`${s.clearField}: ${label}`} hitSlop={10} style={{ paddingLeft: 10, paddingVertical: 8 }}>
+            <View style={{ width: 24, height: 24, borderRadius: 12, backgroundColor: colors.line, alignItems: 'center', justifyContent: 'center' }}>
+              <Text style={{ color: colors.ink, fontSize: 13, fontWeight: '700' }}>✕</Text>
+            </View>
+          </Pressable>
+        ) : null}
         {onRemove ? (
           <Pressable onPress={onRemove} accessibilityRole="button" accessibilityLabel={`${s.removeStop}: ${label}`} hitSlop={8} style={{ paddingLeft: 8, paddingVertical: 8 }}>
             <Text style={{ color: colors.danger, fontSize: 18, fontWeight: '700' }}>✕</Text>
@@ -204,7 +222,7 @@ export function AddressField({ label, value, near, active, onFocus, onPick, onEr
  * its jurisdiction (Gatineau/QC or Ottawa/ON); places outside the service area are refused.
  */
 export function TripPlanner({ from, to, onFrom, onTo, onReset, stops, onStops, maxStops = 0, onRoute, here }: {
-  from?: Place; to?: Place; onFrom: (p: Place) => void; onTo: (p: Place) => void;
+  from?: Place; to?: Place; /** Undefined when the rider empties the box. */ onFrom: (p?: Place) => void; onTo: (p?: Place) => void;
   /** Taxi stops between pickup and drop-off (leave out for no stops, e.g. packages). */
   stops?: StopSlot[]; onStops?: (s: StopSlot[]) => void;
   /** How many stops the market allows (0 = no "Add a stop"). */
@@ -239,12 +257,14 @@ export function TripPlanner({ from, to, onFrom, onTo, onReset, stops, onStops, m
   // and never over a place the rider picked in the meantime.
   const picked = useRef({ from, to });
   picked.current = { from, to };
+  /** The rider emptied a box: the position found meanwhile must not fill it again. */
+  const cleared = useRef(false);
   useEffect(() => {
     if (!here || picked.current[here]) return;
     let gone = false;
     currentPlace().then((g) => {
       const p = g && toPlace(g);
-      if (p && !gone && !picked.current[here]) (here === 'from' ? onFrom : onTo)(p);
+      if (p && !gone && !cleared.current && !picked.current[here]) (here === 'from' ? onFrom : onTo)(p);
     }).catch(() => undefined);
     return () => { gone = true; };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -270,6 +290,12 @@ export function TripPlanner({ from, to, onFrom, onTo, onReset, stops, onStops, m
     if (end === 'from') { onFrom(p); if (!to) setActive('to'); }
     else if (end === 'to') onTo(p);
     else if (stops && onStops) onStops(stops.map((x, i) => (i === end ? { ...x, place: p } : x)));
+  }
+
+  function clearEnd(end: 'from' | 'to') {
+    cleared.current = true;
+    setPicking(false); setActive(end);
+    (end === 'from' ? onFrom : onTo)(undefined);
   }
 
   function addStop() {
@@ -310,7 +336,7 @@ export function TripPlanner({ from, to, onFrom, onTo, onReset, stops, onStops, m
   const field = (end: 'from' | 'to') => (
     <AddressField key={`${end}${gen}`} label={end === 'from' ? s.from : s.to} value={end === 'from' ? from : to} near={end === 'from' ? to : from}
       active={active === end} autoFocus={!!here && here !== end && gen === 0} onFocus={() => setActive(end)} onPick={(g) => set(end, g)} onError={setError}
-      onLocate={end === 'from' || here ? locate : undefined} />
+      onClear={() => clearEnd(end)} onLocate={end === 'from' || here ? locate : undefined} />
   );
 
   return (
