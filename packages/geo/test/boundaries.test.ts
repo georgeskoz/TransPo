@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { resolveJurisdiction } from '../src/index';
+import { SERVICE_AREAS, SERVICE_BBOX, resolveJurisdiction } from '../src/index';
 
 // Real addresses on each side of the river (coordinates from the cities' address points).
 export const PLACES = {
@@ -51,9 +51,22 @@ describe('official city boundaries', () => {
     expect(chain({ lat: 45.5014, lng: -75.5169 })).toEqual(QC); // river off Petrie Island, nearer the Quebec side
   });
 
-  it('leaves neighbouring municipalities out of the service area', () => {
-    expect(resolveJurisdiction({ lat: 45.5017, lng: -75.8158 })).toBeNull(); // Chelsea, QC
-    expect(resolveJurisdiction({ lat: 45.5276, lng: -76.0257 })).toBeNull(); // Luskville (Pontiac), QC
+  it("covers the municipalities of Les Collines-de-l'Outaouais, on the Quebec side", () => {
+    const at = (lat: number, lng: number) => { const j = resolveJurisdiction({ lat, lng }); return [j?.city, j?.side, j?.codes.join('>')]; };
+    expect(at(45.6405, -75.9287)).toEqual(['La Pêche', 'QC', 'CA-QC-LA-PECHE>CA-QC>CA']); // Wakefield village
+    expect(at(45.5017, -75.8158)).toEqual(['Chelsea', 'QC', 'CA-QC-CHELSEA>CA-QC>CA']);
+    expect(at(45.5276, -76.0257)).toEqual(['Pontiac', 'QC', 'CA-QC-PONTIAC>CA-QC>CA']); // Luskville
+  });
+
+  it('keeps every served place inside the address search box', () => {
+    const [minLng, minLat, maxLng, maxLat] = SERVICE_BBOX;
+    for (const a of SERVICE_AREAS) for (const poly of a.polygons) for (const [lng, lat] of poly[0]!) {
+      if (lng < minLng || lng > maxLng || lat < minLat || lat > maxLat) throw new Error(`${a.city}: ${lat},${lng} is outside the search box`);
+    }
+  });
+
+  it('leaves places beyond the service area out', () => {
+    expect(resolveJurisdiction({ lat: 45.9, lng: -76.05 })).toBeNull(); // north of La Pêche (Low)
     expect(resolveJurisdiction({ lat: 45.2008, lng: -76.1997 })).toBeNull(); // Almonte, ON
   });
 

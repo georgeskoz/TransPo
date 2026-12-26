@@ -29,7 +29,7 @@ const strings = {
     noResultsDemo: 'Mode démo : seuls quelques lieux connus (ex. Casino du Lac-Leamy, Rideau Centre). Ou touchez « Choisir sur la carte ».', searchFailed: 'Recherche indisponible, réessayez',
     pickOnMap: 'Choisir sur la carte', tapMapPickup: 'Touchez la carte pour placer le départ', tapMapDropoff: 'Touchez la carte pour placer la destination',
     myLocation: 'Ma position', zoomIn: 'Zoom avant', zoomOut: 'Zoom arrière', rqQrCode: 'Code QR de Revenu Québec', locationDenied: 'Accès à la position refusé',
-    outsideArea: 'Hors de la zone desservie (Gatineau et Ottawa)', routeFailed: 'Itinéraire indisponible', tripTotal: 'Trajet', approxDistance: 'estimation à vol d’oiseau',
+    outsideArea: 'Hors de la zone desservie (Gatineau, les Collines-de-l’Outaouais et Ottawa)', routeFailed: 'Itinéraire indisponible', tripTotal: 'Trajet', approxDistance: 'estimation à vol d’oiseau',
     // driver
     goOnline: 'Disponibilité', offline: 'Hors ligne', taxi: 'Taxi', parcel: 'Livraison', both: 'Les deux',
     taxiLocked: 'Taxi verrouillé', taxiLockedDelivery: 'Votre compte est « livraison seulement ».',
@@ -515,7 +515,7 @@ const strings = {
     noResultsDemo: 'Demo mode: only a few sample places (e.g. Casino du Lac-Leamy, Rideau Centre). Or tap “Pick on map”.', searchFailed: 'Search unavailable, try again',
     pickOnMap: 'Pick on map', tapMapPickup: 'Tap the map to set the pickup', tapMapDropoff: 'Tap the map to set the drop-off',
     myLocation: 'My location', zoomIn: 'Zoom in', zoomOut: 'Zoom out', rqQrCode: 'Revenu Québec QR code', locationDenied: 'Location access denied',
-    outsideArea: 'Outside our service area (Gatineau and Ottawa)', routeFailed: 'Route unavailable', tripTotal: 'Trip', approxDistance: 'straight-line estimate',
+    outsideArea: 'Outside our service area (Gatineau, Les Collines-de-l’Outaouais and Ottawa)', routeFailed: 'Route unavailable', tripTotal: 'Trip', approxDistance: 'straight-line estimate',
     goOnline: 'Availability', offline: 'Offline', taxi: 'Taxi', parcel: 'Delivery', both: 'Both',
     taxiLocked: 'Taxi locked', taxiLockedDelivery: 'Your account is delivery-only.',
     taxiLockedPending: 'Your taxi documents are being verified.',
