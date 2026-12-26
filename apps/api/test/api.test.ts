@@ -117,7 +117,17 @@ describe.skipIf(!url)('API (PostGIS)', () => {
         (await db.query('SELECT code FROM resolve_jurisdiction_chain($1, $2) ORDER BY depth', [lng, lat])).rows.map((r) => r.code);
       expect(await chain(45.4096, -75.7604)).toEqual(['CA-ON-OTTAWA', 'CA-ON', 'CA']); // Champlain Bridge
       expect(await chain(45.5014, -75.5169)).toEqual(['CA-QC-GATINEAU', 'CA-QC', 'CA']); // off Petrie Island
-      expect(await chain(45.5017, -75.8158)).toEqual([]); // Chelsea, QC
+      expect(await chain(45.9, -76.05)).toEqual([]); // Low, QC, north of La Pêche
+    });
+
+    it('serves taxi pickups in Les Collines-de-l’Outaouais (Wakefield) at the Quebec tariff, under Pro Taxi', async () => {
+      const WAKEFIELD = { lat: 45.6405, lng: -75.9287 };
+      const res = await post('/v1/quotes', { service_type: 'taxi', pickup: WAKEFIELD, dropoff: LAC_LEAMY, requested_at: DAY });
+      expect(res.statusCode).toBe(200);
+      const wakefield = res.json(), gatineau = (await post('/v1/quotes', { service_type: 'taxi', pickup: LAC_LEAMY, dropoff: LAC_LEAMY, requested_at: DAY })).json();
+      expect(wakefield.jurisdiction).toEqual(['CA-QC-LA-PECHE', 'CA-QC', 'CA']);
+      expect(wakefield.estimate.total_cents).toBe(gatineau.estimate.total_cents); // fixed 10 km route: same tariff and taxes
+      expect(wakefield.brand).toEqual(gatineau.brand);
     });
 
     it('refuses pickups outside the service area and bad input', async () => {

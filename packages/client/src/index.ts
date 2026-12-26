@@ -36,7 +36,7 @@ export interface Place extends LatLng {
   label: string;
   address?: string;
   side: 'QC' | 'ON';
-  city: 'Gatineau' | 'Ottawa';
+  city: string;
   jurisdiction: string[];
 }
 
