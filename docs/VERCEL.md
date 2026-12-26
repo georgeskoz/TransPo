@@ -47,7 +47,7 @@ apps) after changing them. None of them is a secret; never put a key in a `NEXT_
    (detected). Leave the build and install commands alone: `apps/admin-portal/vercel.json` sets them.
 3. **Environment Variables** (Production and Preview):
    - `NEXT_PUBLIC_API_URL` = `https://api.transpo.site`
-   - `NEXT_PUBLIC_SUPPORT_EMAIL` = the support address shown on `/delete-account` (optional)
+   - `NEXT_PUBLIC_SUPPORT_EMAIL` = the support address shown on `/delete-account` (default transpoeze@gmail.com)
    - `ENABLE_EXPERIMENTAL_COREPACK` = `1` (builds with the repo's pnpm 10, as pinned in `package.json`)
 4. **Deploy.** The `*.vercel.app` address opens the sign-in page. Sign-in works once the API is up.
 5. **Settings → Domains → Add** `admin.transpo.site`.
@@ -58,7 +58,7 @@ apps) after changing them. None of them is a secret; never put a key in a `NEXT_
 2. **Project name** `transpo-website`. **Root Directory**: `apps/website`.
 3. **Environment Variables** (optional):
    - `NEXT_PUBLIC_CONTACT_EMAIL` = address for taxi companies and riders (shows a "Write to us"
-     button and a footer link; hidden when empty)
+     button and a footer link; default transpoeze@gmail.com)
    - `ENABLE_EXPERIMENTAL_COREPACK` = `1`
 4. **Deploy**, then check the `*.vercel.app` address in French and at `/en`.
 5. Move the domain from the old site: **Settings → Domains → Add** `www.transpo.site` and

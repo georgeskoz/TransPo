@@ -47,7 +47,7 @@ Payments are processed by **Stripe**. Tips are optional and go entirely to the d
 
 ## 9. Lost items, complaints and safety
 
-Report lost items and complaints in the app (Trips tab) or to [support email]. Quebec riders may also complain to Pro Taxi or to the Commission des transports du Québec. In an emergency, call 911.
+Report lost items and complaints in the app (Trips tab) or to transpoeze@gmail.com. Quebec riders may also complain to Pro Taxi or to the Commission des transports du Québec. In an emergency, call 911.
 
 ## 10. Liability
 
@@ -67,4 +67,4 @@ These terms are governed by the laws of the province where you live, and the fed
 
 ## 14. Contact
 
-TransPo, [address], [support email].
+TransPo, [address], transpoeze@gmail.com.

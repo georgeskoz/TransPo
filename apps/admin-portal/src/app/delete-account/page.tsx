@@ -28,8 +28,8 @@ const web = {
   },
 };
 
-/** Support address for deletion requests by email (NEXT_PUBLIC_SUPPORT_EMAIL). The line is hidden until it is set. */
-const SUPPORT_EMAIL = process.env.NEXT_PUBLIC_SUPPORT_EMAIL;
+/** Support address for deletion requests by email (NEXT_PUBLIC_SUPPORT_EMAIL). Defaults to TransPo's support address. */
+const SUPPORT_EMAIL = process.env.NEXT_PUBLIC_SUPPORT_EMAIL || "transpoeze@gmail.com";
 
 type Step = "phone" | "signin" | "review" | "confirm" | "done";
 
