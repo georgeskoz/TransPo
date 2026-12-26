@@ -117,7 +117,8 @@ describe.skipIf(!url)('API (PostGIS)', () => {
         (await db.query('SELECT code FROM resolve_jurisdiction_chain($1, $2) ORDER BY depth', [lng, lat])).rows.map((r) => r.code);
       expect(await chain(45.4096, -75.7604)).toEqual(['CA-ON-OTTAWA', 'CA-ON', 'CA']); // Champlain Bridge
       expect(await chain(45.5014, -75.5169)).toEqual(['CA-QC-GATINEAU', 'CA-QC', 'CA']); // off Petrie Island
-      expect(await chain(45.9, -76.05)).toEqual([]); // Low, QC, north of La Pêche
+      expect(await chain(45.2008, -76.1997)).toEqual([]); // Almonte, ON
+      expect(await chain(43.6532, -79.3832)).toEqual([]); // Toronto
     });
 
     it('serves taxi pickups in Les Collines-de-l’Outaouais (Wakefield) at the Quebec tariff, under Pro Taxi', async () => {
@@ -128,6 +129,16 @@ describe.skipIf(!url)('API (PostGIS)', () => {
       expect(wakefield.jurisdiction).toEqual(['CA-QC-LA-PECHE', 'CA-QC', 'CA']);
       expect(wakefield.estimate.total_cents).toBe(gatineau.estimate.total_cents); // fixed 10 km route: same tariff and taxes
       expect(wakefield.brand).toEqual(gatineau.brand);
+    });
+
+    it('serves pickups anywhere in Quebec, and rides to anywhere', async () => {
+      const PLACES = { montreal: { lat: 45.5017, lng: -73.5673 }, quebec: { lat: 46.8139, lng: -71.208 }, gaspe: { lat: 48.83, lng: -64.48 }, rouyn: { lat: 48.236, lng: -79.02 }, low: { lat: 45.9, lng: -76.05 } };
+      for (const [name, pickup] of Object.entries(PLACES)) {
+        const res = await post('/v1/quotes', { service_type: 'taxi', pickup, dropoff: { lat: 43.6532, lng: -79.3832 }, requested_at: DAY }); // to Toronto
+        expect(res.statusCode, name).toBe(200);
+        expect(res.json().jurisdiction, name).toEqual(['CA-QC', 'CA']);
+        expect(res.json().estimate.taxes.map((t: any) => t.code), name).toEqual(['GST', 'QST']);
+      }
     });
 
     it('refuses pickups outside the service area and bad input', async () => {

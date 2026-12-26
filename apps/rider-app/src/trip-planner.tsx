@@ -39,19 +39,46 @@ export async function addressAt(geo: GeoProvider, at: LatLng, locale: 'fr' | 'en
   return fromService ?? { label: fallback, ...at };
 }
 
+/** Longest wait for a new GPS fix before falling back on the phone's last one. */
+const FIX_WAIT_MS = 8_000;
+
+/**
+ * The phone's position, quickly: a good fix from the last 30 s is used at once, else a new one is
+ * asked for. When that takes too long (indoors, weak signal), the last one from the past 5 min.
+ */
+async function phonePosition(): Promise<LatLng> {
+  const at = (p: Location.LocationObject): LatLng => ({ lat: p.coords.latitude, lng: p.coords.longitude });
+  const last = (maxAge: number, requiredAccuracy?: number) =>
+    Location.getLastKnownPositionAsync({ maxAge, requiredAccuracy }).catch(() => null);
+  const recent = await last(30_000, 100);
+  if (recent) return at(recent);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return at(await Promise.race([
+      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }),
+      new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error('position_timeout')), FIX_WAIT_MS); }),
+    ]));
+  } catch (e) {
+    const old = await last(5 * 60_000);
+    if (old) return at(old);
+    throw e;
+  } finally { clearTimeout(timer); }
+}
 
 /**
  * Search-as-you-type address field. Picking a row resolves coordinates and the jurisdiction.
  * What the rider typed stays in the field when the keyboard closes (with its suggestions under
  * it) until they pick a place; the return key picks the first suggestion.
  */
-export function AddressField({ label, value, near, active, onFocus, onPick, onError, extra, onRemove, autoFocus }: {
+export function AddressField({ label, value, near, active, onFocus, onPick, onError, onLocate, onRemove, autoFocus }: {
   label: string; value?: Place; near?: LatLng; active: boolean;
   /** Open the keyboard on this field when the screen opens. */
   autoFocus?: boolean;
   /** Stop fields: "✕" removes the stop. */
   onRemove?: () => void;
-  onFocus: () => void; onPick: (p: GeoPlace) => Promise<void>; onError: (m?: string) => void; extra?: React.ReactNode;
+  onFocus: () => void; onPick: (p: GeoPlace) => Promise<void>; onError: (m?: string) => void;
+  /** "My location": finds the phone's place, or undefined after showing why it can't. */
+  onLocate?: () => Promise<GeoPlace | undefined>;
 }) {
   const { geo, s, locale } = useApp();
   const [text, setText] = useState('');
@@ -61,6 +88,10 @@ export function AddressField({ label, value, near, active, onFocus, onPick, onEr
   const [rows, setRows] = useState<Suggestion[]>([]);
   const [loading, setLoading] = useState(false);
   const seq = useRef(0);
+  const [locating, setLocating] = useState(false);
+  /** Bumped when the rider types or picks a place, so a slow GPS answer never overwrites it. */
+  const touched = useRef(0);
+  useEffect(() => () => { touched.current++; }, []); // the field is gone (trip reset): drop the answer
 
   useEffect(() => {
     if (!dirty || !text.trim()) { setRows([]); return; }
@@ -77,13 +108,30 @@ export function AddressField({ label, value, near, active, onFocus, onPick, onEr
     return () => { clearTimeout(timer); ctl.abort(); };
   }, [text, dirty]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  function settle() {
+    seq.current++; // drop any search still in flight
+    setDirty(false); setText(''); setRows([]);
+    Keyboard.dismiss();
+  }
+
+  async function locate() {
+    if (!onLocate || locating) return;
+    const n = touched.current;
+    setLocating(true);
+    try {
+      const g = await onLocate();
+      if (!g || n !== touched.current) return;
+      await onPick(g);
+      settle();
+    } finally { setLocating(false); }
+  }
+
   async function choose(x: Suggestion) {
+    touched.current++;
     setLoading(true);
     try {
       await onPick(await geo.resolve(x, { locale }));
-      seq.current++; // drop any search still in flight
-      setDirty(false); setText(''); setRows([]);
-      Keyboard.dismiss();
+      settle();
     } catch { onError(s.searchFailed); } finally { setLoading(false); }
   }
 
@@ -99,7 +147,7 @@ export function AddressField({ label, value, near, active, onFocus, onPick, onEr
           onFocus={() => { setFocused(true); onFocus(); }}
           // Closing the keyboard keeps the typed text; an emptied field shows the picked place again.
           onBlur={() => { setFocused(false); if (!text.trim()) setDirty(false); }}
-          onChangeText={(t) => { setText(t); setDirty(true); }}
+          onChangeText={(t) => { touched.current++; setText(t); setDirty(true); }}
           onSubmitEditing={() => { if (rows[0]) void choose(rows[0]); }}
           returnKeyType="search"
           autoFocus={autoFocus}
@@ -115,7 +163,7 @@ export function AddressField({ label, value, near, active, onFocus, onPick, onEr
         ) : null}
       </View>
       {!dirty && value ? (
-        <Text style={{ color: colors.muted, fontSize: 13 }}>{value.address ?? `${value.city}, ${value.side}`}</Text>
+        <Text style={{ color: colors.muted, fontSize: 13 }}>{value.address ?? [value.city, value.side].filter(Boolean).join(', ')}</Text>
       ) : null}
       {dirty && !focused && rows.length > 0 ? <Text style={{ color: colors.brand, fontSize: 13 }}>{s.pickFromList}</Text> : null}
       {dirty && rows.length > 0 ? (
@@ -129,9 +177,16 @@ export function AddressField({ label, value, near, active, onFocus, onPick, onEr
         </View>
       ) : null}
       {dirty && text.trim() && !loading && rows.length === 0 ? <Text style={{ color: colors.muted }}>{geo.name === 'demo' ? s.noResultsDemo : s.noResults}</Text> : null}
+      {/* Stays in place whether or not the keyboard is open, until the field is filled. */}
+      {onLocate && !(dirty && text.trim()) && (focused || locating || !value) ? (
+        <Pressable onPress={() => { void locate(); }} disabled={locating} accessibilityRole="button" accessibilityLabel={s.myLocation} accessibilityState={{ busy: locating }}
+          style={({ pressed }) => ({ flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 48, paddingHorizontal: 12, borderRadius: 12, borderWidth: 1, borderColor: colors.line, backgroundColor: pressed ? colors.line : '#fff' })}>
+          {locating ? <ActivityIndicator /> : <Text style={{ fontSize: 16 }}>📍</Text>}
+          <Text style={{ color: colors.brand, fontSize: 16, fontWeight: '600' }}>{locating ? s.locating : s.myLocation}</Text>
+        </Pressable>
+      ) : null}
       {focused && !(dirty && text.trim()) ? (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
-          {extra}
           {quick.map((p) => (
             <View key={p.label} style={{ width: '48.5%' }}>
               <Chip label={p.label} hint={`${p.city}, ${p.side}`} onPress={() => choose({ id: p.label, label: p.label, place: p })} />
@@ -240,23 +295,22 @@ export function TripPlanner({ from, to, onFrom, onTo, onReset, stops, onStops, m
   async function currentPlace(): Promise<GeoPlace | undefined> {
     const perm = await Location.requestForegroundPermissionsAsync();
     if (!perm.granted) return undefined;
-    const pos = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
-    return addressAt(geo, { lat: pos.coords.latitude, lng: pos.coords.longitude }, locale, s.myLocation);
+    return addressAt(geo, await phonePosition(), locale, s.myLocation);
   }
 
-  async function myLocation(end: 'from' | 'to') {
+  async function locate(): Promise<GeoPlace | undefined> {
+    setError(undefined);
     try {
       const g = await currentPlace();
-      if (!g) { setError(s.locationDenied); return; }
-      await set(end, g);
-    } catch { setError(s.locationDenied); }
+      if (!g) setError(s.locationDenied);
+      return g;
+    } catch { setError(s.locationFailed); return undefined; }
   }
 
-  const myPlace = (end: 'from' | 'to') => <View style={{ width: '48.5%' }}><Chip label={`📍 ${s.myLocation}`} onPress={() => myLocation(end)} /></View>;
   const field = (end: 'from' | 'to') => (
     <AddressField key={`${end}${gen}`} label={end === 'from' ? s.from : s.to} value={end === 'from' ? from : to} near={end === 'from' ? to : from}
       active={active === end} autoFocus={!!here && here !== end && gen === 0} onFocus={() => setActive(end)} onPick={(g) => set(end, g)} onError={setError}
-      extra={end === 'from' || here ? myPlace(end) : undefined} />
+      onLocate={end === 'from' || here ? locate : undefined} />
   );
 
   return (
