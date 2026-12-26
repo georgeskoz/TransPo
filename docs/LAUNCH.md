@@ -330,6 +330,8 @@ for more iPhone testers use TestFlight (`eas build --profile production` then `e
 **Store review: allow time for these**
 - *Background location (driver app).* Apple asks why; the permission text explains it. Google Play
   needs the **background location declaration** in Play Console with a short video of the feature.
+- *iPhone only.* `supportsTablet` is `false` in both `app.json` files: no iPad screenshots or iPad layout to
+  maintain (iPads still run the iPhone app). It can be turned on later; Apple doesn't let a released app drop iPad.
 - *Account deletion.* Built (see [ACCOUNT-DELETION.md](ACCOUNT-DELETION.md)): in both apps' Account tab,
   plus the public web page `https://<admin domain>/delete-account` that Google Play asks for in the
   Data safety form.
