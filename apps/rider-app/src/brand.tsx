@@ -2,12 +2,17 @@ import { Image, Text, View } from 'react-native';
 import { NAVY, colors } from '@transpo/ui';
 
 const MARK = require('../assets/images/transpo-mark.png');
+/** Pro Taxi's own wordmark (from www.protaxi.ca) on its yellow. */
+const PRO_TAXI = require('../assets/images/pro-taxi-logo.png');
 import type { Brand, Locale } from '@transpo/client';
 
-/** The brand's logo, or its initials on the brand colour until a logo is uploaded. */
+/** The logo set in the portal, else the one built into the app (Pro Taxi, TransPo), else initials on the brand colour. */
 export function BrandLogo({ brand, size = 40 }: { brand: Pick<Brand, 'name' | 'logo_url' | 'color'>; size?: number }) {
   if (brand.logo_url) {
     return <Image source={{ uri: brand.logo_url }} style={{ width: size, height: size, borderRadius: size / 5 }} accessibilityLabel={brand.name} />;
+  }
+  if (brand.name === 'Pro Taxi') {
+    return <Image source={PRO_TAXI} style={{ width: size, height: size, borderRadius: size / 5 }} accessibilityLabel={brand.name} />;
   }
   if (brand.name === 'TransPo') {
     return (
