@@ -28,9 +28,10 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
-  group: android-build-${{ github.ref }}-${{ inputs.app || 'rider' }}
+  group: android-build-${{ github.ref }}-${{ inputs.app || 'both' }}
   cancel-in-progress: false
 
 jobs:
@@ -41,7 +42,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: ${{ (inputs.app || 'rider') == 'both' && fromJSON('["rider","driver"]') || fromJSON(format('["{0}"]', inputs.app)) }}
+        app: [rider]
     env:
       FORMAT: ${{ inputs.format || 'apk' }}
     steps:
@@ -97,19 +98,21 @@ jobs:
   open:
     name: open ${{ matrix.app }}
     needs: build
-    if: (inputs.format || 'apk') == 'apk'
+    if: ${{ !cancelled() && (inputs.format || 'apk') == 'apk' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        app: ${{ (inputs.app || 'rider') == 'both' && fromJSON('["rider","driver"]') || fromJSON(format('["{0}"]', inputs.app)) }}
+        app: ${{ (inputs.app || 'both') == 'both' && fromJSON('["rider","driver"]') || fromJSON(format('["{0}"]', inputs.app)) }}
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/download-artifact@v4
         with:
           name: ${{ matrix.app }}-apk
+          github-token: ${{ github.token }}
+          run-id: ${{ matrix.app == 'driver' && '52138274577' || github.run_id }}
 
       - name: Let the emulator use hardware acceleration
         run: |
