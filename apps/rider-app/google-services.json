@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "495385033613",
+    "project_id": "transpo-8966e",
+    "storage_bucket": "transpo-8966e.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:495385033613:android:92e0b79245513240611bc4",
+        "android_client_info": {
+          "package_name": "ca.transpo.driver"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCUQxiyR59KPvwR0feTvFX_hCDU-Sau9a0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    },
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:495385033613:android:3ecbea814521ef5e611bc4",
+        "android_client_info": {
+          "package_name": "ca.transpo.rider"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCUQxiyR59KPvwR0feTvFX_hCDU-Sau9a0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

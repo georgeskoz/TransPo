@@ -26,7 +26,8 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "ca.transpo.rider"
+      "package": "ca.transpo.rider",
+      "googleServicesFile": "./google-services.json"
     },
     "web": {
       "bundler": "metro",

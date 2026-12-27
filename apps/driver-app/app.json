@@ -22,7 +22,8 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "ca.transpo.driver"
+      "package": "ca.transpo.driver",
+      "googleServicesFile": "./google-services.json"
     },
     "web": {
       "bundler": "metro",
