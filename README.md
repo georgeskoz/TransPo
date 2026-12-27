@@ -171,8 +171,7 @@ To turn it on for real devices:
 4. Set `PUSH_PROVIDER=expo` on the API (and `EXPO_ACCESS_TOKEN` if push security is on).
 
 **Android builds**: GitHub > Actions > "Android build" (`apk` to install on a phone, `aab` for Google
-Play). Push on Android also needs a Firebase project with the apps `ca.transpo.rider` and
-`ca.transpo.driver`: put its `google-services.json` in each EAS project as a file variable named
-`GOOGLE_SERVICES_JSON` (production environment, visibility "sensitive"), and do step 2 above.
-Without it the apps work but get no push.
+Play). Push on Android goes through the Firebase project `transpo-8966e`: its `google-services.json`
+is in each app (it ships inside the app, it is not a secret), and its service-account key is in the
+Expo credentials of both apps (that one is a secret: never commit it).
 
