@@ -12,14 +12,14 @@ export type PushData =
   | { type: 'offer'; trip_id: string; expires_at: number }
   | { type: 'trip'; trip_id: string; status: string };
 
-// While the app is open the live socket already shows offers and trip changes on screen, so most
-// pushes that arrive in the foreground stay silent. An offer push still rings and shows: the server
-// only sends one when it thinks the app is not on screen, so the socket may not have shown it. No sound
-// when the app is already ringing for it.
+// Shown with the app open too. Trip pushes (the customer cancelled, a booked ride) are news the driver
+// must not miss. The server only sends an offer push when it thinks the app is not on screen, so the
+// socket may not have shown it; no sound when the app is already ringing for it.
 Notifications.setNotificationHandler({
   handleNotification: async (n) => {
-    const offer = (n.request.content.data as { type?: string } | undefined)?.type === 'offer';
-    return { shouldShowBanner: offer, shouldShowList: offer, shouldPlaySound: offer && !isOfferRinging(), shouldSetBadge: false };
+    const type = (n.request.content.data as { type?: string } | undefined)?.type;
+    const show = type === 'offer' || type === 'trip';
+    return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show && !isOfferRinging(), shouldSetBadge: false };
   },
 });
 

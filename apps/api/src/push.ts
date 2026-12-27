@@ -316,7 +316,7 @@ export class Notifier {
   }
 
   /**
-   * The driver cancelled. `driver_cancelled` makes the rider app show it even while open. Its own collapse
+   * The driver cancelled (`driver_cancelled` in the data). Its own collapse
    * id: the next update ("no drivers available", "driver on the way") must not replace it.
    */
   private driverCancelPush(tripId: string, status: 'cancelled' | 'requested'): Omit<PushMessage, 'to' | 'title' | 'body'> {

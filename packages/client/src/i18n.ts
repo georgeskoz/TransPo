@@ -100,7 +100,7 @@ const strings = {
     cancelledByDriver: 'La course est annulée. Aucuns frais ne vous sont facturés.',
     driverCancel: 'Annuler la course', driverCancelWhy: 'Pourquoi annulez-vous cette course ?',
     driverCancelEnds: 'La course sera annulée pour le client.', driverCancelRedispatch: 'Le client sera jumelé à un autre chauffeur.',
-    driverCancelledEnded: 'Course annulée.', driverCancelledRedispatched: 'Course remise à un autre chauffeur.',
+    driverCancelledEnded: 'Course annulée.', customerCancelled: 'Le client a annulé. Vous êtes de nouveau disponible.', driverCancelledRedispatched: 'Course remise à un autre chauffeur.',
     cancelReasons: {
       rider: {
         waited_too_long: 'L’attente est trop longue', driver_late: 'Le chauffeur est en retard', driver_low_rating: 'Le chauffeur a une note trop basse',
@@ -590,7 +590,7 @@ const strings = {
     cancelledByDriver: 'The ride is cancelled. You are not charged.',
     driverCancel: 'Cancel the trip', driverCancelWhy: 'Why are you cancelling this trip?',
     driverCancelEnds: 'The trip will be cancelled for the customer.', driverCancelRedispatch: 'The customer will be matched with another driver.',
-    driverCancelledEnded: 'Trip cancelled.', driverCancelledRedispatched: 'Trip handed to another driver.',
+    driverCancelledEnded: 'Trip cancelled.', customerCancelled: 'The customer cancelled. You are available again.', driverCancelledRedispatched: 'Trip handed to another driver.',
     cancelReasons: {
       rider: {
         waited_too_long: 'Waiting too long', driver_late: 'Driver is late', driver_low_rating: 'Driver’s rating is too low',
