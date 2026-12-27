@@ -30,7 +30,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: android-build-${{ github.ref }}-${{ inputs.app || 'both' }}
+  group: android-build-${{ github.ref }}-${{ inputs.app || 'rider' }}
   cancel-in-progress: false
 
 jobs:
@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: ${{ (inputs.app || 'both') == 'both' && fromJSON('["rider","driver"]') || fromJSON(format('["{0}"]', inputs.app)) }}
+        app: ${{ (inputs.app || 'rider') == 'both' && fromJSON('["rider","driver"]') || fromJSON(format('["{0}"]', inputs.app)) }}
     env:
       FORMAT: ${{ inputs.format || 'apk' }}
     steps:
@@ -103,7 +103,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        app: ${{ (inputs.app || 'both') == 'both' && fromJSON('["rider","driver"]') || fromJSON(format('["{0}"]', inputs.app)) }}
+        app: ${{ (inputs.app || 'rider') == 'both' && fromJSON('["rider","driver"]') || fromJSON(format('["{0}"]', inputs.app)) }}
     steps:
       - uses: actions/checkout@v4
 
