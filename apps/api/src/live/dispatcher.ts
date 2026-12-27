@@ -113,6 +113,8 @@ export interface TripRow {
   pickup_rules?: Record<string, unknown> | null;
   /** Latest cancel reason, once cancelled. */
   cancel_reason?: string | null;
+  /** The last driver cancelled and the trip went back to dispatch (status requested or unfulfilled). */
+  driver_cancelled?: boolean | null;
   /** Why nobody took it (status unfulfilled). */
   unfulfilled_reason?: UnfulfilledReason | null;
   /** The assigned driver as the rider sees them: first name and car. */
@@ -177,6 +179,7 @@ const TRIP_SQL = `
          t.business_reference, (SELECT name FROM business_accounts WHERE id = t.business_account_id) AS business_name,
          (SELECT pickup_rules FROM market_settings WHERE id = t.market_setting_id) AS pickup_rules,
          CASE WHEN t.status = 'cancelled' THEN (SELECT c.reason FROM trip_cancellations c WHERE c.trip_id = t.id ORDER BY c.created_at DESC LIMIT 1) END AS cancel_reason,
+         CASE WHEN t.status IN ('requested', 'unfulfilled') THEN (SELECT c.cancelled_by = 'driver' AND c.outcome = 'redispatched' FROM trip_cancellations c WHERE c.trip_id = t.id ORDER BY c.created_at DESC LIMIT 1) END AS driver_cancelled,
          (SELECT status FROM payments WHERE trip_id = t.id AND kind = 'fare') AS fare_status,
          EXISTS (SELECT 1 FROM payments WHERE trip_id = t.id AND kind = 'tip') AS has_tip,
          CASE WHEN t.driver_id IS NOT NULL THEN ${driverRatingSql('t.driver_id')} END AS driver_rating,
@@ -233,6 +236,7 @@ export function toLiveTrip(r: TripRow, audience: 'driver' | 'rider', driverLocat
   if (r.driver_id && r.driver_number != null) t.driver_number = r.driver_number;
   if (r.status === 'cancelled' && r.cancelled_by) t.cancelled_by = r.cancelled_by;
   if (r.status === 'cancelled' && r.cancel_reason && r.cancelled_by === 'driver') t.cancel_reason = r.cancel_reason;
+  if (audience === 'rider' && r.driver_cancelled && (r.status === 'requested' || r.status === 'unfulfilled')) t.driver_cancelled = true;
   if (r.passengers) t.passengers = r.passengers;
   if (r.street_hail) t.street_hail = true;
   if (r.rider_note) t.rider_note = r.rider_note;
@@ -345,12 +349,17 @@ export class Dispatcher {
   /**
    * Rider rides that ended in the last 3 hours and still wait for the rider (receipt, tip, rating):
    * sent on (re)connect, so a rider whose app was closed at drop-off still sees the end of the ride.
+   * Same for trips their driver cancelled in the last hour: the app says so instead of showing nothing.
    */
   async endedTripsForRider(customerId: string): Promise<TripRow[]> {
     const { rows } = await this.db.query(
       `${TRIP_SQL} WHERE t.customer_id = $1 AND t.status = 'completed' AND t.completed_at > now() - interval '3 hours'
          AND NOT EXISTS (SELECT 1 FROM trip_ratings r WHERE r.trip_id = t.id) ORDER BY t.completed_at DESC LIMIT 3`, [customerId]);
-    return rows;
+    const { rows: dropped } = await this.db.query(
+      `${TRIP_SQL} WHERE t.customer_id = $1 AND t.status IN ('cancelled', 'unfulfilled') AND t.cancelled_by IS DISTINCT FROM 'rider' AND t.cancelled_by IS DISTINCT FROM 'staff'
+         AND (SELECT c.cancelled_by = 'driver' AND c.created_at > now() - interval '1 hour' FROM trip_cancellations c WHERE c.trip_id = t.id ORDER BY c.created_at DESC LIMIT 1)
+       ORDER BY t.requested_at DESC LIMIT 3`, [customerId]);
+    return [...rows, ...dropped];
   }
 
   /**

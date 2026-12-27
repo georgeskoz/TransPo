@@ -152,6 +152,45 @@ describe.skipIf(!url)('live GPS and push notifications', () => {
     expect((await app.live.notifier!.devices(RIDER2, 'rider')).tokens).toEqual([]);
   });
 
+  for (const service of ['taxi', 'parcel'] as const) {
+    it(`tells the rider when the driver cancels (${service}): new search, then for good`, async () => {
+      const j = (await db.query(`SELECT id FROM jurisdictions WHERE code = 'CA-ON-OTTAWA'`)).rows[0].id;
+      const tariff = (await db.query(`SELECT id FROM tariff_profiles LIMIT 1`)).rows[0].id;
+      const tax = (await db.query(`SELECT id FROM tax_profiles LIMIT 1`)).rows[0].id;
+      const matched = async () => (await db.query(
+        `INSERT INTO trips (service_type, customer_id, driver_id, jurisdiction_id, tariff_id, tax_profile_id, pickup_point, dropoff_point, status, total_cents, requested_at)
+         VALUES ($1, $2, $3, $4, $5, $6, 'SRID=4326;POINT(-75.70 45.42)', 'SRID=4326;POINT(-75.68 45.40)', 'matched', 1500, now()) RETURNING id`,
+        [service, RIDER, DRIVER, j, tariff, tax])).rows[0].id as string;
+      const who = service === 'taxi' ? 'chauffeur' : 'coursier';
+      await post('/v1/push-tokens', { token: RIDER_TOKEN, platform: 'ios' }, RIDER);
+      const rider = await connect(RIDER);
+
+      const first = await matched();
+      expect((await post(`/v1/trips/${first}/driver-cancel`, { reason: 'vehicle_problem' }, DRIVER_USER)).json().outcome).toBe('redispatched');
+      expect((await rider.next((m) => m.type === 'trip' && m.trip.id === first && m.trip.status === 'requested')).trip.driver_cancelled).toBe(true);
+      await app.live.dispatcher.settle();
+      await settle();
+      const [cancel, nobody] = sentTo(RIDER_TOKEN);
+      expect(cancel).toMatchObject({ title: `Votre ${who} a annulé`, data: { trip_id: first, status: 'requested', driver_cancelled: true } });
+      // "Nobody available" must not replace the cancel on the phone.
+      expect(nobody!.data).toMatchObject({ status: 'unfulfilled' });
+      expect(nobody!.collapseId).not.toBe(cancel!.collapseId);
+
+      push.sent = [];
+      const second = await matched();
+      expect((await post(`/v1/trips/${second}/driver-cancel`, { reason: 'unsafe' }, DRIVER_USER)).json().outcome).toBe('cancelled');
+      expect((await rider.next((m) => m.type === 'trip' && m.trip.id === second)).trip).toMatchObject({ status: 'cancelled', cancelled_by: 'driver' });
+      await settle();
+      expect(sentTo(RIDER_TOKEN)).toHaveLength(1);
+      expect(sentTo(RIDER_TOKEN)[0]).toMatchObject({ title: service === 'taxi' ? 'Course annulée' : 'Livraison annulée', data: { status: 'cancelled', driver_cancelled: true } });
+
+      // The app was closed: both are still there when it opens again.
+      const back = await app.live.dispatcher.endedTripsForRider(RIDER);
+      expect(back.map((t) => t.id)).toEqual(expect.arrayContaining([first, second]));
+      await db.query(`DELETE FROM trips WHERE id = ANY($1)`, [[first, second]]);
+    });
+  }
+
   it('streams the driver to the rider, records the trail and pushes each step of the ride in French', async () => {
     await post('/v1/push-tokens', { token: RIDER_TOKEN, platform: 'android' }, RIDER);
     const rider = await connect(RIDER);

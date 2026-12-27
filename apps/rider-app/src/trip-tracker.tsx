@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Linking, Pressable, Text, View } from 'react-native';
 import { Banner, Button, CancelReasonPicker, Card, PersonPhoto, RatingBadge, ReportProblem, colors } from '@transpo/ui';
-import { driverNumber, errorText, km, money, petText, riderReasonsFor, toPlace, type RiderCancelReason } from '@transpo/client';
+import { driverCancelled, driverCancelText, driverNumber, errorText, km, money, petText, riderReasonsFor, toPlace, type RiderCancelReason } from '@transpo/client';
 import { routeThrough, type LatLng } from '@transpo/geo';
 import { useApp } from './app-context';
 import { fareRange } from './components';
@@ -100,12 +100,10 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
   const ended = status === 'unfulfilled' || status === 'cancelled';
   const etaMin = trip?.eta_sec != null ? Math.max(1, Math.round(trip.eta_sec / 60)) : null;
   const car = trip?.driver?.vehicle;
-  const driverReason = status === 'cancelled' && trip?.cancelled_by === 'driver' ? trip.cancel_reason : undefined;
-  const cancelledText = driverReason === 'too_many_passengers' ? s.cancelledTooMany : driverReason === 'items_dont_fit' ? s.cancelledItems
-    : driverReason === 'rider_no_show' ? s.cancelledNoShow : s.cancelledByDriver;
 
   return (
     <Card style={{ borderColor: tone, borderWidth: 2 }}>
+      {trip && driverCancelled(trip) ? <Banner tone="danger" text={`${s.driverCancelTitle[trip.service_type]}. ${driverCancelText(trip, s)}`} /> : null}
       {trip && onTheRoad ? (
         // The car moving on the map in real time, framed on where it is heading (pickup, then destination).
         <MapPreview pickup={trip.pickup} dropoff={trip.dropoff} stops={trip.stops} path={path} driver={trip.driver_location} heading={trip.driver_heading} trail={trip.driver_trail}
@@ -152,7 +150,6 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
           {trip.driver_rating ? <RatingBadge label={s.driverRating} rating={trip.driver_rating} s={s} locale={locale} /> : null}
         </View>
       ) : null}
-      {status === 'cancelled' && trip?.cancelled_by === 'driver' ? <Text style={{ color: colors.muted }}>{cancelledText}</Text> : null}
       {booked ? (
         <View style={{ gap: 8 }}>
           {booked.arrive_by ? <Text>{s.arriveByLine(whenText(booked.arrive_by, locale))}</Text> : null}

@@ -23,7 +23,7 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
   // Courier with several parcels: the stops in the server's order (see runStops).
   const [route, setRoute] = useState<RouteStop[]>([]);
   const [connected, setConnected] = useState(false);
-  const [notice, setNotice] = useState<'offerExpired' | 'offerCancelled' | 'offerTaken' | 'driverCancelledEnded' | 'driverCancelledRedispatched'>();
+  const [notice, setNotice] = useState<'offerExpired' | 'offerCancelled' | 'offerTaken' | 'driverCancelledEnded' | 'driverCancelledRedispatched' | 'customerCancelled'>();
   // News about an offer or a cancel, not a state: it goes away by itself (or on tap, or when going offline).
   useEffect(() => {
     if (!notice) return;
@@ -62,6 +62,8 @@ export function useLiveDispatch(api: TransPoClient, online: boolean, s: Strings)
         } else if (m.type === 'route') setRoute(m.stops);
         else {
           if (m.type === 'hello') setRoute(m.route ?? []);
+          // The trip leaves the screen: say why (the driver's own cancel sets its notice below).
+          if (m.type === 'trip' && m.trip.status === 'cancelled' && m.trip.cancelled_by !== 'driver') setNotice(m.trip.cancelled_by === 'rider' ? 'customerCancelled' : 'driverCancelledEnded');
           setTrips((list) => applyTripMessage(list, m).filter(isActive));
         }
       },

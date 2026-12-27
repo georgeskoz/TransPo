@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Pressable, Switch, Text, TextInput, View } from 'react-native';
-import { ApiError, isActive } from '@transpo/client';
+import { ApiError, isActive, onRiderScreen } from '@transpo/client';
 import { Banner, Button, Card, Chip, Field, Screen, Segmented, colors } from '@transpo/ui';
 import { PET_SIZES, errorText, money, type PetSize, type Place, type PromoInfo, type QuoteResponse, type RiderBusinessAccount } from '@transpo/client';
 import { useApp } from '@/src/app-context';
@@ -152,8 +152,8 @@ export default function RideScreen() {
     changeTrip(); resetTrip(); setWhen('now'); setAt(firstSlot());
   }
 
-  // The ride on screen: the one booked here, or (app reopened) an open or just-finished one from the live feed.
-  const shownId = tripId ?? (fresh ? undefined : Object.values(live).find((t) => !dismissed.includes(t.id) && (isActive(t) || t.status === 'completed') && t.service_type === 'taxi' && !t.booked)?.id);
+  // The ride on screen: the one booked here, or (app reopened) an open, just-finished or driver-cancelled one from the live feed.
+  const shownId = tripId ?? (fresh ? undefined : Object.values(live).find((t) => !dismissed.includes(t.id) && onRiderScreen(t) && t.service_type === 'taxi' && !t.booked)?.id);
   const shown = shownId ? live[shownId] : undefined;
   // Closed from the end-of-ride screen: start fresh.
   const closed = !!tripId && dismissed.includes(tripId);

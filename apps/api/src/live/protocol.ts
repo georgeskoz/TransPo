@@ -35,6 +35,8 @@ export interface LiveTrip {
   cancelled_by?: 'rider' | 'driver' | 'staff' | 'system';
   /** Driver cancels: the reason (e.g. too_many_passengers, items_dont_fit, rider_no_show), so the rider knows what to do next. */
   cancel_reason?: string;
+  /** Rider, status requested or unfulfilled: the driver who had accepted cancelled, and a new one is (or was) being looked for. */
+  driver_cancelled?: boolean;
   /** Several taxis in one order: the order, this taxi's number (1..size) and how many taxis. */
   group?: { id: string; seq: number; size: number };
   /** Ordered for someone else: who rides. The driver also gets the phone number, to call or text them. */

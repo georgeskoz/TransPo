@@ -1,6 +1,6 @@
 import { Text } from 'react-native';
 import { Card, Row, Screen, Title, colors } from '@transpo/ui';
-import { isActive, money } from '@transpo/client';
+import { isActive, money, onRiderScreen } from '@transpo/client';
 import { useApp } from '@/src/app-context';
 import { fareRange } from '@/src/components';
 import { RideHistory } from '@/src/ride-history';
@@ -10,8 +10,8 @@ export default function TripsScreen() {
   const { s, trips, locale, live, api, dismissed } = useApp();
   // Trips in progress come from the live feed, so they show up after reopening the app
   // (e.g. from a "driver on the way" notification).
-  // Also rides that just ended and still wait for the rider (tip, rating), e.g. one of several taxis.
-  const current = Object.values(live).filter((t) => isActive(t) || (t.status === 'completed' && !dismissed.includes(t.id)));
+  // Also trips that just ended and still wait for the rider (tip, rating), or that the driver cancelled.
+  const current = Object.values(live).filter((t) => isActive(t) || (onRiderScreen(t) && !dismissed.includes(t.id)));
   return (
     <Screen>
       <Title>{s.trips}</Title>

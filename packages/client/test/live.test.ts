@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { appendTrail, runStops, applyTripMessage, connectLive, mergeTrail, createClient, nextStep, type LiveServerMessage, type LiveTrip } from '../src/index';
+import { appendTrail, runStops, applyTripMessage, connectLive, driverCancelled, driverCancelText, mergeTrail, createClient, nextStep, onRiderScreen, t as strings, type LiveServerMessage, type LiveTrip } from '../src/index';
 
 const trip = (over: Partial<LiveTrip> = {}): LiveTrip => ({
   id: 't1', service_type: 'taxi', status: 'requested', driver_id: null, pickup: { lat: 45.42, lng: -75.7 }, dropoff: { lat: 45.4, lng: -75.68 },
@@ -25,6 +25,30 @@ describe('applyTripMessage', () => {
     expect(list[0]!.queued).toBe(true);
     list = applyTripMessage(list, { type: 'trip', trip: trip({ status: 'matched', driver_id: 'd1' }) });
     expect(list[0]!.queued).toBeUndefined();
+  });
+});
+
+describe('driver cancels (rider side)', () => {
+  it('says so while another driver is looked for, and stops once one is found', () => {
+    let list = applyTripMessage([trip({ status: 'matched', driver_id: 'd1' })], { type: 'trip', trip: trip({ driver_cancelled: true }) });
+    expect(driverCancelled(list[0]!)).toBe(true);
+    list = applyTripMessage(list, { type: 'trip', trip: trip({ status: 'matched', driver_id: 'd2' }) });
+    expect(list[0]!.driver_cancelled).toBeUndefined();
+    expect(driverCancelled(list[0]!)).toBe(false);
+  });
+
+  it('keeps a trip the driver cancelled on screen, not one the rider cancelled', () => {
+    expect(onRiderScreen(trip({ status: 'cancelled', cancelled_by: 'driver' }))).toBe(true);
+    expect(onRiderScreen(trip({ status: 'unfulfilled', driver_cancelled: true }))).toBe(true);
+    expect(onRiderScreen(trip({ status: 'cancelled', cancelled_by: 'rider' }))).toBe(false);
+    expect(onRiderScreen(trip({ status: 'unfulfilled' }))).toBe(false);
+  });
+
+  it('talks about a courier for packages', () => {
+    const s = strings('en');
+    expect(driverCancelText(trip({ service_type: 'parcel' }), s)).toMatch(/another courier/);
+    expect(driverCancelText(trip({ service_type: 'parcel', status: 'cancelled', cancel_reason: 'rider_no_show' }), s)).toMatch(/courier waited/);
+    expect(driverCancelText(trip({ status: 'cancelled', cancel_reason: 'items_dont_fit' }), s)).toBe(s.cancelledItems);
   });
 });
 
