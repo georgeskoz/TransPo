@@ -170,3 +170,9 @@ To turn it on for real devices:
 3. Build a development build (`eas build --profile development`): Expo Go has no background location and no remote push on Android.
 4. Set `PUSH_PROVIDER=expo` on the API (and `EXPO_ACCESS_TOKEN` if push security is on).
 
+**Android builds**: GitHub > Actions > "Android build" (`apk` to install on a phone, `aab` for Google
+Play). Push on Android also needs a Firebase project with the apps `ca.transpo.rider` and
+`ca.transpo.driver`: put its `google-services.json` in each EAS project as a file variable named
+`GOOGLE_SERVICES_JSON` (production environment, visibility "sensitive"), and do step 2 above.
+Without it the apps work but get no push.
+

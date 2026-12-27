@@ -1,0 +1,137 @@
+# Android builds on a GitHub machine, without using Expo's cloud build quota.
+# Runs `eas build --local` (Android signing key and EAS environment variables from the Expo account;
+# the version code goes up by one on EAS). Nothing is sent to Google Play.
+#
+#   apk = test version to install straight on a phone; the job summary has the Expo install link.
+#   aab = the file Google Play wants (Play Console > Testing > Internal testing).
+#
+# Needs one repository secret: EXPO_TOKEN (the same one as the iOS workflow).
+# Start it from GitHub: Actions > "Android build" > Run workflow.
+name: Android build
+
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: Which app
+        type: choice
+        options: [both, rider, driver]
+        default: both
+      format:
+        description: apk to install on a phone, aab for Google Play
+        type: choice
+        options: [apk, aab]
+        default: apk
+  # TEMPORARY, first run only: remove before merging.
+  push:
+    branches: [claude/project-thread-xrks96]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-build-${{ github.ref }}-${{ inputs.app || 'both' }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: ${{ matrix.app }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ (inputs.app || 'both') == 'both' && fromJSON('["rider","driver"]') || fromJSON(format('["{0}"]', inputs.app)) }}
+    env:
+      FORMAT: ${{ inputs.format || 'apk' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Build (${{ matrix.app }})
+        working-directory: apps/${{ matrix.app }}-app
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          if [ -z "$EXPO_TOKEN" ]; then
+            echo "::error::Add the repository secret EXPO_TOKEN (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          npx --yes eas-cli@latest build --platform android --local --non-interactive \
+            --profile "$([ "$FORMAT" = aab ] && echo production || echo android-test)" \
+            --output "$RUNNER_TEMP/${{ matrix.app }}.$FORMAT"
+          ls -lh "$RUNNER_TEMP/${{ matrix.app }}.$FORMAT"
+
+      - name: Keep the build file (7 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.app }}-${{ env.FORMAT }}
+          path: ${{ runner.temp }}/${{ matrix.app }}.${{ env.FORMAT }}
+          retention-days: 7
+
+      - name: Install link on expo.dev
+        if: env.FORMAT == 'apk'
+        working-directory: apps/${{ matrix.app }}-app
+        env:
+          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+        run: |
+          npx --yes eas-cli@latest upload --platform android --non-interactive \
+            --build-path "$RUNNER_TEMP/${{ matrix.app }}.apk" | tee upload.log
+          grep -i 'shareable link' upload.log >> "$GITHUB_STEP_SUMMARY"
+
+  # Installs the apk on an emulator and fails if the app does not start or crashes.
+  open:
+    name: open ${{ matrix.app }}
+    needs: build
+    if: (inputs.format || 'apk') == 'apk'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        app: ${{ (inputs.app || 'both') == 'both' && fromJSON('["rider","driver"]') || fromJSON(format('["{0}"]', inputs.app)) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.app }}-apk
+
+      - name: Let the emulator use hardware acceleration
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Open the app
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          profile: pixel_7
+          disable-animations: true
+          script: bash scripts/android-open-check.sh ${{ matrix.app }}.apk ca.transpo.${{ matrix.app }}
+
+      - name: Keep the screenshot (7 days)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.app }}-screenshot
+          path: "*.png"
+          retention-days: 7
+          if-no-files-found: ignore
