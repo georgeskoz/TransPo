@@ -92,7 +92,12 @@ const strings = {
     cancelTrip: 'Annuler', etaMinutes: 'Arrivée dans', minutes: 'min', liveOffline: 'Connexion perdue, reconnexion…',
     cancelWhy: 'Pourquoi annulez-vous ?', cancelNote: 'Précisez la raison', cancelNoteOptional: 'Commentaire (facultatif)', cancelConfirm: 'Annuler la course', keepTrip: 'Garder la course',
     cancelNoFee: 'Aucuns frais d’annulation.', cancelPickReason: 'Choisissez une raison.', cancelNoteNeeded: 'Écrivez la raison en quelques mots.',
-    cancelledByDriver: 'Le chauffeur a annulé la course. Aucuns frais ne vous sont facturés.',
+    driverCancelTitle: { taxi: 'Votre chauffeur a annulé', parcel: 'Votre coursier a annulé' },
+    driverCancelSearching: { taxi: 'Nous cherchons un autre chauffeur. Vous n’avez rien à faire.', parcel: 'Nous cherchons un autre coursier. Vous n’avez rien à faire.' },
+    driverCancelNoOther: { taxi: 'Aucun autre chauffeur n’a pu prendre la course.', parcel: 'Aucun autre coursier n’a pu prendre la livraison.' },
+    courierCancelled: 'La livraison est annulée. Aucuns frais ne vous sont facturés.', courierItems: 'Votre colis ne rentrait pas dans le véhicule. Aucuns frais. Commandez de nouveau en choisissant une taille plus grande.',
+    courierNoShow: 'Le coursier vous a attendu puis a annulé la livraison. Aucuns frais.',
+    cancelledByDriver: 'La course est annulée. Aucuns frais ne vous sont facturés.',
     driverCancel: 'Annuler la course', driverCancelWhy: 'Pourquoi annulez-vous cette course ?',
     driverCancelEnds: 'La course sera annulée pour le client.', driverCancelRedispatch: 'Le client sera jumelé à un autre chauffeur.',
     driverCancelledEnded: 'Course annulée.', driverCancelledRedispatched: 'Course remise à un autre chauffeur.',
@@ -176,6 +181,7 @@ const strings = {
     proofPhoto: 'À la porte (photo)', proofPhotoHint: 'Le livreur prend une photo', proofEither: 'NIP ou photo', proofEitherHint: 'Photo si personne ne répond',
     // sending or receiving a package, step by step
     send: {
+      startOver: 'Recommencer',
       step: (n: number, of: number) => `Étape ${n} sur ${of}`, next: 'Continuer',
       titles: { route: 'Les adresses', stops: 'Ramassage et livraison', parcel: 'Le colis', review: 'Vérifier la livraison' },
       pickup: 'Ramassage', dropoff: 'Livraison', package: 'Colis',
@@ -576,7 +582,12 @@ const strings = {
     cancelTrip: 'Cancel', etaMinutes: 'Arriving in', minutes: 'min', liveOffline: 'Connection lost, reconnecting…',
     cancelWhy: 'Why are you cancelling?', cancelNote: 'Tell us why', cancelNoteOptional: 'Comment (optional)', cancelConfirm: 'Cancel the trip', keepTrip: 'Keep the trip',
     cancelNoFee: 'No cancellation fee.', cancelPickReason: 'Choose a reason.', cancelNoteNeeded: 'Write the reason in a few words.',
-    cancelledByDriver: 'The driver cancelled the trip. You are not charged.',
+    driverCancelTitle: { taxi: 'Your driver cancelled', parcel: 'Your courier cancelled' },
+    driverCancelSearching: { taxi: 'We are finding you another driver. You don’t need to do anything.', parcel: 'We are finding you another courier. You don’t need to do anything.' },
+    driverCancelNoOther: { taxi: 'No other driver could take the ride.', parcel: 'No other courier could take the delivery.' },
+    courierCancelled: 'The delivery is cancelled. You are not charged.', courierItems: 'Your package didn’t fit in the vehicle. No charge. Order again and choose a larger size.',
+    courierNoShow: 'The courier waited for you, then cancelled the delivery. No charge.',
+    cancelledByDriver: 'The ride is cancelled. You are not charged.',
     driverCancel: 'Cancel the trip', driverCancelWhy: 'Why are you cancelling this trip?',
     driverCancelEnds: 'The trip will be cancelled for the customer.', driverCancelRedispatch: 'The customer will be matched with another driver.',
     driverCancelledEnded: 'Trip cancelled.', driverCancelledRedispatched: 'Trip handed to another driver.',
@@ -659,6 +670,7 @@ const strings = {
     proofPhoto: 'Leave at door (photo)', proofPhotoHint: 'Courier takes a photo', proofEither: 'PIN or photo', proofEitherHint: 'Photo if no one answers',
     // sending or receiving a package, step by step
     send: {
+      startOver: 'Start over',
       step: (n: number, of: number) => `Step ${n} of ${of}`, next: 'Continue',
       titles: { route: 'Addresses', stops: 'Pickup and drop-off', parcel: 'The package', review: 'Review delivery' },
       pickup: 'Pickup', dropoff: 'Drop-off', package: 'Package',

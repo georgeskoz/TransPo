@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { applyTripMessage, createClient, demoBrand, isActive, mergeTrail, t, type Account, type Brand, type LiveTrip, type Locale, type RiderCancelReason, type Strings, type Trip, type TransPoClient } from '@transpo/client';
+import { applyTripMessage, createClient, demoBrand, driverCancelled, driverCancelText, isActive, mergeTrail, t, type Account, type Brand, type LiveTrip, type Locale, type RiderCancelReason, type Strings, type Trip, type TransPoClient } from '@transpo/client';
 import { router } from 'expo-router';
-import { AppState } from 'react-native';
+import { Alert, AppState } from 'react-native';
 import { deviceStore, localeStore } from './session-store';
 import { usePush, type PushState } from './push';
 import { createGeoProvider, type GeoProvider } from '@transpo/geo';
@@ -111,7 +111,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     for (const t of Object.values(liveRef.current)) {
       if (known.includes(t.id) || !isActive(t)) continue;
       api.getTrip(t.id).then((tr) => {
-        setLive((prev) => ({ ...prev, [t.id]: { ...prev[t.id], ...tr } }));
+        setLive((prev) => ({ ...prev, [t.id]: applyTripMessage(prev[t.id] ? [prev[t.id]!] : [], { type: 'trip', trip: tr })[0]! }));
         setTrips((prev) => prev.map((x) => (x.id === t.id ? { ...x, status: tr.status } : x)));
       }).catch(() => undefined);
     }
@@ -156,6 +156,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   // Push: "driver on the way", "driver is here", "delivered". Tapping one opens My trips.
   const pushState = usePush(api, t(locale), !!account, () => { try { router.navigate('/trips'); } catch { /* not mounted yet */ } });
 
+  // The driver cancelled while the app is open: the notification says so; without notifications, an alert does.
+  const cancelSeen = React.useRef<Record<string, boolean>>({});
+  useEffect(() => {
+    const before = cancelSeen.current;
+    cancelSeen.current = Object.fromEntries(Object.values(live).map((x) => [x.id, driverCancelled(x)]));
+    if (pushState === 'registered') return;
+    const str = t(locale);
+    for (const x of Object.values(live)) {
+      if (before[x.id] === false && cancelSeen.current[x.id]) Alert.alert(str.driverCancelTitle[x.service_type], driverCancelText(x, str));
+    }
+  }, [live, pushState, locale]);
+
   const loadTrail = useCallback(async (id: string) => {
     const { points } = await api.tripPath(id);
     if (!points.length) return;
@@ -174,7 +186,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const newDriver = useCallback(async (id: string) => {
     const tr = await api.newDriver(id);
     // The late driver's details and the delay go away with them.
-    setLive((prev) => ({ ...prev, [id]: { ...prev[id], ...tr, delay: tr.delay, driver_id: tr.driver_id, driver_location: tr.driver_location } }));
+    setLive((prev) => ({ ...prev, [id]: { ...prev[id], ...tr, delay: tr.delay, driver_cancelled: tr.driver_cancelled, driver_id: tr.driver_id, driver_location: tr.driver_location } }));
     setTrips((prev) => prev.map((x) => (x.id === id ? { ...x, status: tr.status } : x)));
   }, [api]);
 

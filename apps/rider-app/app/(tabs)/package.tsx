@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Linking, Pressable, Share, Text, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Banner, Button, Card, Chip, Field, Label, Screen, colors, displayPhone } from '@transpo/ui';
-import { ApiError, errorText, maxBoxes, money, type ParcelSize, type Place, type PromoInfo, type Trip } from '@transpo/client';
+import { ApiError, driverCancelled, errorText, maxBoxes, money, type ParcelSize, type Place, type PromoInfo, type Trip } from '@transpo/client';
 import { CourierHome, type CourierStart } from '@/src/courier-home';
 import { useApp } from '@/src/app-context';
 import { bookTrip } from '@/src/book';
@@ -20,7 +20,7 @@ type Step = (typeof STEPS)[number];
 
 /** Send or receive a package: addresses, who and where at each end, the package, then the review with the price. */
 export default function PackageScreen() {
-  const { s, api, account, addTrip, locale, brandAt } = useApp();
+  const { s, api, account, addTrip, locale, brandAt, live, dismissed } = useApp();
   /** Send or receive, chosen on the courier home; undefined = the home is showing. */
   const [kind, setKind] = useState<CourierStart['kind']>();
   const [step, setStep] = useState<Step>('route');
@@ -46,6 +46,10 @@ export default function PackageScreen() {
   // Promo code (delivery or taxi+delivery codes): the discount is taken when the delivery is paid in the app.
   const [promo, setPromo] = useState<PromoInfo>();
 
+  // Closed from the tracker (cancelled, not taken or delivered): back to the courier home.
+  const closed = !!booked && dismissed.includes(booked.id);
+  useEffect(() => { if (closed) { setBooked(undefined); setKind(undefined); } }, [closed]);
+
   const weightKg = Number(weight.replace(',', '.'));
   // The brand follows the pickup's market (Pro Taxi in Gatineau, TransPo in Ottawa).
   useEffect(() => { if (from) brandAt(from); }, [from, brandAt]);
@@ -64,11 +68,19 @@ export default function PackageScreen() {
   };
   const sizeLabel = { small: s.small, medium: s.medium, large: s.large };
 
+  /** "Start over", on every step: the whole form is emptied (addresses, contacts, boxes, size...), back at the addresses. */
+  const [resets, setResets] = useState(0);
+  const [blank, setBlank] = useState(false);
+  function startOver() {
+    if (!kind) return;
+    start({ kind }); setBlank(true); setResets((n) => n + 1);
+  }
+
   /** From the courier home: an empty form, with what the choice already tells us filled in. */
   function start(x: CourierStart) {
     const me = { name: account?.full_name ?? '', phone: account?.phone ? displayPhone(account.phone) : '' };
     setFrom(undefined); setTo(undefined); setError(undefined); setPromo(undefined); setTrackingUrl(undefined);
-    setBooked(undefined); setQuotes(undefined); setDuplicate(false); setAgreed(false); setContents(''); setIfAbsent(false); setCardReady(true);
+    setBlank(false); setBooked(undefined); setQuotes(undefined); setDuplicate(false); setAgreed(false); setContents(''); setIfAbsent(false); setCardReady(true);
     setSize(x.size ?? 'small'); setBoxes(1); setWeight(x.size === 'medium' ? '5' : '1'); setExpress(false);
     // The customer is at one end: they hand the package over (send) or get it (receive).
     setPickup(emptyStop({ notes: x.note ?? '', ...(x.kind === 'send' ? me : {}) }));
@@ -144,6 +156,8 @@ export default function PackageScreen() {
     return (
       <Screen key="home">
         {api.demo ? <Banner text={s.demoMode} /> : null}
+        {/* Deliveries the courier cancelled: said here too, until the customer closes them. */}
+        {Object.values(live).filter((t) => t.service_type === 'parcel' && driverCancelled(t) && !dismissed.includes(t.id)).map((t) => <TripTracker key={t.id} id={t.id} />)}
         <CourierHome onStart={start} />
       </Screen>
     );
@@ -152,13 +166,19 @@ export default function PackageScreen() {
   const title = kind === 'send' ? s.courier.sendTitle : s.courier.receiveTitle;
 
   if (booked) {
+    const now = live[booked.id];
+    const over = now?.status === 'cancelled' || now?.status === 'unfulfilled';
+    const tracker = <TripTracker id={booked.id} onRequestAgain={over && quotes ? () => confirm() : undefined} />;
+    // The courier cancelled: that comes first, not below the PIN and the link. Once it is over, those no longer apply.
+    const first = over || (!!now && driverCancelled(now));
     // No way back by accident: the delivery PIN is only shown here.
     return (
       <Screen key="booked">
         {api.demo ? <Banner text={s.demoMode} /> : null}
         <Text accessibilityRole="header" style={{ fontSize: 20, fontWeight: '800', color: colors.ink }}>{title}</Text>
         {error ? <Banner tone="danger" text={error} /> : null}
-        <Card>
+        {first ? tracker : null}
+        {over ? null : <Card>
           <Text style={{ fontSize: 16, fontWeight: '700' }}>{s.requested} · {money(booked.total_cents, locale)}</Text>
           <Text style={{ color: colors.muted }}>{express ? s.timing.express : s.timing.standard}</Text>
           {booked.parcel?.label_code ? <BoxLabels code={booked.parcel.label_code} boxes={booked.parcel.boxes ?? 1} other={kind === 'receive'} /> : null}
@@ -177,8 +197,8 @@ export default function PackageScreen() {
               <Button variant="secondary" title={s.newTrackingLink} onPress={rotateLink} />
             </View>
           ) : null}
-        </Card>
-        <TripTracker id={booked.id} />
+        </Card>}
+        {first ? null : tracker}
         <Button variant="secondary" title={s.courier.another} onPress={() => setKind(undefined)} />
       </Screen>
     );
@@ -210,20 +230,24 @@ export default function PackageScreen() {
       </>
     )}>
       {api.demo ? <Banner text={s.demoMode} /> : null}
-      <Pressable onPress={back} disabled={busy} accessibilityRole="button" accessibilityLabel={s.goBack} hitSlop={8}
-        style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 }}>
-        <Ionicons name="arrow-back" size={24} color={colors.ink} />
-        <View style={{ flex: 1 }}>
-          <Text style={{ fontSize: 13, color: colors.muted }}>{title} · {s.send.step(STEPS.indexOf(step) + 1, STEPS.length)}</Text>
-          <Text style={{ fontSize: 20, fontWeight: '800', color: colors.ink }}>{s.send.titles[step]}</Text>
-        </View>
-      </Pressable>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <Pressable onPress={back} disabled={busy} accessibilityRole="button" accessibilityLabel={s.goBack} hitSlop={8}
+          style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 4 }}>
+          <Ionicons name="arrow-back" size={24} color={colors.ink} />
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 13, color: colors.muted }}>{title} · {s.send.step(STEPS.indexOf(step) + 1, STEPS.length)}</Text>
+            <Text style={{ fontSize: 20, fontWeight: '800', color: colors.ink }}>{s.send.titles[step]}</Text>
+          </View>
+        </Pressable>
+        <Pressable onPress={startOver} disabled={busy} accessibilityRole="button" hitSlop={8} style={{ paddingVertical: 8 }}>
+          <Text style={{ color: colors.danger, fontWeight: '600' }}>✕ {s.send.startOver}</Text>
+        </Pressable>
+      </View>
 
       {step === 'route' ? (
         <Card>
           {/* Coming back with both addresses filled: don't open the keyboard again. */}
-          <TripPlanner here={from && to ? undefined : kind === 'send' ? 'from' : 'to'} from={from} to={to} onFrom={chooseFrom} onTo={chooseTo}
-            onReset={() => { setFrom(undefined); setTo(undefined); setError(undefined); }} />
+          <TripPlanner key={resets} blank={blank} here={from && to ? undefined : kind === 'send' ? 'from' : 'to'} from={from} to={to} onFrom={chooseFrom} onTo={chooseTo} />
         </Card>
       ) : null}
 

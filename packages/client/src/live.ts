@@ -74,6 +74,8 @@ export interface LiveTrip {
   dispatch_charge_cents?: number;
   /** Driver cancels: why (e.g. too_many_passengers, items_dont_fit), so the rider knows what to do next. */
   cancel_reason?: string;
+  /** Rider, status requested or unfulfilled: the driver who had accepted cancelled, and a new one is (or was) being looked for. */
+  driver_cancelled?: boolean;
   /** Taxi party size booked (5+ = larger vehicle). */
   /** Several taxis in one order: the order, this taxi's number (1..size) and how many taxis. */
   group?: { id: string; seq: number; size: number };
@@ -243,10 +245,11 @@ export function applyTripMessage(trips: LiveTrip[], msg: LiveServerMessage): Liv
     return [...msg.trips.map((t) => ({ ...t, driver_trail: prev.get(t.id)?.driver_trail })), ...trips.filter((t) => !ids.has(t.id))];
   }
   if (msg.type === 'trip') {
-    // queued, stops_before, dispatch_charge_cents, delay and the no-show clock are only sent while they apply: a message without them clears them.
+    // queued, stops_before, dispatch_charge_cents, delay, driver_cancelled and the no-show clock are only sent while they apply: a message without them clears them.
     return trips.some((t) => t.id === msg.trip.id) ? trips.map((t) => (t.id === msg.trip.id ? {
       ...t, ...msg.trip, queued: msg.trip.queued, stops_before: msg.trip.stops_before, dispatch_charge_cents: msg.trip.dispatch_charge_cents,
       delay: msg.trip.delay, arrived_at: msg.trip.arrived_at, no_show_at: msg.trip.no_show_at, booked: msg.trip.booked,
+      driver_cancelled: msg.trip.driver_cancelled,
     } : t)) : [msg.trip, ...trips];
   }
   if (msg.type === 'driver_location') {
@@ -284,6 +287,14 @@ export function runStops(trips: LiveTrip[], route: RouteStop[] = []): RunStop[] 
 
 export const ACTIVE: TripStatus[] = ['requested', 'matched', 'arrived', 'in_progress', 'picked_up'];
 export const isActive = (t: { status: TripStatus }) => ACTIVE.includes(t.status);
+
+/** Rider: the driver cancelled this trip, for good or with another driver being looked for. */
+export const driverCancelled = (t: Pick<LiveTrip, 'status' | 'cancelled_by' | 'driver_cancelled'>): boolean =>
+  (t.status === 'cancelled' && t.cancelled_by === 'driver') || ((t.status === 'requested' || t.status === 'unfulfilled') && !!t.driver_cancelled);
+
+/** Rider: the trip belongs on screen: under way, or over with something to see (receipt and rating, or a driver's cancel). */
+export const onRiderScreen = (t: Pick<LiveTrip, 'status' | 'cancelled_by' | 'driver_cancelled'>): boolean =>
+  isActive(t) || t.status === 'completed' || driverCancelled(t);
 
 /** The driver's next step for a trip, or null when there is none. */
 export function nextStep(t: Pick<LiveTrip, 'service_type' | 'status'>): 'arrived' | 'in_progress' | 'picked_up' | 'completed' | null {

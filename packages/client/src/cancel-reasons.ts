@@ -1,4 +1,5 @@
-import type { TripStatusName } from './index';
+import type { Strings, TripStatusName } from './index';
+import type { LiveTrip } from './live';
 
 /**
  * Cancellation reasons shown in the apps. Same codes as packages/dispatch/src/cancel-reasons.ts (the
@@ -34,3 +35,14 @@ export function driverReasonsFor(status: TripStatusName, noShowReady = true): Dr
 
 /** Rider no-show, on-site reasons, rider asked and unsafe end the trip; other reasons give the rider another driver. */
 export const driverCancelEndsTrip = (r: DriverCancelReason) => r === 'rider_no_show' || r === 'rider_asked' || r === 'unsafe' || ON_SITE_REASONS.includes(r);
+
+/** Rider: what a driver's cancel means for them (see driverCancelled in live.ts). */
+export function driverCancelText(t: Pick<LiveTrip, 'service_type' | 'status' | 'cancel_reason'>, s: Strings): string {
+  const parcel = t.service_type === 'parcel';
+  if (t.status === 'requested') return s.driverCancelSearching[t.service_type];
+  if (t.status === 'unfulfilled') return s.driverCancelNoOther[t.service_type];
+  if (t.cancel_reason === 'items_dont_fit') return parcel ? s.courierItems : s.cancelledItems;
+  if (t.cancel_reason === 'rider_no_show') return parcel ? s.courierNoShow : s.cancelledNoShow;
+  if (t.cancel_reason === 'too_many_passengers' && !parcel) return s.cancelledTooMany;
+  return parcel ? s.courierCancelled : s.cancelledByDriver;
+}
