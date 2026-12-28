@@ -34,13 +34,13 @@ describe('Gatineau taxi (CTQ, tax-included meter)', () => {
     expect(q.fare_cents).toBe(2408);
     expect(q.fees).toEqual([expect.objectContaining({ code: 'QC_REDEVANCE', amount_cents: 90 })]);
     expect(q.taxes.find((t) => t.code === 'GST')?.amount_cents).toBe(120 + 5);
-    expect(q.taxes.find((t) => t.code === 'QST')?.amount_cents).toBe(240 + 9);
-    expect(q.total_before_tip_cents).toBe(2768 + 90 + 14);
+    expect(q.taxes.find((t) => t.code === 'QST')?.amount_cents).toBe(240 + 10);
+    expect(q.total_before_tip_cents).toBe(2768 + 90 + 15);
   });
 
-  it('total with 15% tip on the pre-tax fare is $32.33 (spec said $32.32; 1 cent rounding)', () => {
+  it('total with 15% tip on the pre-tax fare is $32.34 (the redevance is $1.05 with tax)', () => {
     expect(q.tip_cents).toBe(361);
-    expect(q.total_cents).toBe(3233);
+    expect(q.total_cents).toBe(3234);
   });
 
   it('platform fee comes out of the driver side, not the rider total', () => {

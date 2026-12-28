@@ -84,14 +84,26 @@ export function meterEstimateRange(estimate: Pick<Quote, 'total_cents'>): { low_
   return { low_cents: Math.floor(t / 100) * 100, high_cents: Math.ceil((t * 1.2) / 100) * 100 };
 }
 
+/** Sales tax charged on the regulatory fees in a quote, per component. */
+export function feeTaxes(q: Pick<Quote, 'fees'>, rules: TaxRules): Map<string, number> {
+  // Fees with their own tax on the line (published tax-included price), then the rest at the rates.
+  const rest = q.fees.filter((l) => !l.taxes && rules.fees.find((f) => f.code === l.code)?.taxable);
+  const out = taxOnTop(rest.reduce((s, l) => s + l.amount_cents, 0), rules.components);
+  for (const l of q.fees) for (const [code, v] of Object.entries(l.taxes ?? {})) out.set(code, (out.get(code) ?? 0) + v);
+  return out;
+}
+
 /** Sales tax charged on the regulatory fees in a quote (kept by the platform with the fee). */
-export function feeTaxCents(q: Quote, rules: TaxRules): number {
-  const taxable = q.fees.reduce((s, line) => {
-    const f = rules.fees.find((x) => x.code === line.code);
-    return s + (f?.taxable ? line.amount_cents : 0);
-  }, 0);
-  if (!taxable) return 0;
-  return [...taxOnTop(taxable, rules.components).values()].reduce((s, v) => s + v, 0);
+export function feeTaxCents(q: Pick<Quote, 'fees'>, rules: TaxRules): number {
+  return [...feeTaxes(q, rules).values()].reduce((s, v) => s + v, 0);
+}
+
+/**
+ * The amount on the running meter: the metered fare plus the mandatory per-ride fees with their tax,
+ * from the start (Georges, 2026-12-28). A Quebec day ride starts at $4.10 + $1.05 = $5.15, night $5.75.
+ */
+export function meterShownCents(q: Pick<Quote, 'meter_display_cents' | 'fees'>, rules: TaxRules): number {
+  return q.meter_display_cents + q.fees.reduce((s, l) => s + l.amount_cents, 0) + feeTaxCents(q, rules);
 }
 
 export interface DriverShare {

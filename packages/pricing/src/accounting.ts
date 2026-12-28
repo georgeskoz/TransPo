@@ -91,7 +91,7 @@ export interface ChargeParts {
  * regulatory fees is worked out at the statutory rate and the rest is fare tax.
  */
 export function chargeParts(
-  q: { fare_cents: number; surcharges: { amount_cents: number }[]; fees: { code: string; amount_cents: number }[]; taxes: { code: string; amount_cents: number }[]; tip_cents: number; driver_payout: { platform_fee_cents: number } },
+  q: { fare_cents: number; surcharges: { amount_cents: number }[]; fees: { code: string; amount_cents: number; taxes?: Record<string, number> }[]; taxes: { code: string; amount_cents: number }[]; tip_cents: number; driver_payout: { platform_fee_cents: number } },
   breakdown: Record<string, unknown> | null | undefined,
 ): ChargeParts {
   const b = breakdown ?? {};
@@ -102,7 +102,8 @@ export function chargeParts(
     const code = t.code as TaxCode;
     if (!TAX_CODES.includes(code)) continue;
     const stored = b[`fare_${code.toLowerCase()}_cents`];
-    const feePart = typeof stored === 'number' ? Math.max(0, t.amount_cents - stored) : Math.min(t.amount_cents, roundCents(fees * STATUTORY[code]));
+    const feePart = typeof stored === 'number' ? Math.max(0, t.amount_cents - stored) : Math.min(t.amount_cents,
+      roundCents(q.fees.reduce((s, x) => s + (x.taxes ? 0 : x.amount_cents), 0) * STATUTORY[code]) + q.fees.reduce((s, x) => s + (x.taxes?.[code] ?? 0), 0));
     fee_tax[code] += feePart;
     fare_tax[code] += t.amount_cents - feePart;
   }

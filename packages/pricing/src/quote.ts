@@ -1,4 +1,4 @@
-import type { Quote, QuoteInput, QuoteLine, TariffProfile, TaxRules, TaxComponent } from './types';
+import type { FeeLine, Quote, QuoteInput, QuoteLine, TariffProfile, TaxRules, TaxComponent } from './types';
 
 /** Round half away from zero to whole cents. Inputs are in (fractional) cents. */
 export function roundCents(x: number): number {
@@ -23,6 +23,15 @@ export function backOutTax(grossCents: number, components: TaxComponent[]): { pr
   const taxes = taxOnTop(estimate, components);
   const taxSum = [...taxes.values()].reduce((s, v) => s + v, 0);
   return { preTax: grossCents - taxSum, taxes };
+}
+
+/** Tax on a fee whose tax-included price is published: the rounding difference goes to the last component. */
+function feeTaxesTo(amountCents: number, withTaxCents: number, components: TaxComponent[]): Map<string, number> {
+  const out = taxOnTop(amountCents, components);
+  const last = components[components.length - 1]!.code;
+  const diff = withTaxCents - amountCents - [...out.values()].reduce((s, v) => s + v, 0);
+  out.set(last, out.get(last)! + diff);
+  return out;
 }
 
 /** Meter amount (in cents, before multiplier/minimum) for a distance and waiting time. */
@@ -89,10 +98,16 @@ export function quote(tariff: TariffProfile, taxRules: TaxRules, input: QuoteInp
   }
 
   // 3. Regulatory per-trip fees (QC redevance, Ottawa PTC accessibility fee...)
-  const feeLines: QuoteLine[] = [];
+  const feeLines: FeeLine[] = [];
   for (const f of taxRules.fees) {
     if (!f.service_types.includes(input.service_type)) continue;
     if (f.operator_types && !f.operator_types.includes(input.operator_type)) continue;
+    if (f.taxable && f.with_tax_cents != null && components.length) {
+      const own = feeTaxesTo(f.amount_cents, f.with_tax_cents, components);
+      feeLines.push({ code: f.code, label: f.label, amount_cents: f.amount_cents, taxes: Object.fromEntries(own) });
+      addInto(taxes, own);
+      continue;
+    }
     feeLines.push({ code: f.code, label: f.label, amount_cents: f.amount_cents });
     if (f.taxable) taxableAddOnBase += f.amount_cents;
   }

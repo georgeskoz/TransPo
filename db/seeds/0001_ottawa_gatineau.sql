@@ -90,3 +90,11 @@ SELECT id, 'parcel', p.period, p.ws::time, p.we::time, 350, 100, 0, 450, 1.0, 2.
 FROM jurisdictions, (VALUES ('day', '05:00', '22:59'), ('night', '23:00', '04:59')) AS p(period, ws, we)
 WHERE code = 'CA'
 ON CONFLICT DO NOTHING;
+
+-- Quebec taxes v2 (2026-12-28, Georges): the redevance is charged at its published price with taxes,
+-- $1.05 (Québec.ca), so the meter starts at $4.10 + $1.05 = $5.15. In force from when this first runs.
+INSERT INTO tax_profiles (jurisdiction_id, version, rules)
+SELECT id, 2, '{"components":[{"code":"GST","rate":0.05},{"code":"QST","rate":0.09975}],
+  "fees":[{"code":"QC_REDEVANCE","label":"Redevance – transport rémunéré de personnes","amount_cents":90,"with_tax_cents":105,"service_types":["taxi"],"taxable":true}]}'
+FROM jurisdictions WHERE code = 'CA-QC'
+ON CONFLICT DO NOTHING;

@@ -89,7 +89,7 @@ export function buildReceipt(
     subtotal_cents: q.subtotal_cents,
     tax_total_cents: q.tax_total_cents,
     total_cents: t.charged_cents ?? q.total_cents,
-    /** On a tax-included (CTQ) meter, what the meter showed. */
+    /** The metered fare alone (tax included on a CTQ meter), without the redevance. */
     meter_display_cents: q.meter_display_cents,
     /** Taxi: the estimate shown at booking. Parcel: the upfront price. */
     estimate_total_cents: t.quote.total_cents,

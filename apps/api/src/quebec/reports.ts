@@ -286,9 +286,9 @@ export class QuebecReports {
       const f = (q?.fees ?? []).find((x: { code: string }) => x.code === 'QC_REDEVANCE');
       if (!f) continue;
       n += 1; dues += f.amount_cents;
-      // GST/QST apply to the redevance (Revenu Québec), at the statutory rates.
-      gst += roundCents(f.amount_cents * GST_RATE);
-      qst += roundCents(f.amount_cents * QST_RATE);
+      // GST/QST apply to the redevance (Revenu Québec): as collected ($1.05 with tax), else at the statutory rates.
+      gst += f.taxes?.GST ?? roundCents(f.amount_cents * GST_RATE);
+      qst += f.taxes?.QST ?? roundCents(f.amount_cents * QST_RATE);
     }
     return {
       title: 'Redevance – transport rémunéré de personnes',

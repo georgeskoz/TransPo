@@ -28,7 +28,7 @@ Q1 faster than certifying TransPo itself.
 | Item | Rule | Where in the code |
 |---|---|---|
 | GST 5 % + QST 9.975 % | On the fare and surcharges, and on the $0.90 redevance. CTQ taxi rates are tax-included, so the tax is backed out of the meter. | `packages/pricing/src/quote.ts` (unchanged) |
-| Redevance $0.90 | Per ride, part of the price before tax; the platform remits it with its GST/QST. | seed, `redevance` report |
+| Redevance $0.90 | Per ride, part of the price before tax; the platform remits it with its GST/QST. Charged at the published $1.05 with taxes (GST 5 ¢, QST 10 ¢), one cent more than the tax rounded to the cent: confirm with the accountant. The app's meter includes it from the start: $5.15 by day, $5.75 at night. | seed (tax profile v2), `with_tax_cents`, `redevance` report |
 | Who remits GST/QST on the fare | **`driver`** (default): each licensed taxi operator is the supplier, is registered for GST/QST from the first dollar, gets the tax in their transfer and files it. **`agent`** (new, for a répondant): the driver is still the supplier on the receipt, but TransPo collects and remits the tax for them and the transfer excludes it. | `TaxRemitter` in `packages/pricing/src/settle.ts`, `QC_TAX_REMITTER` |
 | Drivers' statements | Per period and driver: total collected incl. taxes, GST and QST collected, Quick Method amounts, amounts remitted to Revenu Québec for them (agent only) and paid to them. Useful to drivers in either model. | `driver-tax` report |
 | Tips | Not taxed, paid to the driver in full. | unchanged |
