@@ -77,7 +77,7 @@ export default function MeterScreen() {
             {est === undefined ? <ActivityIndicator color="#fff" /> : est ? (
               <>
                 <Text style={{ color: colors.taxi, fontSize: 40, fontWeight: '900', fontVariant: ['tabular-nums'] }} adjustsFontSizeToFit numberOfLines={1}>
-                  {s.estimateRange(money(est.low_cents, locale), money(est.high_cents, locale))}
+                  {money(est.estimate_cents, locale)}
                 </Text>
                 <Text style={{ color: '#E2E8F0', fontSize: 16 }}>{km(est.distance_m, locale)} · {Math.max(1, Math.round(est.duration_s / 60))} {s.minutes}</Text>
               </>

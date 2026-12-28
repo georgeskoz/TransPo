@@ -4,7 +4,7 @@ import { Banner, Button, CancelReasonPicker, Card, PersonPhoto, RatingBadge, Rep
 import { driverCancelled, driverCancelText, driverNumber, errorText, km, money, petText, riderReasonsFor, toPlace, type RiderCancelReason } from '@transpo/client';
 import { routeThrough, type LatLng } from '@transpo/geo';
 import { useApp } from './app-context';
-import { fareRange } from './components';
+import { taxiEstimate } from './components';
 import { MapPreview } from './map';
 import { TipPrompt } from './tip';
 import { RatePrompt } from './rate';
@@ -193,11 +193,11 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
         ) : <Text style={{ color: colors.muted }}>{s.meterRunning}</Text>
       ) : null}
       {trip?.service_type === 'taxi' && [...CANCELLABLE, 'in_progress'].includes(status) ? (
-        // Same range as before booking, never a single amount: the meter sets the fare.
+        // Same single estimate as before booking; the meter sets the fare.
         <View>
           <Text style={{ color: colors.muted }}>{s.estimatedFare}</Text>
-          <Text style={{ fontSize: 22, fontWeight: '800' }}>{fareRange(trip.estimate_cents ?? trip.total_cents, locale)}</Text>
-          <Text style={{ color: colors.muted, fontSize: 13 }}>{s.fareDependsNote}</Text>
+          <Text style={{ fontSize: 22, fontWeight: '800' }}>{taxiEstimate(trip.estimate_cents ?? trip.total_cents, locale)}</Text>
+          <Text style={{ color: colors.muted, fontSize: 13 }}>{s.meterFareNote}</Text>
         </View>
       ) : null}
       {status === 'in_progress' && trip?.driver_id ? <ReportProblem api={api} s={s} locale={locale} role="rider" tripId={id} /> : null}

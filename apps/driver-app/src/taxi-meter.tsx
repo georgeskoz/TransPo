@@ -144,8 +144,8 @@ export function TaxiMeter({ trip, api, s, locale, ...panel }: Omit<MeterPanelPro
 
 type Pt = { lat: number; lng: number };
 
-/** An estimate of the meter for a trip (route + tariff + taxes from the API), as a range; null when there is none. */
-export interface TripEstimate { low_cents: number; high_cents: number; distance_m: number; duration_s: number }
+/** An estimate of the meter for a trip (route + tariff + taxes from the API), as the one price riders see; null when there is none. */
+export interface TripEstimate { estimate_cents: number; distance_m: number; duration_s: number }
 
 /**
  * Estimate of the fare from `from` (through the stops) to `to`. The meter still sets the fare
@@ -161,8 +161,8 @@ export function useTripEstimate(api: TransPoClient, from: Pt | null | undefined,
     api.quote({ service_type: 'taxi', pickup: from, dropoff: to, stops: stops.map((x) => ({ lat: x.lat, lng: x.lng })) })
       .then((r) => {
         if (gone) return;
-        const range = r.pricing.basis === 'meter' ? r.pricing.range : { low_cents: r.estimate.total_cents, high_cents: r.estimate.total_cents };
-        setV({ key, e: { ...range, distance_m: r.route.distance_m, duration_s: r.route.duration_s } });
+        const estimate_cents = r.pricing.basis === 'meter' ? r.pricing.range.low_cents : r.estimate.total_cents;
+        setV({ key, e: { estimate_cents, distance_m: r.route.distance_m, duration_s: r.route.duration_s } });
       })
       .catch(() => { if (!gone) setV({ key, e: null }); });
     return () => { gone = true; };
@@ -218,7 +218,7 @@ export function MeterPanel({ trip, m, api, s, locale, dark, onNavigate, navigate
       <MeterDisplay m={m} s={s} locale={locale} big={dark} />
       {est ? (
         <Text style={{ color: sub, fontSize: 15, textAlign: 'center' }}>
-          {s.estimateToDestination}{locale === 'fr' ? ' : ' : ': '}<Text style={{ fontWeight: '800', color: dark ? '#fff' : colors.ink }}>{s.estimateRange(money(est.low_cents, locale), money(est.high_cents, locale))}</Text>
+          {s.estimateToDestination}{locale === 'fr' ? ' : ' : ': '}<Text style={{ fontWeight: '800', color: dark ? '#fff' : colors.ink }}>{money(est.estimate_cents, locale)}</Text>
         </Text>
       ) : null}
       <View style={{ flexDirection: 'row', gap: 8 }}>

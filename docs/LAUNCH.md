@@ -378,7 +378,7 @@ for more iPhone testers use TestFlight (`eas build --profile production` then `e
 
 ### Done
 
-- **Taxis are paid on the meter** (decided 2026-12-09). The rider app shows the estimate as a range
+- **Taxis are paid on the meter** (decided 2026-12-09). The rider app shows the estimate as one price
   and the card hold; the driver app runs the meter from "Start trip" (GPS, also in the background,
   priced with the trip's own tariff) and sends it at drop-off; the API checks it against its GPS
   trail and charges it, with a second charge if it runs above the hold. Parcels keep upfront prices.

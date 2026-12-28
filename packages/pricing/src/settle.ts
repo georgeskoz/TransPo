@@ -78,7 +78,7 @@ export function meterHoldCents(estimate: Quote, factor = 1.25, minExtraCents = 1
   return Math.ceil(Math.max(t * factor, t + minExtraCents) / 100) * 100;
 }
 
-/** The price range shown to riders for a metered trip: the estimate, up to 20% more. */
+/** The price range for a metered trip: the estimate, up to 20% more. The apps show riders only the low end. */
 export function meterEstimateRange(estimate: Pick<Quote, 'total_cents'>): { low_cents: number; high_cents: number } {
   const t = estimate.total_cents;
   return { low_cents: Math.floor(t / 100) * 100, high_cents: Math.ceil((t * 1.2) / 100) * 100 };

@@ -4,15 +4,15 @@ import { meterEstimateRange } from '@transpo/pricing';
 import { km, lineLabel, minutes, money, type Locale, type QuoteResponse } from '@transpo/client';
 import { useApp } from './app-context';
 
-/** A taxi estimate as the range shown before booking, e.g. "$30.00 – $37.00": the meter sets the fare. */
-export function fareRange(estimateCents: number, locale: Locale): string {
-  const r = meterEstimateRange({ total_cents: estimateCents });
-  return `${money(r.low_cents, locale)} – ${money(r.high_cents, locale)}`;
+/** The taxi estimate riders see: one price, the low end of the range, e.g. "$30.00". The meter sets the fare. */
+export function taxiEstimate(estimateCents: number, locale: Locale): string {
+  return money(meterEstimateRange({ total_cents: estimateCents }).low_cents, locale);
 }
 
 /**
  * Itemised price: fare, surcharges, regulatory fees, each tax line, tip, total.
- * Taxi: an estimate of the meter, shown as a range, with the card hold; the meter decides the fare.
+ * Taxi: an estimate of the meter, shown as one price, with the card hold; the meter decides the fare.
+ * No total row there, so that single price is the only one on the card.
  */
 export function QuoteSummary({ q }: { q: QuoteResponse }) {
   const { s, locale } = useApp();
@@ -23,7 +23,7 @@ export function QuoteSummary({ q }: { q: QuoteResponse }) {
       {metered && q.pricing.basis === 'meter' ? (
         <View>
           <Text style={{ color: colors.muted }}>{s.estimatedFare}</Text>
-          <Text style={{ fontSize: 28, fontWeight: '800' }}>{money(q.pricing.range.low_cents, locale)} – {money(q.pricing.range.high_cents, locale)}</Text>
+          <Text style={{ fontSize: 28, fontWeight: '800' }}>{money(q.pricing.range.low_cents, locale)}</Text>
           <Text style={{ color: colors.muted }}>{s.meterFareNote}</Text>
           <Divider />
         </View>
@@ -45,8 +45,9 @@ export function QuoteSummary({ q }: { q: QuoteResponse }) {
         </>
       ) : null}
       <Divider />
-      <Row strong label={metered ? `${s.total} (${s.estimate.toLowerCase()})` : s.total} value={money(e.total_cents, locale)} />
-      {metered ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.holdUpTo} {money(q.pricing.hold_cents, locale)}.</Text> : null}
+      {metered
+        ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.holdUpTo} {money(q.pricing.hold_cents, locale)}.</Text>
+        : <Row strong label={s.total} value={money(e.total_cents, locale)} />}
     </Card>
   );
 }
