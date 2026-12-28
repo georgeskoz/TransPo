@@ -380,7 +380,7 @@ export function buildApp(opts: BuildOptions): FastifyInstance & { live: ReturnTy
     return {
       jurisdiction: p.chain.map((c) => c.code), route: p.route, estimate: p.q, tax_profile_ids: p.tax.ids,
       brand: publicBrand(p.market),
-      // Taxis pay the meter: the estimate is shown as a range, and the card hold leaves room above it.
+      // Taxis pay the meter: riders see the low end of the range as the estimate, and the card hold leaves room above it.
       pricing: body.service_type === 'taxi'
         ? { basis: 'meter', range: meterEstimateRange(p.q), hold_cents: meterHoldCents(p.q) }
         : { basis: 'upfront', hold_cents: p.q.total_cents },

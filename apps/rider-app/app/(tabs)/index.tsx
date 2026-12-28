@@ -8,7 +8,7 @@ import { bookTrip } from '@/src/book';
 import { WhenSheet, firstSlot, whenText, type WhenMode } from '@/src/when-picker';
 import { TripTracker } from '@/src/trip-tracker';
 import { TripPlanner, filledStops, type StopSlot } from '@/src/trip-planner';
-import { QuoteSummary, fareRange } from '@/src/components';
+import { QuoteSummary, taxiEstimate } from '@/src/components';
 import { PromoField } from '@/src/promo-field';
 
 export default function RideScreen() {
@@ -308,7 +308,7 @@ export default function RideScreen() {
           : `${s.suggestedPickup(whenText(sched.pickup_at, locale), sched.trip_min)}. ${s.bookedNote}`} />
       ) : null}
       {quote ? <QuoteSummary q={quote} /> : null}
-      {quote && taxis > 1 ? <Text style={{ color: colors.muted, textAlign: 'center' }}>{`${taxis} × ${fareRange(quote.estimate.total_cents, locale)}`}</Text> : null}
+      {quote && taxis > 1 ? <Text style={{ color: colors.muted, textAlign: 'center' }}>{`${taxis} × ${taxiEstimate(quote.estimate.total_cents, locale)}`}</Text> : null}
       {duplicate ? <Button variant="secondary" title={s.duplicateAnyway} onPress={() => confirm(true)} loading={busy} disabled={missingPetSize} /> : null}
 
       {!quote ? (

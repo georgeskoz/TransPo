@@ -107,7 +107,7 @@ Production storage (`STORAGE_DRIVER=s3`, see `.env.example`):
 ### Payments
 
 Riders save a card through Stripe's card sheet. **Taxi rides are paid on the meter**: the rider
-sees an estimate (a range), booking holds the estimate plus room for traffic, the driver app's
+sees an estimate (one price), booking holds the estimate plus room for traffic, the driver app's
 meter runs from "Start trip" to drop-off, and the API charges the meter after checking it against
 the GPS trail (anything above the hold is a second charge to the same card). **Parcels** have an
 upfront price, held at booking and charged at delivery. The API then stores a receipt and pays the driver's share
