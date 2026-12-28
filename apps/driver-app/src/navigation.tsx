@@ -126,6 +126,16 @@ export function useRouteChange(trip: LiveTrip): RouteChange | undefined {
 export const routeChangeText = (c: RouteChange, s: Strings) =>
   [c.kind === 'stop' ? s.stopAdded : s.destinationChanged, c.address].filter(Boolean).join(' · ');
 
+/** One big figure of the bottom bar (arrival time, minutes, distance) with its small label under it. */
+function NavStat({ value, label, color = colors.ink }: { value: string; label: string; color?: string }) {
+  return (
+    <View style={{ flexGrow: 1, flexShrink: 1, alignItems: 'center' }} accessible accessibilityLabel={`${label} ${value}`}>
+      <Text style={{ fontSize: 28, fontWeight: '900', color, fontVariant: ['tabular-nums'] }} numberOfLines={1} adjustsFontSizeToFit>{value}</Text>
+      <Text style={{ fontSize: 13, color: colors.muted }} numberOfLines={1}>{label}</Text>
+    </View>
+  );
+}
+
 /**
  * Turn-by-turn navigation inside the driver app (no switching to another maps app): the next
  * manoeuvre in big letters with its distance, the map following the car with the route drawn,
@@ -235,7 +245,7 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
   const icon = next ? ICON[next.maneuver] ?? 'arrow-up' : 'navigate';
   const heading = toPickup ? s.navToPickup : stopIdx != null ? s.navToStop(stopIdx + 1) : s.navToDropoff;
   const then = steps[stepIdx + 2] && !arriving ? steps[stepIdx + 2]!.instruction : null;
-  const arrival = minutesLeft != null ? new Date(Date.now() + minutesLeft * 60_000).toLocaleTimeString(locale === 'fr' ? 'fr-CA' : 'en-CA', { hour: '2-digit', minute: '2-digit' }) : null;
+  const arrival = minutesLeft != null ? new Date(Date.now() + minutesLeft * 60_000).toLocaleTimeString(locale === 'fr' ? 'fr-CA' : 'en-CA', { hour: 'numeric', minute: '2-digit' }) : null;
   return (
     <View style={{ flex: 1, backgroundColor: '#E8EEF3' }}>
       {/* Next manoeuvre: arrow, distance and street, readable at arm's length. */}
@@ -282,17 +292,16 @@ export function NavigationView({ trip, position, api, s, locale, actionLabel, on
         {geo.attribution ? <Text style={{ position: 'absolute', right: 6, bottom: 4, fontSize: 10, color: colors.muted }}>{geo.attribution}</Text> : null}
       </View>
 
-      {/* Bottom bar: meter (taxi), time / distance / arrival, Exit; then the one button that matters now. */}
+      {/* Bottom bar: arrival time, minutes and distance left; then the meter (taxi), where to, Exit; then the one button that matters now. */}
       <View style={{ backgroundColor: '#fff', padding: 12, gap: 10, borderTopWidth: 1, borderColor: colors.line }}>
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <NavStat value={arrival ?? '…'} label={s.navArrival} color={colors.parcel} />
+          <NavStat value={minutesLeft != null ? String(minutesLeft) : '…'} label={s.minutes} />
+          <NavStat value={leftOnRoute != null ? km(leftOnRoute, locale) : '…'} label={s.navDistance} />
+        </View>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
           {taxiRunning ? <MeterChip m={meter} s={s} locale={locale} onPress={() => setMeterOpen(true)} /> : null}
-          <View style={{ flex: 1 }}>
-            <Text style={{ fontSize: 26, fontWeight: '900', color: colors.parcel }}>{minutesLeft != null ? `${minutesLeft} ${s.minutes}` : '…'}</Text>
-            <Text style={{ fontSize: 15, color: colors.muted }} numberOfLines={1}>
-              {[leftOnRoute != null ? km(leftOnRoute, locale) : null, arrival ? `${s.navArrival} ${arrival}` : null].filter(Boolean).join(' · ')}
-            </Text>
-            <Text style={{ fontSize: 13, fontWeight: '700', color: colors.brand }} numberOfLines={1}>{heading}</Text>
-          </View>
+          <Text style={{ flex: 1, fontSize: 15, fontWeight: '700', color: colors.brand }} numberOfLines={2}>{heading}</Text>
           <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel={s.closeNavigation}
             style={{ paddingHorizontal: 18, height: 52, borderRadius: 26, backgroundColor: colors.dangerSoft, alignItems: 'center', justifyContent: 'center' }}>
             <Text style={{ color: colors.danger, fontSize: 17, fontWeight: '800' }}>{s.navExit}</Text>
