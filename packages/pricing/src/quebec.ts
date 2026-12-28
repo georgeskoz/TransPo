@@ -1,4 +1,5 @@
 import { roundCents } from './quote';
+import { feeTaxes } from './settle';
 import type { Quote, TaxRules } from './types';
 
 /** True for Quebec and anything inside it (CA-QC, CA-QC-GATINEAU...). */
@@ -37,11 +38,8 @@ export function qcPricingType(q: Quote & { fare_basis?: string }, serviceType: '
 export function fareTaxes(q: Quote, rules: TaxRules): { gst_cents: number; qst_cents: number } {
   const all = new Map(q.taxes.map((t) => [t.code, t.amount_cents]));
   // Tax on fees, split per component the same way it was charged.
-  const feeBase = q.fees.reduce((s, l) => s + (rules.fees.find((f) => f.code === l.code)?.taxable ? l.amount_cents : 0), 0);
-  const feeTax = (code: string) => {
-    const c = rules.components.find((x) => x.code === code);
-    return c ? roundCents(feeBase * c.rate) : 0;
-  };
+  const onFees = feeTaxes(q, rules);
+  const feeTax = (code: string) => onFees.get(code) ?? 0;
   return {
     gst_cents: Math.max(0, (all.get('GST') ?? 0) - feeTax('GST')),
     qst_cents: Math.max(0, (all.get('QST') ?? 0) - feeTax('QST')),

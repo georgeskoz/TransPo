@@ -4,7 +4,7 @@
  *
  * Verified 2026-12-07:
  *  - CTQ tariffs (in force since 2022-09-12) are TAX-INCLUDED; the $0.90 redevance is
- *    added on top of the flag drop, plus taxes.
+ *    added on top of the flag drop, plus taxes ($1.05 with taxes, as published by Québec.ca).
  *  - Revenu Québec: GST and QST are calculated on the amount payable for the ride,
  *    which includes the redevance.
  * NOT verified (confirm before launch):
@@ -20,7 +20,7 @@ export const QC_TAX: TaxRules = {
     { code: 'QST', rate: 0.09975 },
   ],
   fees: [
-    { code: 'QC_REDEVANCE', label: 'Redevance – transport rémunéré de personnes', amount_cents: 90, service_types: ['taxi'], taxable: true },
+    { code: 'QC_REDEVANCE', label: 'Redevance – transport rémunéré de personnes', amount_cents: 90, with_tax_cents: 105, service_types: ['taxi'], taxable: true },
   ],
 };
 

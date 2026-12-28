@@ -274,7 +274,7 @@ describe.skipIf(!url)('Quebec compliance (PostGIS + fake Stripe + fake MEV-WEB)'
     const gst = r.lines.find((l: any) => l.code === 'GST').amount_cents;
     const qst = r.lines.find((l: any) => l.code === 'QST').amount_cents;
     expect(tr.fare_gst_cents).toBe(gst - 5); // 5 ¢ of GST is on the redevance
-    expect(tr.fare_qst_cents).toBe(qst - 9);
+    expect(tr.fare_qst_cents).toBe(qst - 10); // and 10 ¢ of QST ($1.05 with tax)
     expect(tr.tax_remitted_for_driver_cents).toBe(tr.fare_gst_cents + tr.fare_qst_cents);
 
     // The trip knows when it started and in which car.

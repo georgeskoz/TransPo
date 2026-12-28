@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { driverShare, feeTaxCents, finalCharge, mergeTaxRules, meterEstimateRange, meterHoldCents, quote, reversalFor, withDispatchCharge, lineLabel } from '../src/index';
-import { CTQ_DAY, OTTAWA_TAXI, PARCEL_V1_DAY, QC_TAX, ON_TAX, OTTAWA_TAX } from '../src/presets';
+import { driverShare, feeTaxCents, finalCharge, mergeTaxRules, meterEstimateRange, meterHoldCents, meterShownCents, quote, reversalFor, withDispatchCharge, lineLabel } from '../src/index';
+import { CTQ_DAY, CTQ_NIGHT, OTTAWA_TAXI, PARCEL_V1_DAY, QC_TAX, ON_TAX, OTTAWA_TAX } from '../src/presets';
 
 const ottawaRules = mergeTaxRules([OTTAWA_TAX, ON_TAX]);
 const ottawa = (distance_m: number, extra: object = {}) =>
@@ -69,13 +69,24 @@ describe('driverShare', () => {
     expect(q.total_cents - s.amount_cents).toBe(q.driver_payout.platform_fee_cents + q.fees.reduce((a, f) => a + f.amount_cents, 0));
   });
 
+  it('Quebec meter starts at $5.15 by day and $5.75 at night, and equals the price charged', () => {
+    const at = (t: typeof CTQ_DAY, distance_m = 0) => quote(t, QC_TAX, { service_type: 'taxi', operator_type: 'taxi', distance_m, wait_seconds: 0 });
+    expect(meterShownCents(at(CTQ_DAY), QC_TAX)).toBe(515);
+    expect(meterShownCents(at(CTQ_NIGHT), QC_TAX)).toBe(575);
+    const ride = at(CTQ_DAY, 7_382);
+    expect(meterShownCents(ride, QC_TAX)).toBe(ride.total_cents);
+    // Ottawa has no per-ride fee on taxis: the meter is the fare.
+    const ott = quote(OTTAWA_TAXI, ottawaRules, { service_type: 'taxi', operator_type: 'taxi', distance_m: 0, wait_seconds: 0 });
+    expect(meterShownCents(ott, ottawaRules)).toBe(380);
+  });
+
   it('Gatineau: GST/QST on the $0.90 redevance stays with the platform', () => {
     const q = quote(CTQ_DAY, QC_TAX, { service_type: 'taxi', operator_type: 'taxi', distance_m: 10_000, wait_seconds: 240 });
-    expect(feeTaxCents(q, QC_TAX)).toBe(5 + 9);
+    expect(feeTaxCents(q, QC_TAX)).toBe(5 + 10);
     const s = driverShare(q, QC_TAX, 'driver');
-    expect(s.tax_cents).toBe(q.tax_total_cents - 14);
+    expect(s.tax_cents).toBe(q.tax_total_cents - 15);
     // Driver share + redevance + its tax = what the rider paid.
-    expect(s.amount_cents + 90 + 14).toBe(q.total_cents);
+    expect(s.amount_cents + 90 + 15).toBe(q.total_cents);
   });
 
   it('excludes tax when the platform remits it', () => {

@@ -18,9 +18,9 @@ describe('Quebec helpers', () => {
     const t = fareTaxes(q, QC_TAX);
     const gst = q.taxes.find((x) => x.code === 'GST')!.amount_cents;
     const qst = q.taxes.find((x) => x.code === 'QST')!.amount_cents;
-    // Redevance $0.90: GST 5 ¢, QST 9 ¢ stay with the platform.
+    // Redevance $0.90: GST 5 ¢, QST 10 ¢ ($1.05 with tax) stay with the platform.
     expect(gst - t.gst_cents).toBe(5);
-    expect(qst - t.qst_cents).toBe(9);
+    expect(qst - t.qst_cents).toBe(10);
     expect(t.gst_cents + t.qst_cents).toBe(q.tax_total_cents - feeTaxCents(q, QC_TAX));
   });
 

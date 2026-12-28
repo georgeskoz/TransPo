@@ -3,7 +3,7 @@ import { Pressable, Text, View } from 'react-native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Banner, Button, Field, colors } from '@transpo/ui';
 import { km, money, type LiveTrip, type Locale, type Strings, type TransPoClient, type TripMeterRates } from '@transpo/client';
-import { blendTariff, quote, tariffAt, type MeterReading, type Quote } from '@transpo/pricing';
+import { blendTariff, meterShownCents, quote, tariffAt, type MeterReading, type Quote } from '@transpo/pricing';
 import { parseCents } from './money-input';
 import { StreetHailRouteEditor } from './street-hail';
 import { relayTripMeter, setTripMeterPaused, setTripMeterPeriods, startTripMeter, watchTripMeter } from './trip-meter';
@@ -12,6 +12,8 @@ export interface TaxiMeterState {
   running: boolean;
   /** Priced reading (null until the trip's rates arrive). */
   q: Quote | null;
+  /** The amount on the meter: the fare plus the mandatory per-ride fee with its tax. */
+  shown: number | null;
   reading: { distance_m: number; wait_seconds: number };
   night: boolean;
   /** Waiting time as m:ss. */
@@ -65,10 +67,12 @@ export function useTaxiMeter(trip: LiveTrip, api: TransPoClient): TaxiMeterState
     service_type: 'taxi', operator_type: rates.operator_type, distance_m: r.distance_m, wait_seconds: r.wait_seconds, conditions: rates.conditions,
   }) : null;
   // The rider sees the same meter (throttled to one message every 10 s inside relayTripMeter).
-  if (q) relayTripMeter(trip.id, r, q.meter_display_cents, paused);
+  // It includes the mandatory per-ride fee from the start (Quebec: $4.10 + $1.05).
+  const shown = q && rates ? meterShownCents(q, rates.tax_rules) : null;
+  if (shown != null) relayTripMeter(trip.id, r, shown, paused);
   const wait = `${Math.floor(r.wait_seconds / 60)}:${String(Math.floor(r.wait_seconds % 60)).padStart(2, '0')}`;
   const setPaused = (p: boolean) => { void setTripMeterPaused(trip.id, p); };
-  return { running, q, reading: r, night, wait, paused, setPaused };
+  return { running, q, shown, reading: r, night, wait, paused, setPaused };
 }
 
 /** Full meter: big amount (readable at a glance from the driver's seat), distance, waiting time and total. */
@@ -79,10 +83,10 @@ export function MeterDisplay({ m, s, locale, big }: { m: TaxiMeterState; s: Stri
         {m.paused ? `⏸ ${s.meterPaused}` : s.meterRunning}{m.night ? ` · 🌙 ${s.nightRate}` : ''}
       </Text>
       <Text style={{ color: colors.taxi, fontSize: big ? 88 : 64, fontWeight: '800', fontVariant: ['tabular-nums'] }} adjustsFontSizeToFit numberOfLines={1}>
-        {m.q ? money(m.q.meter_display_cents, locale) : '…'}
+        {m.shown != null ? money(m.shown, locale) : '…'}
       </Text>
       <Text style={{ color: '#E2E8F0', fontSize: big ? 22 : 18, fontVariant: ['tabular-nums'] }}>{km(m.reading.distance_m, locale)} · {s.waitingTime} {m.wait}</Text>
-      {m.q ? <Text style={{ color: '#CBD5E1', fontSize: big ? 20 : 16 }}>{s.total}: {money(m.q.total_cents, locale)}</Text> : null}
+      {m.q && m.q.total_cents !== m.shown ? <Text style={{ color: '#CBD5E1', fontSize: big ? 20 : 16 }}>{s.total}: {money(m.q.total_cents, locale)}</Text> : null}
     </View>
   );
 }
@@ -92,7 +96,7 @@ export function MeterChip({ m, s, locale, onPress }: { m: TaxiMeterState; s: Str
   return (
     <Pressable onPress={onPress} accessibilityRole="button" accessibilityHint={s.meterTapToExpand}
       style={{ backgroundColor: colors.ink, borderRadius: 14, paddingHorizontal: 16, paddingVertical: 8, alignItems: 'center', borderWidth: 2, borderColor: colors.taxi }}>
-      <Text style={{ color: colors.taxi, fontSize: 30, fontWeight: '800', fontVariant: ['tabular-nums'] }}>{m.q ? money(m.q.meter_display_cents, locale) : '…'}</Text>
+      <Text style={{ color: colors.taxi, fontSize: 30, fontWeight: '800', fontVariant: ['tabular-nums'] }}>{m.shown != null ? money(m.shown, locale) : '…'}</Text>
       <Text style={{ color: '#CBD5E1', fontSize: 11 }}>{s.meterTapToExpand}</Text>
     </Pressable>
   );

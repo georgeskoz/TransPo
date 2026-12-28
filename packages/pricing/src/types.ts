@@ -17,6 +17,11 @@ export interface RegulatoryFee {
   operator_types?: OperatorType[];
   /** Whether sales tax is charged on the fee. Revenu Québec: GST/QST apply to the redevance. */
   taxable: boolean;
+  /**
+   * Published price of the fee with tax, when the regulator sets one: Quebec's $0.90 redevance is
+   * "$1.05, taxes included", a cent more than the tax rounded to the cent. The cent is collected as tax.
+   */
+  with_tax_cents?: number;
 }
 
 export interface TaxRules {
@@ -85,20 +90,25 @@ export interface QuoteLine {
   amount_cents: number;
 }
 
+/** A regulatory fee as charged. `taxes`: the tax collected on it, for fees with a published tax-included price. */
+export interface FeeLine extends QuoteLine {
+  taxes?: Record<string, number>;
+}
+
 export interface Quote {
   currency: 'CAD';
   tariff_id: string;
   /** Meter amount before tax (for tax-included tariffs this is backed out). */
   fare_cents: number;
   surcharges: QuoteLine[];
-  fees: QuoteLine[];
+  fees: FeeLine[];
   taxes: QuoteLine[];
   subtotal_cents: number; // fare + surcharges + fees, before tax
   tax_total_cents: number;
   total_before_tip_cents: number;
   tip_cents: number;
   total_cents: number;
-  /** What the rider sees on a tax-included meter (CTQ), for receipts. */
+  /** The metered fare alone (tax included on a CTQ meter). The app's meter shows meterShownCents. */
   meter_display_cents: number;
   /** Demand multiplier applied to the fare (always 1 for taxis). */
   surge_multiplier: number;
