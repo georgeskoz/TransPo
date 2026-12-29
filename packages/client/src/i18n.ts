@@ -251,7 +251,7 @@ const strings = {
     pickupNotes: 'Collecte', dropoffNotes: 'Livraison', takeDoorPhoto: '📷 Prendre la photo du colis', retakeDoorPhoto: '📷 Reprendre la photo',
     doorPhotoReady: 'Photo prête', proofErrors: { delivery_pin_required: 'Entrez le NIP du destinataire', delivery_photo_required: 'Prenez une photo du colis livré', pickup_photo_required: 'Prenez une photo du colis devant le client', wrong_delivery_pin: 'NIP incorrect', photo_missing: 'Photo introuvable, reprenez-la', file_too_large: 'Photo trop volumineuse (10 Mo max.)' },
     // payments
-    payment: 'Paiement', paymentMethods: 'Cartes de paiement', addCard: 'Ajouter une carte', addTestCard: 'Ajouter une carte de test',
+    payment: 'Paiement', paymentMethods: 'Cartes de paiement', addCard: 'Ajouter une carte', addCardOrApplePay: 'Ajouter une carte ou Apple Pay', addTestCard: 'Ajouter une carte de test',
     defaultCard: 'Par défaut', makeDefault: 'Utiliser par défaut', removeCard: 'Retirer', noCards: 'Aucune carte enregistrée.',
     cardsInMobileApp: 'Ajoutez votre carte dans l’application mobile.', cardSecure: 'Les numéros de carte sont gardés par Stripe, jamais par TransPo.',
     needCard: 'Ajoutez une carte dans Compte avant de réserver.',
@@ -736,7 +736,7 @@ const strings = {
     trackStatus: { finding_courier: 'Finding a courier', courier_assigned: 'Courier heading to pickup', on_the_way: 'On its way', delivered: 'Delivered', cancelled: 'Cancelled', not_delivered: 'No courier available' },
     pickupNotes: 'Pickup', dropoffNotes: 'Drop-off', takeDoorPhoto: '📷 Take the package photo', retakeDoorPhoto: '📷 Retake photo',
     doorPhotoReady: 'Photo ready', proofErrors: { delivery_pin_required: 'Enter the recipient’s PIN', delivery_photo_required: 'Take a photo of the delivered parcel', pickup_photo_required: 'Take a photo of the package in front of the customer', wrong_delivery_pin: 'Wrong PIN', photo_missing: 'Photo not found, take it again', file_too_large: 'Photo too large (10 MB max)' },
-    payment: 'Payment', paymentMethods: 'Payment cards', addCard: 'Add a card', addTestCard: 'Add a test card',
+    payment: 'Payment', paymentMethods: 'Payment cards', addCard: 'Add a card', addCardOrApplePay: 'Add a card or Apple Pay', addTestCard: 'Add a test card',
     defaultCard: 'Default', makeDefault: 'Make default', removeCard: 'Remove', noCards: 'No saved cards.',
     cardsInMobileApp: 'Add your card in the mobile app.', cardSecure: 'Card numbers are kept by Stripe, never by TransPo.',
     needCard: 'Add a card in Account before booking.',

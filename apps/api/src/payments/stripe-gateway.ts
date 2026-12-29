@@ -46,6 +46,7 @@ export class StripeGateway implements PaymentGateway {
     const list = await this.stripe.customers.listPaymentMethods(customerId, { type: 'card', limit: 20 });
     return list.data.map((pm) => ({
       id: pm.id, brand: pm.card?.brand ?? 'card', last4: pm.card?.last4 ?? '', exp_month: pm.card?.exp_month ?? 0, exp_year: pm.card?.exp_year ?? 0,
+      wallet: pm.card?.wallet?.type === 'apple_pay' ? 'apple_pay' as const : pm.card?.wallet?.type === 'google_pay' ? 'google_pay' as const : null,
     }));
   }
 

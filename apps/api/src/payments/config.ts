@@ -11,6 +11,8 @@ import type { PaymentsConfig } from './service';
  *  In production (NODE_ENV=production) payments must be Stripe with a webhook secret.
  *  STRIPE_PARCEL_SECRET_KEY (+ _PUBLISHABLE_KEY, _WEBHOOK_SECRET, _CONNECT_WEBHOOK_SECRET): a separate Stripe
  *  account for parcel deliveries. Without it, taxi rides and deliveries share the main account.
+ *  STRIPE_APPLE_PAY_MERCHANT_ID / STRIPE_PARCEL_APPLE_PAY_MERCHANT_ID: turns on Apple Pay in the rider app for that
+ *  account, once its Apple certificate is uploaded to Stripe. Empty = cards only.
  *  STRIPE_ACCOUNT_LABEL / STRIPE_PARCEL_ACCOUNT_LABEL: who owns each account, shown to staff.
  */
 export function paymentsConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Omit<PaymentsConfig, 'log'> | null {
@@ -24,6 +26,7 @@ export function paymentsConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Omi
   const accountSettings: PaymentsConfig['accountSettings'] = {
     taxi: {
       label: env.STRIPE_ACCOUNT_LABEL?.trim() || null,
+      apple_pay_merchant_id: merchantId(env, 'STRIPE_APPLE_PAY_MERCHANT_ID'),
       webhook_secret_set: !!env.STRIPE_WEBHOOK_SECRET?.trim(), connect_webhook_secret_set: !!env.STRIPE_CONNECT_WEBHOOK_SECRET?.trim(),
     },
   };
@@ -48,10 +51,15 @@ export function paymentsConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Omi
       }, prod);
       accountSettings.parcel = {
         label: env.STRIPE_PARCEL_ACCOUNT_LABEL?.trim() || null,
+        apple_pay_merchant_id: merchantId(env, 'STRIPE_PARCEL_APPLE_PAY_MERCHANT_ID'),
         webhook_secret_set: !!env.STRIPE_PARCEL_WEBHOOK_SECRET?.trim(), connect_webhook_secret_set: !!env.STRIPE_PARCEL_CONNECT_WEBHOOK_SECRET?.trim(),
       };
     } else if (['STRIPE_PARCEL_PUBLISHABLE_KEY', 'STRIPE_PARCEL_WEBHOOK_SECRET', 'STRIPE_PARCEL_CONNECT_WEBHOOK_SECRET'].some((k) => env[k]?.trim())) {
       throw new Error('STRIPE_PARCEL_* is set without STRIPE_PARCEL_SECRET_KEY. Add the parcel account\'s secret key, or remove the other STRIPE_PARCEL_* lines.');
+    }
+    // Apple keeps one active certificate per merchant id, and each Stripe account needs its own certificate.
+    if (accountSettings.parcel?.apple_pay_merchant_id && accountSettings.parcel.apple_pay_merchant_id === accountSettings.taxi?.apple_pay_merchant_id) {
+      throw new Error('STRIPE_PARCEL_APPLE_PAY_MERCHANT_ID must differ from STRIPE_APPLE_PAY_MERCHANT_ID: each Stripe account needs its own Apple merchant id.');
     }
   } else {
     throw new Error(`Unknown PAYMENTS_PROVIDER "${provider}" (use stripe, fake or off).`);
@@ -78,6 +86,14 @@ export function paymentsConfigFromEnv(env: NodeJS.ProcessEnv = process.env): Omi
       qst_number: env.PLATFORM_QST_NUMBER || null,
     },
   };
+}
+
+/** An Apple merchant id ("merchant.ca.transpo"), or null when Apple Pay is off for the account. */
+function merchantId(env: NodeJS.ProcessEnv, name: string): string | null {
+  const id = env[name]?.trim();
+  if (!id) return null;
+  if (!id.startsWith('merchant.')) throw new Error(`${name} must be an Apple merchant id, such as merchant.ca.transpo.`);
+  return id;
 }
 
 /**

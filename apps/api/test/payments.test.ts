@@ -169,7 +169,7 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     expect((await get('/v1/payments/config', {})).json()).toEqual({
       enabled: true, provider: 'fake', publishable_key: null,
       // One account for everything (no STRIPE_PARCEL_* keys).
-      accounts: [{ key: 'taxi', services: ['taxi', 'parcel'], provider: 'fake', publishable_key: null, label: null }],
+      accounts: [{ key: 'taxi', services: ['taxi', 'parcel'], provider: 'fake', publishable_key: null, label: null, apple_pay: false }],
     });
     const none = await post('/v1/trips', { service_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE }, h.rider);
     expect(none.statusCode).toBe(402);

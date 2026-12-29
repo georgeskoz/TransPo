@@ -1,12 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { Banner, Button, Card, Label, colors } from '@transpo/ui';
 import { UserMessage, errorText, type PaymentAccount, type PaymentsConfig, type SavedCard, type StripeAccountKey } from '@transpo/client';
 import { useApp } from './app-context';
 import { addCardWithSheet, nativeCardForm } from './card-form';
 
 const BRAND: Record<string, string> = { visa: 'Visa', mastercard: 'Mastercard', amex: 'American Express', discover: 'Discover', interac: 'Interac' };
+
+/** "Visa •••• 4242", or "Apple Pay (Visa •••• 4242)" for a card that came from the phone's wallet. */
+function cardName(c: SavedCard) {
+  const card = `${BRAND[c.brand] ?? c.brand} •••• ${c.last4}`;
+  return c.wallet ? `${c.wallet === 'apple_pay' ? 'Apple Pay' : 'Google Pay'} (${card})` : card;
+}
 
 /**
  * Saved cards: add (Stripe card sheet), pick the default, remove. When taxi rides and parcel
@@ -31,7 +37,7 @@ export function PaymentCards() {
   return (
     <>
       {accounts.map((a) => (
-        <AccountCards key={a.key} account={split ? a.key : undefined} provider={a.provider}
+        <AccountCards key={a.key} account={split ? a.key : undefined} provider={a.provider} applePay={a.apple_pay}
           title={split ? (a.key === 'parcel' ? s.cardsForDeliveries : s.cardsForRides) : s.paymentMethods}
           note={split && a.key === 'taxi' ? s.cardsTwoAccountsNote : undefined} />
       ))}
@@ -45,7 +51,7 @@ export function PaymentCards() {
  */
 export function PayLine({ onReady }: { onReady: (ok: boolean) => void }) {
   const { s, api } = useApp();
-  const [acct, setAcct] = useState<{ key?: StripeAccountKey; provider: 'stripe' | 'fake' }>();
+  const [acct, setAcct] = useState<{ key?: StripeAccountKey; provider: 'stripe' | 'fake'; applePay?: boolean }>();
   const [cards, setCards] = useState<SavedCard[]>();
   const [open, setOpen] = useState(false);
   const ready = useRef(onReady);
@@ -60,7 +66,7 @@ export function PayLine({ onReady }: { onReady: (ok: boolean) => void }) {
       const split = (cfg.accounts?.length ?? 0) > 1;
       const a = split ? cfg.accounts!.find((x) => x.services.includes('parcel')) : undefined;
       const list = await api.payments.cards(a?.key);
-      if (!gone) { setAcct({ key: a?.key, provider: a?.provider ?? cfg.provider ?? 'fake' }); setCards(list); }
+      if (!gone) { setAcct({ key: a?.key, provider: a?.provider ?? cfg.provider ?? 'fake', applePay: (a ?? cfg.accounts?.[0])?.apple_pay }); setCards(list); }
     })().catch(() => undefined);
     return () => { gone = true; };
   }, [api]);
@@ -75,21 +81,21 @@ export function PayLine({ onReady }: { onReady: (ok: boolean) => void }) {
           <Ionicons name="card-outline" size={24} color={c ? colors.brand : colors.danger} />
           <View style={{ flex: 1 }}>
             <Text style={{ color: colors.muted, fontSize: 13 }}>{s.send.payWith}</Text>
-            <Text style={{ fontSize: 16, fontWeight: '700', color: c ? colors.ink : colors.danger }}>{c ? `${BRAND[c.brand] ?? c.brand} •••• ${c.last4}` : s.send.addCardFirst}</Text>
+            <Text style={{ fontSize: 16, fontWeight: '700', color: c ? colors.ink : colors.danger }}>{c ? cardName(c) : s.send.addCardFirst}</Text>
           </View>
           <Ionicons name={open ? 'chevron-up' : 'chevron-forward'} size={20} color={colors.muted} />
         </View>
       </Pressable>
       {open ? (
         <ScrollView style={{ maxHeight: 300 }} keyboardShouldPersistTaps="handled">
-          <AccountCards account={acct.key} provider={acct.provider} title={s.paymentMethods} onCards={setCards} />
+          <AccountCards account={acct.key} provider={acct.provider} applePay={acct.applePay} title={s.paymentMethods} onCards={setCards} />
         </ScrollView>
       ) : null}
     </>
   );
 }
 
-function AccountCards({ account, provider, title, note, onCards }: { account?: StripeAccountKey; provider: 'stripe' | 'fake'; title: string; note?: string; onCards?: (c: SavedCard[]) => void }) {
+function AccountCards({ account, provider, applePay, title, note, onCards }: { account?: StripeAccountKey; provider: 'stripe' | 'fake'; applePay?: boolean; title: string; note?: string; onCards?: (c: SavedCard[]) => void }) {
   const { s, api, locale } = useApp();
   const [cards, setList] = useState<SavedCard[]>([]);
   const setCards = useCallback((c: SavedCard[]) => { setList(c); onCards?.(c); }, [onCards]);
@@ -124,7 +130,7 @@ function AccountCards({ account, provider, title, note, onCards }: { account?: S
         <View key={c.id} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 6 }}>
           <Pressable onPress={() => !c.is_default && run(() => api.payments.setDefault(c.id, account))} disabled={busy} style={{ flex: 1 }}>
             <Text style={{ fontSize: 16, fontWeight: c.is_default ? '700' : '400' }}>
-              {BRAND[c.brand] ?? c.brand} •••• {c.last4}  {String(c.exp_month).padStart(2, '0')}/{String(c.exp_year).slice(-2)}
+              {cardName(c)}  {String(c.exp_month).padStart(2, '0')}/{String(c.exp_year).slice(-2)}
             </Text>
             <Text style={{ color: c.is_default ? colors.brand : colors.muted }}>{c.is_default ? s.defaultCard : s.makeDefault}</Text>
           </Pressable>
@@ -134,7 +140,7 @@ function AccountCards({ account, provider, title, note, onCards }: { account?: S
         </View>
       ))}
       {provider === 'stripe' && !nativeCardForm ? <Banner text={s.cardsInMobileApp} /> : (
-        <Button title={provider === 'stripe' ? s.addCard : s.addTestCard} onPress={add} loading={busy} variant="secondary" />
+        <Button title={provider === 'stripe' ? (applePay && Platform.OS === 'ios' ? s.addCardOrApplePay : s.addCard) : s.addTestCard} onPress={add} loading={busy} variant="secondary" />
       )}
       <Text style={{ color: colors.muted, fontSize: 13 }}>{s.cardSecure}</Text>
       {error ? <Banner text={error} tone="danger" /> : null}

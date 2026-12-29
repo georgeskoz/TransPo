@@ -376,6 +376,8 @@ export interface PaymentAccount {
   publishable_key: string | null;
   /** Who owns it (company name), when the server sets one. */
   label: string | null;
+  /** Apple Pay is set up for this account (older servers leave it out). */
+  apple_pay?: boolean;
 }
 
 export interface PaymentsConfig {
@@ -394,13 +396,15 @@ export interface StaffPaymentAccount {
   error: string | null;
 }
 
-export interface SavedCard { id: string; brand: string; last4: string; exp_month: number; exp_year: number; is_default: boolean }
+export interface SavedCard { id: string; brand: string; last4: string; exp_month: number; exp_year: number; is_default: boolean; wallet?: 'apple_pay' | 'google_pay' | null }
 
 /** What the card form needs (Stripe PaymentSheet in setup mode). */
 export interface CardSetup {
   provider: 'stripe' | 'fake';
   publishable_key: string | null;
   stripe_account?: StripeAccountKey;
+  /** Set when Apple Pay is on for this account. */
+  apple_pay_merchant_id?: string | null;
   customer_id: string;
   setup_intent_client_secret: string;
   customer_session_client_secret: string | null;

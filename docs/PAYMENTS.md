@@ -121,9 +121,28 @@ When the API has no Stripe keys the screen says payouts aren't switched on yet (
    deliveries. `PLATFORM_FEE_RATE` (for example
    `0.20`) applies where no market is set up (default 0). Each trip keeps the fee it was booked under;
    `trips.platform_fee_cents` holds the fee on the price actually charged.
-7. **For Apple Pay / Google Pay later (optional)**: an Apple merchant id (`merchant.ca.transpo` is
-   set in `apps/rider-app/app.json`) and Google Pay enabled in the Stripe Dashboard. Both need a
-   development or store build. Expo Go can save and charge cards, but not wallets.
+7. **Apple Pay in the rider app** (see "Apple Pay" below). Google Pay in the Android app is not built yet.
+   The street-hail pay page (QR code) needs none of this: Stripe's hosted page offers both by itself.
+
+### Apple Pay
+
+The rider picks Apple Pay once, in the card sheet ("Add a card or Apple Pay"). Stripe keeps it like a saved card, so holds,
+the meter, tips and refunds work the same. It shows as "Apple Pay (Visa •••• 1234)". Apple Pay stays hidden until the
+server has the account's merchant id, so set that last:
+
+1. Apple Developer → Identifiers → Merchant IDs: `merchant.ca.transpo` must exist (it is in `apps/rider-app/app.json`).
+2. Stripe → Settings → iOS certificates (https://dashboard.stripe.com/settings/ios_certificates) → **Add new application**: download the CSR file.
+3. Apple → that merchant id → *Apple Pay Payment Processing Certificate* → **Create Certificate**: upload the CSR, download the `.cer`.
+4. Upload the `.cer` in the same Stripe page.
+5. On the API server: `STRIPE_APPLE_PAY_MERCHANT_ID=merchant.ca.transpo`, then restart. The certificate lasts 25 months.
+
+**Separate deliveries account:** Apple allows one active certificate per merchant id, and each Stripe account issues its own, so the
+second account needs its own id (`merchant.ca.transpo.parcel`). Create it, tick it under the App ID `ca.transpo.rider` → Apple Pay, renew the
+app's provisioning profile (`eas credentials`), list both ids in `app.json` (`"merchantIdentifier": ["merchant.ca.transpo", "merchant.ca.transpo.parcel"]`)
+and make a new build. Repeat steps 2 to 4 in that account, then set `STRIPE_PARCEL_APPLE_PAY_MERCHANT_ID`. Do not add the id to `app.json` before
+the profile is renewed: the build would fail. With one Stripe account, `merchant.ca.transpo` covers rides and deliveries.
+
+To test with Stripe test keys, use a real card in Wallet on a real iPhone: Stripe returns a test card and charges nothing.
 
 ### Two Stripe accounts: taxi rides and parcel deliveries
 
@@ -180,6 +199,7 @@ stand-in. The rider app then shows "Ajouter une carte de test" instead of Stripe
 | `STRIPE_SECRET_KEY` / `STRIPE_PUBLISHABLE_KEY` / `STRIPE_WEBHOOK_SECRET` / `STRIPE_CONNECT_WEBHOOK_SECRET` | From the Stripe Dashboard (two webhook destinations, step 4). |
 | `STRIPE_PARCEL_SECRET_KEY` / `STRIPE_PARCEL_PUBLISHABLE_KEY` / `STRIPE_PARCEL_WEBHOOK_SECRET` / `STRIPE_PARCEL_CONNECT_WEBHOOK_SECRET` | Optional separate Stripe account for parcel deliveries (see "Two Stripe accounts"). |
 | `STRIPE_ACCOUNT_LABEL` / `STRIPE_PARCEL_ACCOUNT_LABEL` | Optional names shown to staff for each account. |
+| `STRIPE_APPLE_PAY_MERCHANT_ID` / `STRIPE_PARCEL_APPLE_PAY_MERCHANT_ID` | Turns on Apple Pay in the rider app for that account (see "Apple Pay"). Empty = cards only. |
 | `PAYMENTS_FAKE_PARCEL_ACCOUNT` | `1` with `PAYMENTS_PROVIDER=fake`: simulates the separate deliveries account locally. |
 | `STRIPE_ALLOW_LIVE` | `1` to accept `sk_live_` keys (both accounts). |
 | `PAYMENTS_TAX_REMITTER` | `driver` (default), `platform` or `agent`, see above. Ontario and the rest of Canada. Fallback only: the portal's **Paramètres** page sets the mode per market and per driver (docs/QUEBEC.md §8). |
