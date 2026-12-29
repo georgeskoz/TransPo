@@ -56,12 +56,22 @@ describe('two Stripe accounts (taxi + parcel)', () => {
     expect(cfg.gateway.publishableKey).toBe('pk_test_taxi');
     expect(cfg.parcelGateway!.publishableKey).toBe('pk_test_parcel');
     expect(cfg.accountSettings).toEqual({
-      taxi: { label: 'Taxi Co', webhook_secret_set: true, connect_webhook_secret_set: true },
-      parcel: { label: 'Parcel Co', webhook_secret_set: true, connect_webhook_secret_set: true },
+      taxi: { label: 'Taxi Co', apple_pay_merchant_id: null, webhook_secret_set: true, connect_webhook_secret_set: true },
+      parcel: { label: 'Parcel Co', apple_pay_merchant_id: null, webhook_secret_set: true, connect_webhook_secret_set: true },
     });
     // One account mode when the parcel keys are left out.
     const { STRIPE_PARCEL_SECRET_KEY: _a, STRIPE_PARCEL_PUBLISHABLE_KEY: _b, STRIPE_PARCEL_WEBHOOK_SECRET: _c, STRIPE_PARCEL_CONNECT_WEBHOOK_SECRET: _d, ...one } = env;
     expect(paymentsConfigFromEnv(one)!.parcelGateway).toBeNull();
+  });
+
+  it('turns Apple Pay on per account, each with its own Apple merchant id', async () => {
+    const { PaymentsService } = await import('../src/payments/service');
+    const both = { ...env, STRIPE_APPLE_PAY_MERCHANT_ID: 'merchant.ca.transpo', STRIPE_PARCEL_APPLE_PAY_MERCHANT_ID: 'merchant.ca.transpo.parcel' };
+    const info = (e: NodeJS.ProcessEnv) => new PaymentsService(null as never, { ...paymentsConfigFromEnv(e)!, log: () => undefined } as never, null as never).accountInfo().map((a) => a.apple_pay);
+    expect(info(both)).toEqual([true, true]);
+    expect(info({ ...both, STRIPE_PARCEL_APPLE_PAY_MERCHANT_ID: '' })).toEqual([true, false]);
+    expect(() => paymentsConfigFromEnv({ ...both, STRIPE_PARCEL_APPLE_PAY_MERCHANT_ID: 'merchant.ca.transpo' })).toThrow(/must differ/);
+    expect(() => paymentsConfigFromEnv({ ...both, STRIPE_APPLE_PAY_MERCHANT_ID: 'ca.transpo' })).toThrow(/Apple merchant id/);
   });
 
   it('refuses a parcel setup that would mix accounts or modes', () => {

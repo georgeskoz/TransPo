@@ -32,6 +32,8 @@ export interface StripeAccountSettings {
   label?: string | null;
   webhook_secret_set?: boolean;
   connect_webhook_secret_set?: boolean;
+  /** Apple merchant id whose certificate is uploaded to this account; null = no Apple Pay in the rider app. */
+  apple_pay_merchant_id?: string | null;
 }
 
 export interface PaymentsConfig {
@@ -115,6 +117,8 @@ export class PaymentsService {
       provider: this.gatewayFor(key).name,
       publishable_key: this.gatewayFor(key).publishableKey,
       label: this.cfg.accountSettings?.[key]?.label ?? null,
+      /** The rider app offers Apple Pay when saving a card. */
+      apple_pay: !!this.cfg.accountSettings?.[key]?.apple_pay_merchant_id,
     }));
   }
 
@@ -177,7 +181,7 @@ export class PaymentsService {
     const g = this.gatewayFor(account);
     const c = await this.customerFor(userId, account);
     const s = await g.startCardSetup(c.customer_id);
-    return { provider: g.name, publishable_key: g.publishableKey, stripe_account: account, customer_id: c.customer_id, ...s };
+    return { provider: g.name, publishable_key: g.publishableKey, stripe_account: account, apple_pay_merchant_id: this.cfg.accountSettings?.[account]?.apple_pay_merchant_id ?? null, customer_id: c.customer_id, ...s };
   }
 
   async listCards(userId: string, account: StripeAccountKey = 'taxi') {

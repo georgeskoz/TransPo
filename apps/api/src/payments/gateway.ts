@@ -42,6 +42,8 @@ export interface CardSummary {
   last4: string;
   exp_month: number;
   exp_year: number;
+  /** Added with Apple Pay or Google Pay instead of typed in. */
+  wallet?: 'apple_pay' | 'google_pay' | null;
 }
 
 export interface PayoutAccountStatus {

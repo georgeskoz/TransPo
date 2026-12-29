@@ -169,8 +169,8 @@ describe.skipIf(!url)('separate Stripe accounts for taxi rides and parcel delive
   it('tells the apps there are two accounts, and keeps each rider card in its own account', async () => {
     const cfg = (await get('/v1/payments/config', {})).json();
     expect(cfg.accounts).toEqual([
-      { key: 'taxi', services: ['taxi'], provider: 'fake', publishable_key: null, label: 'Taxi Co' },
-      { key: 'parcel', services: ['parcel'], provider: 'fake', publishable_key: null, label: 'Parcel Co' },
+      { key: 'taxi', services: ['taxi'], provider: 'fake', publishable_key: null, label: 'Taxi Co', apple_pay: false },
+      { key: 'parcel', services: ['parcel'], provider: 'fake', publishable_key: null, label: 'Parcel Co', apple_pay: false },
     ]);
 
     // A card on the taxi account doesn't pay for deliveries.
