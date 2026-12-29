@@ -261,6 +261,59 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     expect(staff.cash).toEqual({ collected_cents: 2500, fee_owed_cents: row.platform_fee_cents });
   });
 
+  it('booked in cash: no saved card needed, no hold, and the plain "end of ride" button records the meter as cash', async () => {
+    const listCards = gateway.listCards;
+    gateway.listCards = async () => []; // a rider who never saved a card
+    try {
+      expect((await post('/v1/trips', { service_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE, payment_method: 'card' }, h.rider)).json().error).toBe('no_payment_method');
+      const parcel = { size: 'small', weight_kg: 1, recipient_name: 'Rae', recipient_phone: '+18195550677' };
+      const box = await post('/v1/trips', { service_type: 'parcel', pickup: PARLIAMENT, dropoff: LANSDOWNE, payment_method: 'cash', parcel }, h.rider);
+      expect([box.statusCode, box.json().error]).toEqual([400, 'cash_taxi_only']);
+      expect((await post('/v1/trips', { service_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE, payment_method: 'cash', promo_code: 'ANY123' }, h.rider)).json().error).toBe('promo_card_only');
+
+      const trip = await ride('in_progress', { payment_method: 'cash' });
+      expect(trip.payment).toBeUndefined();
+      expect(await paymentRow(trip.id)).toBeUndefined();
+      expect((await get(`/v1/admin/trips/${trip.id}`, h.staff)).json().cash).toBeNull(); // nothing collected yet
+      await meterRanFor(trip.id, 10);
+      const done = await post(`/v1/trips/${trip.id}/status`, { status: 'completed', meter: { distance_m: 3_000, wait_seconds: 0 } }, h.driver);
+      expect(done.json()).toMatchObject({ status: 'completed', pay_cash: true, payment: { status: 'cash' } });
+      const row = (await db.query(`SELECT payment_method, cash_collected_cents, charged_cents FROM trips WHERE id = $1`, [trip.id])).rows[0];
+      expect(row).toEqual({ payment_method: 'cash', cash_collected_cents: done.json().payment.charged_cents, charged_cents: done.json().payment.charged_cents });
+      expect((await get(`/v1/trips/${trip.id}/receipt`, h.rider)).json()).toMatchObject({ payment_method: 'cash', paid_in_app: false, tip_allowed: false, total_cents: row.charged_cents });
+      expect((await post(`/v1/trips/${trip.id}/tip`, { amount_cents: 300 }, h.rider)).json().error).toBe('tip_needs_card_payment');
+      expect(await transferRow(trip.id)).toBeUndefined();
+    } finally {
+      gateway.listCards = listCards;
+    }
+  });
+
+  it('booked in cash for later: goes to dispatch at its time without a card', async () => {
+    const listCards = gateway.listCards;
+    gateway.listCards = async () => [];
+    try {
+      const at = new Date(Date.now() + 3 * 3600_000).toISOString();
+      const res = await post('/v1/trips', { service_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE, payment_method: 'cash', scheduled_for: at }, h.rider);
+      expect(res.statusCode).toBe(201);
+      const now = await post(`/v1/admin/scheduled/${res.json().id}/dispatch-now`, { reason: 'test' }, h.staff);
+      expect(now.json().result).toBe('dispatching');
+      expect(await paymentRow(res.json().id)).toBeUndefined();
+    } finally { gateway.listCards = listCards; }
+  });
+
+  it('booked in cash: a driver who turned cash off gets no offer', async () => {
+    await db.query(`UPDATE drivers SET accept_cash = false WHERE id = $1`, [DRIVER]);
+    try {
+      const driver = await driverOnline();
+      const trip = (await post('/v1/trips', { service_type: 'taxi', pickup: PARLIAMENT, dropoff: LANSDOWNE, payment_method: 'cash' }, h.rider)).json();
+      await app.live.dispatcher.settle();
+      expect(driver.msgs.some((m) => m.type === 'offer')).toBe(false);
+      const t = (await db.query(`SELECT status, dispatch_diagnosis FROM trips WHERE id = $1`, [trip.id])).rows[0];
+      expect(t.status).toBe('unfulfilled');
+      expect(t.dispatch_diagnosis.drivers.find((d: any) => d.driver_id === DRIVER).issue).toBe('no_cash');
+    } finally { await db.query(`UPDATE drivers SET accept_cash = true WHERE id = $1`, [DRIVER]); }
+  });
+
   it('takes a promo code off the charge, never more than TransPo fee, and leaves the driver pay unchanged', async () => {
     const made = await post('/v1/admin/promos', { code: 'paytest50', kind: 'percent', value: 50, description: 'Moitié prix' }, h.staff);
     expect(made.statusCode).toBe(201);

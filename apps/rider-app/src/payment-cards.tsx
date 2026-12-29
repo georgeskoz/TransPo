@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Platform, Pressable, ScrollView, Text, View } from 'react-native';
-import { Banner, Button, Card, Label, colors } from '@transpo/ui';
+import { Banner, Button, Card, Label, Segmented, colors } from '@transpo/ui';
 import { UserMessage, errorText, type PaymentAccount, type PaymentsConfig, type SavedCard, type StripeAccountKey } from '@transpo/client';
 import { useApp } from './app-context';
 import { addCardWithSheet, nativeCardForm } from './card-form';
@@ -45,11 +45,49 @@ export function PaymentCards() {
   );
 }
 
+export type PayMethod = 'card' | 'cash';
+
 /**
- * The card a delivery is paid with, on the review screen: tap to change it or add one without leaving
- * the order. `onReady(false)` = payments are on and no card is saved yet.
+ * Taxi booking: cash to the driver, or a card (added right here when none is saved). Starts on the
+ * card when there is one, else on cash, so nobody is stopped for not having a card. Shown only
+ * where card payments are on; without them every ride is paid to the driver.
  */
-export function PayLine({ onReady }: { onReady: (ok: boolean) => void }) {
+export function PayChoice({ title, value, onChange, onCardReady, cashNote }: {
+  title: string; value?: PayMethod; onChange: (v: PayMethod) => void; onCardReady: (ok: boolean) => void; cashNote: string;
+}) {
+  const { s, api } = useApp();
+  const [on, setOn] = useState(false);
+  const start = useRef({ value, onChange });
+  start.current = { value, onChange };
+  useEffect(() => {
+    let gone = false;
+    (async () => {
+      const cfg = await api.payments.config();
+      if (!cfg.enabled || gone) return;
+      const split = (cfg.accounts?.length ?? 0) > 1;
+      const cards = await api.payments.cards(split ? 'taxi' : undefined).catch(() => []);
+      if (gone) return;
+      setOn(true);
+      if (!start.current.value) start.current.onChange(cards.length ? 'card' : 'cash');
+    })().catch(() => undefined);
+    return () => { gone = true; };
+  }, [api]);
+
+  if (!on || !value) return null;
+  return (
+    <View style={{ gap: 4 }}>
+      <Text style={{ fontSize: 12, fontWeight: '700', color: colors.muted, textTransform: 'uppercase', letterSpacing: 0.5 }}>{title}</Text>
+      <Segmented<PayMethod> compact value={value} onChange={onChange} options={[{ value: 'cash', label: s.payChoiceCash }, { value: 'card', label: s.payChoiceCard }]} />
+      {value === 'cash' ? <Text style={{ color: colors.muted, fontSize: 13 }}>{cashNote}</Text> : <PayLine service="taxi" onReady={onCardReady} />}
+    </View>
+  );
+}
+
+/**
+ * The card a trip is paid with (delivery review screen, taxi booking): tap to change it or add one
+ * without leaving the order. `onReady(false)` = payments are on and no card is saved yet.
+ */
+export function PayLine({ service = 'parcel', onReady }: { service?: 'taxi' | 'parcel'; onReady: (ok: boolean) => void }) {
   const { s, api } = useApp();
   const [acct, setAcct] = useState<{ key?: StripeAccountKey; provider: 'stripe' | 'fake'; applePay?: boolean }>();
   const [cards, setCards] = useState<SavedCard[]>();
@@ -64,12 +102,12 @@ export function PayLine({ onReady }: { onReady: (ok: boolean) => void }) {
       const cfg = await api.payments.config();
       if (!cfg.enabled || gone) return;
       const split = (cfg.accounts?.length ?? 0) > 1;
-      const a = split ? cfg.accounts!.find((x) => x.services.includes('parcel')) : undefined;
+      const a = split ? cfg.accounts!.find((x) => x.services.includes(service)) : undefined;
       const list = await api.payments.cards(a?.key);
       if (!gone) { setAcct({ key: a?.key, provider: a?.provider ?? cfg.provider ?? 'fake', applePay: (a ?? cfg.accounts?.[0])?.apple_pay }); setCards(list); }
     })().catch(() => undefined);
     return () => { gone = true; };
-  }, [api]);
+  }, [api, service]);
   useEffect(() => { if (cards) ready.current(cards.length > 0); }, [cards]);
 
   if (!acct || !cards) return null;

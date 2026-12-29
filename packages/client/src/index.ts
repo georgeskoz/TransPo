@@ -302,6 +302,8 @@ export interface TripRequest extends QuoteRequest {
   allow_duplicate?: boolean;
   /** Bill to a company account (businessAccounts()): monthly invoice, no card at booking. */
   bill_to?: { business_id: string; reference?: string };
+  /** Taxi: 'cash' = pay the driver at the end (no saved card, no hold, no in-app tip). Default: card. */
+  payment_method?: 'card' | 'cash';
   /** Taxi: a note for the driver ("door 3", "I have a big suitcase"), shown on the offer and the trip. */
   rider_note?: string;
   /** Taxi options: offered only to drivers who accept them (same fare). */

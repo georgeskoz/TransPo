@@ -179,7 +179,7 @@ export function registerSupport(app: FastifyInstance, deps: { db: pg.Pool; store
       cancellations,
       /** "No driver available": why, and each online driver the dispatcher checked (null for older trips). */
       /** Paid in cash to the driver: what they collected, and TransPo's fee they owe. */
-      cash: extra.payment_method === 'cash' ? { collected_cents: extra.cash_collected_cents, fee_owed_cents: extra.platform_fee_cents } : null,
+      cash: extra.payment_method === 'cash' && trip.status === 'completed' ? { collected_cents: extra.cash_collected_cents, fee_owed_cents: extra.platform_fee_cents } : null,
       no_driver: extra.unfulfilled_reason ? { reason: extra.unfulfilled_reason, diagnosis: extra.dispatch_diagnosis ?? null } : null,
     };
   });

@@ -30,7 +30,7 @@ export function OfferCard({ offer, s, locale, onRespond, routes, position }: {
   const toPickupM = routes?.approach?.distance_m ?? (position ? haversineM(position, trip.pickup) : null);
   const approach = `${Math.max(1, Math.round(offer.eta_sec / 60))} ${s.minutes}${toPickupM != null ? ` (${km(toPickupM, locale)})` : ''}`;
   const ride = routes?.trip ? `${Math.max(1, Math.round(routes.trip.duration_s / 60))} ${s.minutes} (${km(routes.trip.distance_m, locale)})` : null;
-  const pay = trip.billed_to ? `${s.billedTo} ${trip.billed_to.name}` : taxi ? s.payCardOrCash : s.paidInApp;
+  const pay = trip.billed_to ? `${s.billedTo} ${trip.billed_to.name}` : trip.pay_cash ? s.cashOffer : taxi ? s.payCardOrCash : s.paidInApp;
   return (
     <View style={sheet.card}>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start' }}>
@@ -73,7 +73,7 @@ export function OfferCard({ offer, s, locale, onRespond, routes, position }: {
       {trip.parcel ? <ParcelBadges p={trip.parcel} s={s} /> : null}
       {trip.parcel?.pickup_instructions ? <Notes label={s.pickupNotes} text={trip.parcel.pickup_instructions} /> : null}
       <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-        <Ionicons name={trip.billed_to ? 'business' : 'card'} size={18} color={colors.muted} />
+        <Ionicons name={trip.billed_to ? 'business' : trip.pay_cash ? 'cash' : 'card'} size={18} color={colors.muted} />
         <Text style={{ color: colors.muted, flex: 1 }}>{s.paymentMethod}: {pay}</Text>
       </View>
 
@@ -289,8 +289,8 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
           onNavigate={onNavigate && !trip.queued && !(hail && !trip.dropoff_address) ? onNavigate : undefined}
           stop={stop ? { label: `${s.stopN(nextStop.index! + 1)} · ${stop.address ?? fmt(stop)}`, onDone: nextStop.done } : undefined}
           actionLabel={step && !trip.queued ? label : undefined} onAction={step && !trip.queued ? () => { void go(); } : undefined} actionBusy={busy}
-          onCash={acceptCash && step === 'completed' && !trip.queued && !trip.billed_to ? (c) => { void paidCash(c); } : undefined}
-          tipHint={!hail && !trip.billed_to ? s.tipInAppHint : undefined} error={error} />
+          onCash={(acceptCash || trip.pay_cash) && step === 'completed' && !trip.queued && !trip.billed_to ? (c) => { void paidCash(c); } : undefined}
+          tipHint={trip.pay_cash ? s.cashFromRider : !hail && !trip.billed_to ? s.tipInAppHint : undefined} error={error} />
       ) : null}
       <Row label={s.pickupAt} value={trip.pickup_address ?? fmt(trip.pickup)} />
       {trip.stops?.map((x, i) => <Row key={i} label={s.stopN(i + 1)} value={x.address ?? fmt(x)} />)}
@@ -302,6 +302,7 @@ export function ActiveTripCard({ trip, s, locale, api, onAdvance, onCancel, onNa
       {trip.group ? <Row label={s.groupTaxi(trip.group.seq, trip.group.size)} value="" /> : null}
       {trip.passenger_contact ? <PassengerContact c={trip.passenger_contact} s={s} label={s.passengerLabel} /> : null}
       {trip.billed_to ? <Banner tone="info" text={`${s.billedTo} ${trip.billed_to.name}. ${s.billedToHint}`} /> : null}
+      {trip.pay_cash && !taxiLive ? <Banner tone="info" text={`💵 ${s.cashFromRider}`} /> : null}
       {trip.parcel ? <StopDetails trip={trip} s={s} /> : null}
       {trip.parcel?.recipient_name && !(trip.status === 'picked_up' && trip.parcel.contact) ? <Row label={s.recipient} value={trip.parcel.recipient_name} /> : null}
       {trip.parcel?.weight_kg ? <Row label={s.handover.weight} value={`${trip.parcel.weight_kg.toLocaleString(locale === 'fr' ? 'fr-CA' : 'en-CA')} kg`} /> : null}
