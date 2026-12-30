@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { z } from 'zod';
 import {
-  chargeEntry, chargeParts, driverStatement, filterEntries, grossOf, journal, journalCsv, ledgerCsv, payoutEntry, quickMethodAmounts, reconcile,
+  chargeEntry, cashEntry, chargeParts, driverStatement, filterEntries, grossOf, journal, journalCsv, ledgerCsv, payoutEntry, quickMethodAmounts, reconcile,
   refundEntry, reversalEntry, scaleParts, summarize, summaryCsv, taxRemittance, csv, dollars, isTaxRemitter, isQuebec,
   type ChargeParts, type LedgerEntry, type LedgerFilter, type PaymentKind, type TaxRemitter,
 } from '@transpo/pricing';
@@ -47,7 +47,7 @@ interface TripInfo {
 export async function loadLedger(db: pg.Pool, from: string, to: string, defaultRemitter: (market: string) => TaxRemitter): Promise<LedgerEntry[]> {
   const range = [from, to];
   const inRange = (col: string) => `${col} >= ($1::date::timestamp AT TIME ZONE '${TZ}') AND ${col} < ($2::date::timestamp AT TIME ZONE '${TZ}')`;
-  const [charges, refunds, transfers] = await Promise.all([
+  const [charges, refunds, transfers, cash] = await Promise.all([
     // A fare is charged at drop-off; a meter top-up and a tip when they are made.
     db.query(
       `SELECT p.id, p.trip_id, p.kind, p.status, p.captured_cents, p.stripe_charge_id, p.stripe_account,
@@ -56,19 +56,23 @@ export async function loadLedger(db: pg.Pool, from: string, to: string, defaultR
         WHERE p.status = 'captured' AND p.captured_cents > 0
           AND ${inRange(`CASE WHEN p.kind = 'fare' THEN COALESCE(t.completed_at, p.updated_at) ELSE p.created_at END`)}`, range),
     db.query(
-      `SELECT r.id, r.trip_id, r.payment_id, r.amount_cents, r.reversal_cents, r.status, r.stripe_refund_id, r.created_at AS at,
+      `SELECT r.id, r.trip_id, r.payment_id, r.amount_cents, r.reversal_cents, r.cash_reopened_cents, r.status, r.stripe_refund_id, r.created_at AS at,
               p.kind, p.captured_cents, p.stripe_account, x.status AS transfer_status, x.sent_at AS transfer_sent_at, x.stripe_transfer_id
          FROM refunds r JOIN payments p ON p.id = r.payment_id LEFT JOIN driver_transfers x ON x.payment_id = p.id
         WHERE r.status <> 'failed' AND ${inRange('r.created_at')}`, range),
     db.query(
-      `SELECT x.id, x.trip_id, x.payment_id, x.amount_cents, x.reversed_cents, x.status, x.stripe_transfer_id, p.kind, p.stripe_account,
+      `SELECT x.id, x.trip_id, x.payment_id, x.amount_cents, x.reversed_cents, COALESCE(x.cash_offset_cents, 0) AS cash_offset, x.status, x.stripe_transfer_id, p.kind, p.stripe_account,
               COALESCE(x.sent_at, x.created_at) AS at,
               (SELECT COALESCE(SUM(r.reversal_cents), 0)::int FROM refunds r
-                WHERE r.payment_id = x.payment_id AND r.status <> 'failed' AND x.sent_at IS NOT NULL AND r.created_at < x.sent_at) AS reversed_before_send
+                WHERE r.payment_id = x.payment_id AND r.status <> 'failed' AND x.sent_at IS NOT NULL AND r.created_at < x.sent_at) AS reversed_before_send,
+              (SELECT COALESCE(SUM(r.cash_reopened_cents), 0)::int FROM refunds r
+                WHERE r.payment_id = x.payment_id AND r.status <> 'failed' AND x.sent_at IS NOT NULL AND r.created_at >= x.sent_at) AS reopened_after_send
          FROM driver_transfers x JOIN payments p ON p.id = x.payment_id
         WHERE ${inRange('COALESCE(x.sent_at, x.created_at)')}`, range),
+    // Cash rides: TransPo's part of the fare, owed by the driver (older ones without it are left out).
+    db.query(`SELECT id AS trip_id, completed_at AS at FROM trips WHERE payment_method = 'cash' AND cash_due_cents IS NOT NULL AND ${inRange('completed_at')}`, range),
   ]);
-  const tripIds = [...new Set([...charges.rows, ...refunds.rows, ...transfers.rows].map((r) => r.trip_id as string))];
+  const tripIds = [...new Set([...charges.rows, ...refunds.rows, ...transfers.rows, ...cash.rows].map((r) => r.trip_id as string))];
   const trips = await loadTrips(db, tripIds, defaultRemitter);
   const payParts = await paymentParts(db, trips);
   const dayOf = (d: Date) => localDate(d);
@@ -79,18 +83,25 @@ export async function loadLedger(db: pg.Pool, from: string, to: string, defaultR
     const t = trips.get(p.trip_id); if (!t) continue;
     out.push(chargeEntry({ ...baseOf(t), stripe_account: p.stripe_account }, { id: p.id, at: p.at.toISOString(), day: dayOf(p.at), payment_kind: p.kind as PaymentKind, status: 'captured', stripe_id: p.stripe_charge_id, parts: payParts(t, p.kind, p.captured_cents) }));
   }
+  for (const c of cash.rows) {
+    const t = trips.get(c.trip_id); if (!t?.parts) continue;
+    out.push(cashEntry(baseOf(t), { id: t.id, at: c.at.toISOString(), day: dayOf(c.at), parts: t.parts }));
+  }
   for (const r of refunds.rows) {
     const t = trips.get(r.trip_id); if (!t) continue;
     const base = { ...baseOf(t), stripe_account: r.stripe_account };
     out.push(refundEntry(base, { id: r.id, at: r.at.toISOString(), day: dayOf(r.at), payment_kind: r.kind, status: r.status, stripe_id: r.stripe_refund_id, amount_cents: r.amount_cents, reversal_cents: r.reversal_cents, charge: payParts(t, r.kind, r.captured_cents) }));
     // Taken back from a transfer already sent: a reversal on Stripe. (Before sending, the transfer is just smaller.)
-    if (r.reversal_cents > 0 && r.transfer_status === 'sent' && r.transfer_sent_at && r.transfer_sent_at <= r.at) {
-      out.push(reversalEntry(base, { id: r.id, at: r.at.toISOString(), day: dayOf(r.at), transfer_stripe_id: r.stripe_transfer_id, amount_cents: r.reversal_cents }));
+    // The part that only undid a cash offset never left Stripe, so it isn't a reversal there.
+    if (r.reversal_cents > r.cash_reopened_cents && r.transfer_status === 'sent' && r.transfer_sent_at && r.transfer_sent_at <= r.at) {
+      out.push(reversalEntry(base, { id: r.id, at: r.at.toISOString(), day: dayOf(r.at), transfer_stripe_id: r.stripe_transfer_id, amount_cents: r.reversal_cents - r.cash_reopened_cents }));
     }
   }
   for (const x of transfers.rows) {
     const t = trips.get(x.trip_id); if (!t) continue;
-    const amount = x.status === 'sent' ? x.amount_cents - x.reversed_before_send : x.amount_cents - x.reversed_cents;
+    // Less what was kept for cash the driver already collected (as it was when sent).
+    const amount = x.status === 'sent' ? x.amount_cents - x.reversed_before_send - x.cash_offset - x.reopened_after_send : x.amount_cents - x.reversed_cents - x.cash_offset;
+    if (amount <= 0) continue; // nothing was sent
     out.push(payoutEntry({ ...baseOf(t), stripe_account: x.stripe_account }, { id: x.id, at: x.at.toISOString(), day: dayOf(x.at), status: x.status, stripe_id: x.stripe_transfer_id, amount_cents: amount, payment_kind: x.kind }));
   }
   return out.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id));
@@ -101,14 +112,14 @@ async function loadTrips(db: pg.Pool, ids: string[], defaultRemitter: (market: s
   const { rows } = await db.query(
     `SELECT t.id, t.service_type, COALESCE(mj.code, j.code) AS market, t.operator_code, op.legal_name AS operator_name, t.driver_id, u.full_name AS driver_name,
             t.tax_remitter, t.charged_cents, t.promo_discount_cents, COALESCE(t.final_quote, t.quote) AS q,
-            (SELECT x.breakdown FROM driver_transfers x JOIN payments p ON p.id = x.payment_id WHERE p.trip_id = t.id AND p.kind = 'fare' LIMIT 1) AS breakdown
+            (SELECT x.breakdown FROM driver_transfers x JOIN payments p ON p.id = x.payment_id WHERE p.trip_id = t.id AND p.kind = 'fare' LIMIT 1) AS breakdown, t.cash_breakdown
        FROM trips t JOIN jurisdictions j ON j.id = t.jurisdiction_id
        LEFT JOIN market_settings m ON m.id = t.market_setting_id LEFT JOIN jurisdictions mj ON mj.id = m.jurisdiction_id
        LEFT JOIN drivers d ON d.id = t.driver_id LEFT JOIN users u ON u.id = d.user_id
        LEFT JOIN operators op ON op.code = t.operator_code
       WHERE t.id = ANY($1)`, [ids]);
   return new Map(rows.map((r) => {
-    const b = r.breakdown ?? {};
+    const b = r.breakdown ?? r.cash_breakdown ?? {};
     const remitter: TaxRemitter = isTaxRemitter(r.tax_remitter) ? r.tax_remitter : isTaxRemitter(b.tax_remitter) ? b.tax_remitter : defaultRemitter(r.market);
     const q = r.q && Array.isArray(r.q.taxes) ? r.q : null;
     return [r.id, {

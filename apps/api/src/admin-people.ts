@@ -119,8 +119,8 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool; p
                 max(requested_at) AS last_trip_at
            FROM trips WHERE driver_id = $1`, [id]),
       db.query(
-        `SELECT COALESCE(sum(amount_cents - reversed_cents) FILTER (WHERE status = 'sent' AND sent_at > now() - interval '30 days'), 0)::int AS paid_30d_cents,
-                COALESCE(sum(amount_cents - reversed_cents) FILTER (WHERE status = 'sent'), 0)::int AS paid_all_cents,
+        `SELECT COALESCE(sum(amount_cents - reversed_cents - COALESCE(cash_offset_cents, 0)) FILTER (WHERE status = 'sent' AND sent_at > now() - interval '30 days'), 0)::int AS paid_30d_cents,
+                COALESCE(sum(amount_cents - reversed_cents - COALESCE(cash_offset_cents, 0)) FILTER (WHERE status = 'sent'), 0)::int AS paid_all_cents,
                 COALESCE(sum(amount_cents - reversed_cents) FILTER (WHERE status = 'held'), 0)::int AS held_cents,
                 count(*) FILTER (WHERE status = 'failed')::int AS failed
            FROM driver_transfers WHERE driver_id = $1`, [id]),
@@ -163,7 +163,7 @@ export function registerAdminPeople(app: FastifyInstance, deps: { db: pg.Pool; p
           WHERE t.driver_id = $1 AND t.created_at > date_trunc('month', now()) - interval '11 months'
           GROUP BY 1 ORDER BY 1 DESC`, [id]) : null,
       seesMoney ? db.query(
-        `SELECT t.id, t.trip_id, (t.amount_cents - t.reversed_cents)::int AS amount_cents, t.status, t.created_at, t.sent_at, p.kind
+        `SELECT t.id, t.trip_id, (t.amount_cents - t.reversed_cents - COALESCE(t.cash_offset_cents, 0))::int AS amount_cents, t.status, t.created_at, t.sent_at, p.kind
            FROM driver_transfers t JOIN payments p ON p.id = t.payment_id
           WHERE t.driver_id = $1 ORDER BY t.created_at DESC LIMIT 20`, [id]) : null,
       seesMoney ? db.query(

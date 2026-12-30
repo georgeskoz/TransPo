@@ -40,7 +40,7 @@ export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; paym
   /**
    * Driver: what they earned, taxi rides and deliveries apart (they can be paid from two separate Stripe
    * accounts). For today, this week (from Monday) and this month, Ottawa/Gatineau time: completed trips,
-   * card earnings (transfers to the driver, tips included) and cash collected; plus all-time sent and held.
+   * card earnings (transfers to the driver, tips included) and the driver's share of cash rides; plus all-time sent and held.
    * Works with payments off too (cash only).
    */
   app.get('/v1/drivers/me/earnings', async (req, reply) => {
@@ -53,7 +53,7 @@ export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; paym
                          date_trunc('week', local) AT TIME ZONE 'America/Toronto' AS week,
                          date_trunc('month', local) AT TIME ZONE 'America/Toronto' AS month FROM z),
             t AS (SELECT tr.service_type, tr.completed_at,
-                         CASE WHEN tr.payment_method = 'cash' THEN COALESCE(tr.cash_collected_cents, 0) ELSE 0 END AS cash,
+                         ${paidSql('tr').cash} AS cash,
                          (SELECT COALESCE(sum(x.amount_cents - x.reversed_cents), 0) FROM driver_transfers x
                            WHERE x.trip_id = tr.id AND x.driver_id = $1 AND x.status <> 'failed') AS card
                     FROM trips tr, b
@@ -68,9 +68,9 @@ export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; paym
               count(t.*) FILTER (WHERE t.completed_at >= b.month)::int AS month_trips,
               COALESCE(sum(t.card) FILTER (WHERE t.completed_at >= b.month), 0)::int AS month_card,
               COALESCE(sum(t.cash) FILTER (WHERE t.completed_at >= b.month), 0)::int AS month_cash,
-              (SELECT COALESCE(sum(x.amount_cents - x.reversed_cents), 0) FROM driver_transfers x JOIN trips y ON y.id = x.trip_id
+              (SELECT COALESCE(sum(x.amount_cents - x.reversed_cents - COALESCE(x.cash_offset_cents, 0)), 0) FROM driver_transfers x JOIN trips y ON y.id = x.trip_id
                 WHERE x.driver_id = $1 AND x.status = 'sent' AND y.service_type = s.service)::int AS sent_cents,
-              (SELECT COALESCE(sum(x.amount_cents - x.reversed_cents), 0) FROM driver_transfers x JOIN trips y ON y.id = x.trip_id
+              (SELECT COALESCE(sum(x.amount_cents - x.reversed_cents - COALESCE(x.cash_offset_cents, 0)), 0) FROM driver_transfers x JOIN trips y ON y.id = x.trip_id
                 WHERE x.driver_id = $1 AND x.status = 'held' AND y.service_type = s.service)::int AS held_cents
          FROM (VALUES ('taxi'), ('parcel')) s(service) CROSS JOIN b
          LEFT JOIN t ON t.service_type = s.service
@@ -140,7 +140,7 @@ export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; paym
               CASE WHEN tr.status = 'cancelled' THEN (SELECT c.reason FROM trip_cancellations c WHERE c.trip_id = tr.id ORDER BY c.created_at DESC LIMIT 1) END AS cancel_reason,
               (SELECT jsonb_build_object('category', r.category, 'status', r.status, 'created_at', r.created_at) FROM trip_reports r
                 WHERE r.trip_id = tr.id AND r.reported_by = 'driver' ORDER BY r.created_at DESC LIMIT 1) AS report,
-              CASE WHEN tr.payment_method = 'cash' THEN COALESCE(tr.cash_collected_cents, 0) ELSE 0 END::int AS cash_cents,
+              ${paidSql('tr').cash} AS cash_cents, ${paidSql('tr').cashDue} AS cash_due_cents,
               (SELECT COALESCE(sum(x.amount_cents - x.reversed_cents), 0) FROM driver_transfers x
                 WHERE x.trip_id = tr.id AND x.driver_id = $1 AND x.status <> 'failed')::int AS card_cents
          FROM trips tr LEFT JOIN users cu ON cu.id = tr.customer_id
@@ -153,7 +153,7 @@ export function registerPayments(app: FastifyInstance, deps: { db: pg.Pool; paym
                                          date_trunc('day', now() AT TIME ZONE 'America/Toronto'), interval '1 day') AS local_day)
        SELECT to_char(d.local_day, 'YYYY-MM-DD') AS day,
               count(tr.id)::int AS trips,
-              COALESCE(sum(CASE WHEN tr.payment_method = 'cash' THEN COALESCE(tr.cash_collected_cents, 0) ELSE 0 END), 0)::int AS cash_cents,
+              COALESCE(sum(${paidSql('tr').cash}), 0)::int AS cash_cents,
               COALESCE(sum((SELECT COALESCE(sum(x.amount_cents - x.reversed_cents), 0) FROM driver_transfers x
                              WHERE x.trip_id = tr.id AND x.driver_id = $1 AND x.status <> 'failed')), 0)::int AS card_cents
          FROM d LEFT JOIN trips tr ON tr.driver_id = $1 AND tr.status = 'completed'

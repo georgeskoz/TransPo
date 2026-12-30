@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  chargeEntry, chargeParts, driverShare, driverStatement, fareTaxes, journal, payoutEntry, platformFeeTaxes, quote, reconcile, refundEntry,
+  cashEntry, chargeEntry, chargeParts, driverShare, driverStatement, fareTaxes, journal, payoutEntry, platformFeeTaxes, quote, reconcile, refundEntry,
   reversalEntry, summarize, taxRemittance, type LedgerEntry,
 } from '../src/index';
 import { CTQ_DAY, QC_TAX } from '../src/presets';
@@ -37,6 +37,18 @@ describe('ledger entries', () => {
       expect(e.gross_cents).toBe(q.total_cents);
       expect(e.reg_fees_cents).toBe(90);
       expect(e.driver_cents).toBe(share.amount_cents);
+    }
+  });
+
+  it('a cash ride: no money in, the driver owes TransPo its part, and the journal balances', () => {
+    for (const r of ['driver', 'agent'] as const) {
+      const { share, parts } = settled(r);
+      const e = cashEntry(base(r), { id: 't1', at: '2026-12-08T20:00:00Z', day: '2026-12-08', parts });
+      expect(e).toMatchObject({ gross_cents: 0, driver_cents: share.amount_cents - q.total_cents, platform_fee_cents: q.driver_payout.platform_fee_cents });
+      const j = journal([e]);
+      expect(j.reduce((s, l) => s + l.debit_cents - l.credit_cents, 0)).toBe(0);
+      expect(j.find((l) => l.account.code === '2100')?.debit_cents).toBe(q.total_cents - share.amount_cents);
+      expect(reconcile([e], [], { from: '2026-12-08', to: '2026-12-09' }, () => '2026-12-08').rows).toEqual([]);
     }
   });
 

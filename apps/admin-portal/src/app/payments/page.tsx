@@ -112,8 +112,9 @@ function Payments() {
             ))}
             <h2>{x.transfers}</h2>
             {data.transfers.map((tr, i) => (
-              <p key={i}>{x.transferKind[tr.kind] ?? tr.kind} · {STATUS[tr.status] ?? tr.status} · {$(tr.amount_cents - tr.reversed_cents)}
+              <p key={i}>{x.transferKind[tr.kind] ?? tr.kind} · {STATUS[tr.status] ?? tr.status} · {$(tr.amount_cents - tr.reversed_cents - (tr.cash_offset_cents ?? 0))}
                 {tr.reversed_cents ? x.clawedBack($(tr.reversed_cents)) : ""}
+                {tr.cash_offset_cents ? x.cashKept($(tr.cash_offset_cents)) : ""}
                 {tr.breakdown?.platform_fee_cents ? x.feeKept($(tr.breakdown.platform_fee_cents)) : ""}</p>
             ))}
           </div>

@@ -92,6 +92,13 @@ export function PayoutSetup() {
           onManage={() => { void open('dashboard', key); }} />
       ))}
 
+      {st?.cash_due_cents ? (
+        <Card>
+          <Row label={s.payoutsCashDue} value={money(st.cash_due_cents, locale)} strong />
+          <Text style={{ color: colors.muted, fontSize: 13 }}>{s.payoutsCashDueHint}</Text>
+        </Card>
+      ) : null}
+
       {info ? <Banner text={info} /> : null}
       {error ? <Banner tone="danger" text={error} /> : null}
       {enabled !== false ? <Button title={s.refresh} variant="secondary" onPress={() => { void load(); }} disabled={busy} /> : null}

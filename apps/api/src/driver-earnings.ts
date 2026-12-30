@@ -17,11 +17,17 @@ const TZ = 'America/Toronto';
 const MAX_TRIPS = 100;
 const MAX_PATH = 200;
 
-/** SQL: what trip `alias` paid driver $1: card transfers (tips included), cash taken, company-account share. */
+/**
+ * SQL: what trip `alias` earned driver $1: card transfers (tips included), their share of a cash ride,
+ * company-account share. A cash ride counts what the driver keeps: the cash taken less TransPo's part
+ * (cash_due_cents; unknown on older rides, which count in full).
+ */
 export const paidSql = (alias: string) => ({
   card: `(SELECT COALESCE(sum(x.amount_cents - x.reversed_cents), 0) FROM driver_transfers x
            WHERE x.trip_id = ${alias}.id AND x.driver_id = $1 AND x.status <> 'failed')::int`,
-  cash: `(CASE WHEN ${alias}.payment_method = 'cash' THEN COALESCE(${alias}.cash_collected_cents, 0) ELSE 0 END)::int`,
+  cash: `(CASE WHEN ${alias}.payment_method = 'cash' THEN COALESCE(${alias}.cash_collected_cents, 0) - COALESCE(${alias}.cash_due_cents, 0) ELSE 0 END)::int`,
+  /** TransPo's part of the cash taken, which comes off the next card payouts. */
+  cashDue: `(CASE WHEN ${alias}.payment_method = 'cash' THEN COALESCE(${alias}.cash_due_cents, 0) ELSE 0 END)::int`,
   invoice: `(CASE WHEN ${alias}.payment_method = 'invoice' THEN COALESCE(${alias}.invoice_driver_cents, 0) ELSE 0 END)::int`,
   /**
    * Finished trip with no transfer to the driver yet: payments are off, or the customer's card payment
@@ -43,7 +49,8 @@ export const paidSql = (alias: string) => ({
 export function splitSql(alias: string): string {
   const q = `COALESCE(${alias}.final_quote, ${alias}.quote)`;
   const n = (path: string) => `COALESCE((${q}${path})::int, 0)`;
-  const feeTax = `(SELECT COALESCE(sum((x.breakdown->>'platform_fee_tax_cents')::int), 0) FROM driver_transfers x WHERE x.trip_id = ${alias}.id)::int`;
+  const feeTax = `(CASE WHEN ${alias}.payment_method = 'cash' THEN COALESCE((${alias}.cash_breakdown->>'platform_fee_tax_cents')::int, 0)
+                  ELSE (SELECT COALESCE(sum((x.breakdown->>'platform_fee_tax_cents')::int), 0) FROM driver_transfers x WHERE x.trip_id = ${alias}.id) END)::int`;
   const promo = `COALESCE(${alias}.promo_discount_cents, 0)`;
   const total = n(`->>'total_cents'`), net = n(`->'driver_payout'->>'net_to_driver_cents'`), tax = n(`->>'tax_total_cents'`);
   return `(${total} - ${promo} + ${paidSql(alias).lateTip}) AS customer_cents,
@@ -53,7 +60,7 @@ export function splitSql(alias: string): string {
           GREATEST(0, ${total} - ${net} - ${alias}.platform_fee_cents - ${tax}) AS other_cents`;
 }
 
-export interface EarningLine { code: 'fare' | 'tip' | 'gst' | 'qst' | 'fare_tax' | 'platform_fee' | 'fee_gst' | 'fee_qst' | 'fee_hst' | 'refund' | 'taxes_net' | 'unpaid' | 'cash'; amount_cents: number }
+export interface EarningLine { code: 'fare' | 'tip' | 'gst' | 'qst' | 'fare_tax' | 'platform_fee' | 'fee_gst' | 'fee_qst' | 'fee_hst' | 'refund' | 'taxes_net' | 'unpaid' | 'cash' | 'cash_less'; amount_cents: number }
 interface TransferRow { kind: 'fare' | 'fare_extra' | 'tip'; status: 'held' | 'sent' | 'failed'; amount_cents: number; reversed_cents: number; breakdown: Record<string, unknown> }
 
 /**
@@ -63,12 +70,22 @@ interface TransferRow { kind: 'fare' | 'fare_extra' | 'tip'; status: 'held' | 's
  */
 export function earningLines(t: {
   payment_method: string | null; cash_cents: number; invoice_cents: number;
+  /** Cash ride: how the driver's share was worked out (null on older rides). */
+  cash_breakdown?: Record<string, unknown> | null;
   /** The driver's share when no transfer exists yet (paidSql.pending). */
   pending_cents?: number;
   quote: { fare_cents?: number; surcharges?: { amount_cents: number }[]; tip_cents?: number } | null; platform_fee_cents: number; transfers: TransferRow[];
 }): { total_cents: number; lines: EarningLine[] } {
   const sum = (l: EarningLine[]) => l.reduce((n, x) => n + x.amount_cents, 0);
   const keep = (l: EarningLine[]) => l.filter((x) => x.amount_cents !== 0);
+  if (t.payment_method === 'cash' && t.cash_breakdown) {
+    const lines = shareLines(t.cash_breakdown);
+    // Cash above the fare is a tip the driver keeps; less than the fare is their loss.
+    const over = t.cash_cents - sum(lines);
+    const tip = lines.find((x) => x.code === 'tip')!;
+    if (over > 0) tip.amount_cents += over;
+    return { total_cents: t.cash_cents, lines: keep(over < 0 ? [...lines, { code: 'cash_less', amount_cents: over }] : lines) };
+  }
   if (t.payment_method === 'cash') return { total_cents: t.cash_cents, lines: keep([{ code: 'cash', amount_cents: t.cash_cents }]) };
   const fare = (t.quote?.fare_cents ?? 0) + (t.quote?.surcharges ?? []).reduce((n, x) => n + x.amount_cents, 0);
   if (t.payment_method === 'invoice') {
@@ -83,22 +100,25 @@ export function earningLines(t: {
   }
   const lines: EarningLine[] = [];
   const main = t.transfers.find((x) => x.kind === 'fare');
-  if (main) {
-    const n = (k: string) => (typeof main.breakdown[k] === 'number' ? (main.breakdown[k] as number) : 0);
-    lines.push({ code: 'fare', amount_cents: n('net_cents') + n('platform_fee_cents') }, { code: 'tip', amount_cents: n('tip_cents') });
-    // Passed on to the driver only when the driver files the tax (0 otherwise).
-    const tax = n('tax_cents'), gst = n('fare_gst_cents'), qst = n('fare_qst_cents');
-    if (tax && gst + qst === tax) lines.push({ code: 'gst', amount_cents: gst }, { code: 'qst', amount_cents: qst });
-    else lines.push({ code: 'fare_tax', amount_cents: tax });
-    lines.push({ code: 'platform_fee', amount_cents: -n('platform_fee_cents') });
-    const ft = (main.breakdown.platform_fee_taxes ?? {}) as Record<string, number>;
-    lines.push({ code: 'fee_gst', amount_cents: -(ft.GST ?? 0) }, { code: 'fee_qst', amount_cents: -(ft.QST ?? 0) }, { code: 'fee_hst', amount_cents: -(ft.HST ?? 0) });
-  }
+  if (main) lines.push(...shareLines(main.breakdown));
   const late = t.transfers.filter((x) => x.kind === 'tip').reduce((n, x) => n + x.amount_cents, 0);
   const tip = lines.find((x) => x.code === 'tip');
   if (tip) tip.amount_cents += late; else lines.push({ code: 'tip', amount_cents: late });
   lines.push({ code: 'refund', amount_cents: -t.transfers.filter((x) => x.status !== 'failed').reduce((n, x) => n + x.reversed_cents, 0) });
   return { total_cents: total, lines: keep([...lines, { code: 'unpaid', amount_cents: total - sum(lines) }]) };
+}
+
+/** The driver's share of the price, from the breakdown kept when the ride was settled. */
+function shareLines(b: Record<string, unknown>): EarningLine[] {
+  const n = (k: string) => (typeof b[k] === 'number' ? (b[k] as number) : 0);
+  const lines: EarningLine[] = [{ code: 'fare', amount_cents: n('net_cents') + n('platform_fee_cents') }, { code: 'tip', amount_cents: n('tip_cents') }];
+  // Passed on to the driver only when the driver files the tax (0 otherwise).
+  const tax = n('tax_cents'), gst = n('fare_gst_cents'), qst = n('fare_qst_cents');
+  if (tax && gst + qst === tax) lines.push({ code: 'gst', amount_cents: gst }, { code: 'qst', amount_cents: qst });
+  else lines.push({ code: 'fare_tax', amount_cents: tax });
+  const ft = (b.platform_fee_taxes ?? {}) as Record<string, number>;
+  return [...lines, { code: 'platform_fee', amount_cents: -n('platform_fee_cents') },
+    { code: 'fee_gst', amount_cents: -(ft.GST ?? 0) }, { code: 'fee_qst', amount_cents: -(ft.QST ?? 0) }, { code: 'fee_hst', amount_cents: -(ft.HST ?? 0) }];
 }
 
 /** Real calendar days only ("2026-02-31" would be an error in SQL). */
@@ -132,9 +152,9 @@ export function registerDriverEarnings(app: FastifyInstance, deps: { db: pg.Pool
 
     const [services, split, stats, bars, trips] = await Promise.all([
       db.query(
-        `SELECT service_type AS service, count(*)::int AS trips, sum(card)::int AS card_cents, sum(cash)::int AS cash_cents, sum(invoice)::int AS invoice_cents, sum(pending)::int AS pending_cents,
+        `SELECT service_type AS service, count(*)::int AS trips, sum(card)::int AS card_cents, sum(cash)::int AS cash_cents, sum(cash_due)::int AS cash_due_cents, sum(invoice)::int AS invoice_cents, sum(pending)::int AS pending_cents,
                 sum(tips)::int AS tips_cents, sum(distance_m)::int AS distance_m
-           FROM (SELECT tr.service_type, tr.distance_m, ${paid.card} AS card, ${paid.cash} AS cash, ${paid.invoice} AS invoice, ${paid.pending} AS pending,
+           FROM (SELECT tr.service_type, tr.distance_m, ${paid.card} AS card, ${paid.cash} AS cash, ${paid.cashDue} AS cash_due, ${paid.invoice} AS invoice, ${paid.pending} AS pending,
                         COALESCE((COALESCE(tr.final_quote, tr.quote)->>'tip_cents')::int, 0) + ${paid.lateTip} AS tips
                    FROM trips tr WHERE ${done}) t GROUP BY 1 ORDER BY 1 DESC`, args),
       db.query(
@@ -157,16 +177,21 @@ export function registerDriverEarnings(app: FastifyInstance, deps: { db: pg.Pool
       db.query(
         `SELECT tr.id, tr.service_type, tr.status, ${ended} AS ended_at, tr.pickup_address, tr.dropoff_address, tr.distance_m, tr.payment_method, tr.cancelled_by, tr.street_hail,
                 COALESCE((COALESCE(tr.final_quote, tr.quote)->>'tip_cents')::int, 0) + ${paid.lateTip} AS tip_cents,
-                ${paid.card} AS card_cents, ${paid.cash} AS cash_cents, ${paid.invoice} AS invoice_cents, ${paid.pending} AS pending_cents
+                ${paid.card} AS card_cents, ${paid.cash} AS cash_cents, ${paid.cashDue} AS cash_due_cents, ${paid.invoice} AS invoice_cents, ${paid.pending} AS pending_cents
            FROM trips tr WHERE tr.driver_id = $1 AND tr.status IN ('completed', 'cancelled') AND ${ended} >= ${at(2)} AND ${ended} < ${at(3)}
           ORDER BY ${ended} DESC LIMIT ${MAX_TRIPS}`, args),
     ]);
-    const add = (k: 'trips' | 'card_cents' | 'cash_cents' | 'invoice_cents' | 'pending_cents' | 'tips_cents' | 'distance_m') => services.rows.reduce((n, r) => n + r[k], 0) as number;
+    const add = (k: 'trips' | 'card_cents' | 'cash_cents' | 'cash_due_cents' | 'invoice_cents' | 'pending_cents' | 'tips_cents' | 'distance_m') => services.rows.reduce((n, r) => n + r[k], 0) as number;
     const total = add('card_cents') + add('cash_cents') + add('invoice_cents') + add('pending_cents');
     const online = stats.rows[0].online_seconds as number;
     return {
       period, from: b.from, to: b.to, current: b.current,
       total_cents: total, card_cents: add('card_cents'), cash_cents: add('cash_cents'), invoice_cents: add('invoice_cents'), pending_cents: add('pending_cents'), tips_cents: add('tips_cents'),
+      /**
+       * The driver already holds collected_cents in cash (their share + TransPo's part, due_cents), so for this
+       * period TransPo pays them total - collected; below zero, it comes off their next card payouts.
+       */
+      cash: { collected_cents: add('cash_cents') + add('cash_due_cents'), due_cents: add('cash_due_cents'), to_pay_cents: total - add('cash_cents') - add('cash_due_cents') },
       services: services.rows, bars: bars.rows, fare_breakdown: split.rows[0],
       stats: {
         completed: add('trips'), cancelled: stats.rows[0].cancelled, not_taken: stats.rows[0].not_taken, online_seconds: online, distance_m: add('distance_m'),
@@ -191,7 +216,7 @@ export function registerDriverEarnings(app: FastifyInstance, deps: { db: pg.Pool
               CASE WHEN t.street_hail THEN NULL ELSE ${shortNameSql('COALESCE(t.passenger_name, cu.full_name)')} END AS customer_name,
               CASE WHEN t.street_hail THEN NULL ELSE ${riderRatingSql('t.customer_id')} END AS customer_rating,
               (t.quote->>'total_cents')::int AS estimate_cents, COALESCE(t.final_quote, t.quote) AS q, t.platform_fee_cents, t.charged_cents,
-              ${paidSql('t').cash} AS cash_cents, ${paidSql('t').invoice} AS invoice_cents, ${paidSql('t').pending} AS pending_cents, ${splitSql('t')},
+              ${paidSql('t').cash} AS cash_cents, ${paidSql('t').cashDue} AS cash_due_cents, t.cash_breakdown, ${paidSql('t').invoice} AS invoice_cents, ${paidSql('t').pending} AS pending_cents, ${splitSql('t')},
               (SELECT stars FROM rider_ratings r WHERE r.trip_id = t.id) AS my_stars, ${lastReportSql('driver')} AS report
          FROM trips t JOIN users cu ON cu.id = t.customer_id LEFT JOIN parcels p ON p.trip_id = t.id
         WHERE t.id = $2 AND t.driver_id = $1 AND t.status IN ('completed', 'cancelled')`, [me.driverId, id.data])).rows[0];
@@ -210,7 +235,7 @@ export function registerDriverEarnings(app: FastifyInstance, deps: { db: pg.Pool
     ]);
     const done = t.status === 'completed';
     const secs = (a: Date | null, b: Date | null) => (a && b ? Math.max(0, Math.round((b.getTime() - a.getTime()) / 1000)) : null);
-    const pay = earningLines({ payment_method: t.payment_method, cash_cents: t.cash_cents, invoice_cents: t.invoice_cents, pending_cents: t.pending_cents, quote: t.q, platform_fee_cents: t.platform_fee_cents, transfers: transfers.rows });
+    const pay = earningLines({ payment_method: t.payment_method, cash_cents: t.cash_cents, cash_breakdown: t.cash_breakdown, invoice_cents: t.invoice_cents, pending_cents: t.pending_cents, quote: t.q, platform_fee_cents: t.platform_fee_cents, transfers: transfers.rows });
     return {
       id: t.id, service_type: t.service_type, status: t.status, cancelled_by: t.cancelled_by, street_hail: t.street_hail, payment_method: t.payment_method,
       customer: t.street_hail ? null : { name: t.customer_name, rating: publicRating(t.customer_rating) },
@@ -222,6 +247,8 @@ export function registerDriverEarnings(app: FastifyInstance, deps: { db: pg.Pool
       /** Shown to the customer when booking (null for street hails); fare = what was charged, later tip excluded. */
       estimate_cents: t.street_hail ? null : t.estimate_cents, fare_cents: done ? t.charged_cents ?? t.q?.total_cents ?? null : t.charged_cents,
       earnings: t.pending_cents > 0 ? { ...pay, pending: true } : pay,
+      /** Cash ride: what the driver took, and TransPo's part of it (off their next card payouts). */
+      cash: done && t.payment_method === 'cash' ? { collected_cents: t.cash_cents + t.cash_due_cents, due_cents: t.cash_due_cents } : null,
       fare_breakdown: done && t.q ? { customer_cents: t.customer_cents, driver_cents: t.driver_cents, fee_cents: t.fee_cents, tax_cents: t.tax_cents, other_cents: t.other_cents } : null,
       my_stars: t.my_stars ?? null,
       can_rate: done && !t.street_hail && t.my_stars == null && Date.now() - t.completed_at.getTime() < RATING_DAYS * 86_400_000,
