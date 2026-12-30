@@ -23,6 +23,8 @@ export default function TripScreen() {
 
   if (!t) return <Screen>{error ? <Banner tone="danger" text={error} /> : <ActivityIndicator />}</Screen>;
   const taxi = t.service_type === 'taxi', cancelled = t.status === 'cancelled', cash = t.payment_method === 'cash';
+  // Older rides (and servers) don't know TransPo's part of the cash: then all of it shows as received.
+  const share = !cash || (t.cash?.due_cents ?? 0) > 0;
   const pay = t.earnings.pending ? s.earn.pending : cash ? r.paymentCash : t.payment_method === 'invoice' ? r.paymentInvoice : r.paymentCard;
   const mins = (sec: number | null) => (sec == null ? undefined : x.mins(Math.max(1, Math.round(sec / 60))));
   const clock = (iso: string | null) => (iso ? new Date(iso).toLocaleTimeString(locale === 'fr' ? 'fr-CA' : 'en-CA', { hour: '2-digit', minute: '2-digit' }) : '');
@@ -32,7 +34,7 @@ export default function TripScreen() {
       <View style={{ alignItems: 'center', gap: 2, paddingVertical: 8 }}>
         <Text style={{ color: colors.muted }}>{whenLabel((t.times.completed_at ?? t.times.cancelled_at ?? t.times.requested_at)!, locale)}</Text>
         <Text style={{ fontSize: 48, fontWeight: '900', color: colors.ink, fontVariant: ['tabular-nums'] }} numberOfLines={1} adjustsFontSizeToFit accessibilityRole="header">{money(t.earnings.total_cents, locale)}</Text>
-        <Text style={{ color: colors.muted, fontWeight: '600' }}>{cash ? x.cashReceived : x.yourEarnings} · {taxi ? s.taxi : s.parcel}</Text>
+        <Text style={{ color: colors.muted, fontWeight: '600' }}>{share ? x.yourEarnings : x.cashReceived} · {taxi ? s.taxi : s.parcel}</Text>
       </View>
       {cancelled ? <Banner tone="warn" text={t.cancelled_by ? r.by[t.cancelled_by] : r.cancelled} /> : null}
 
@@ -66,14 +68,21 @@ export default function TripScreen() {
       {t.earnings.lines.length ? (
         <Card>
           <Label>{x.how}</Label>
-          {cash ? <Text style={{ color: colors.muted }}>{x.cashHow}</Text> : null}
+          {share ? null : <Text style={{ color: colors.muted }}>{x.cashHow}</Text>}
           {t.earnings.lines.map((l) => <Row key={l.code} label={x.lines[l.code]} value={money(l.amount_cents, locale)} />)}
-          {cash ? null : (
+          {!share ? null : (
             <>
               <View style={{ height: 1, backgroundColor: colors.line }} />
               <Row strong label={x.yourEarnings} value={money(t.earnings.total_cents, locale)} />
             </>
           )}
+          {cash && share && t.cash ? (
+            <>
+              <Row label={x.cashReceived} value={money(t.cash.collected_cents, locale)} />
+              <Row label={x.cashDue} value={money(t.cash.due_cents, locale)} />
+              <Text style={{ color: colors.muted }}>{x.cashDueHow}</Text>
+            </>
+          ) : null}
         </Card>
       ) : null}
       {t.fare_breakdown && t.fare_breakdown.customer_cents > 0 ? <FareBreakdown f={t.fare_breakdown} title={x.split} /> : null}

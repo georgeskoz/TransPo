@@ -20,10 +20,11 @@ const addTax = (a: TaxAmounts, b: TaxAmounts, sign = 1): TaxAmounts => ({ GST: a
 const taxSum = (t: TaxAmounts) => t.GST + t.QST + t.HST;
 
 export type LedgerKind = 'charge' | 'refund' | 'payout' | 'payout_reversal';
-export type PaymentKind = 'fare' | 'fare_extra' | 'tip';
+/** 'cash': a ride paid in cash to the driver (see cashEntry). */
+export type PaymentKind = 'fare' | 'fare_extra' | 'tip' | 'cash';
 
 export interface LedgerEntry {
-  /** Unique per event: charge:<payment id>, refund:<refund id>, payout:<transfer id>, reversal:<refund id>. */
+  /** Unique per event: charge:<payment id>, cash:<trip id>, refund:<refund id>, payout:<transfer id>, reversal:<refund id>. */
   id: string;
   /** When the money moved (ISO). */
   at: string;
@@ -152,6 +153,17 @@ export function chargeEntry(base: Base, e: { id: string; at: string; day: string
     platform_fee_cents: p.platform_fee_cents, platform_fee_tax: p.platform_fee_tax, driver_cents: driverPart(p, base.tax_remitter),
     promo_cents: p.promo_cents ?? 0,
   };
+}
+
+/**
+ * A ride paid in cash: no money reaches TransPo, but the driver owes it its part of the fare (fee and the
+ * tax on it, regulatory fees, the fare's tax when TransPo files it). gross is 0 and driver_cents is that
+ * part, negative; it is settled by the driver's next payouts being smaller. No Stripe id to match
+ * ('succeeded', so the Stripe reconciliation leaves it out).
+ */
+export function cashEntry(base: Base, e: { id: string; at: string; day: string; parts: ChargeParts }): LedgerEntry {
+  const c = chargeEntry(base, { ...e, payment_kind: 'cash', status: 'succeeded', stripe_id: null });
+  return { ...c, id: `cash:${e.id}`, gross_cents: 0, driver_cents: c.driver_cents - c.gross_cents };
 }
 
 /**

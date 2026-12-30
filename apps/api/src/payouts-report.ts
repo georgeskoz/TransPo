@@ -19,7 +19,7 @@ export interface PayoutRow {
   driver_id: string; full_name: string | null; phone: string | null;
   /** The Stripe account the money was paid from: 'taxi' (main) or 'parcel'. */
   stripe_account: 'taxi' | 'parcel';
-  trips: number; earned_cents: number; tips_cents: number; tax_cents: number; fee_cents: number; reversed_cents: number;
+  trips: number; earned_cents: number; tips_cents: number; tax_cents: number; fee_cents: number; reversed_cents: number; cash_offset_cents: number;
   sent_cents: number; held_cents: number; failed_cents: number;
   payouts_ready: boolean; requirements_due: string[];
 }
@@ -46,9 +46,10 @@ export function registerPayoutsReport(app: FastifyInstance, deps: { db: pg.Pool;
                 coalesce(sum(coalesce((t.breakdown->>'tax_cents')::int, 0)), 0)::int AS tax_cents,
                 coalesce(sum(coalesce((t.breakdown->>'platform_fee_cents')::int, 0)), 0)::int AS fee_cents,
                 coalesce(sum(t.reversed_cents), 0)::int AS reversed_cents,
-                coalesce(sum(t.amount_cents - t.reversed_cents) FILTER (WHERE t.status = 'sent'), 0)::int AS sent_cents,
-                coalesce(sum(t.amount_cents - t.reversed_cents) FILTER (WHERE t.status = 'held'), 0)::int AS held_cents,
-                coalesce(sum(t.amount_cents - t.reversed_cents) FILTER (WHERE t.status = 'failed'), 0)::int AS failed_cents,
+                coalesce(sum(t.cash_offset_cents), 0)::int AS cash_offset_cents,
+                coalesce(sum(t.amount_cents - t.reversed_cents - COALESCE(t.cash_offset_cents, 0)) FILTER (WHERE t.status = 'sent'), 0)::int AS sent_cents,
+                coalesce(sum(t.amount_cents - t.reversed_cents - COALESCE(t.cash_offset_cents, 0)) FILTER (WHERE t.status = 'held'), 0)::int AS held_cents,
+                coalesce(sum(t.amount_cents - t.reversed_cents - COALESCE(t.cash_offset_cents, 0)) FILTER (WHERE t.status = 'failed'), 0)::int AS failed_cents,
                 coalesce(a.payouts_enabled AND a.transfers_active, false) AS payouts_ready,
                 coalesce(a.requirements_due, '{}') AS requirements_due
            FROM driver_transfers t
@@ -60,21 +61,21 @@ export function registerPayoutsReport(app: FastifyInstance, deps: { db: pg.Pool;
           GROUP BY d.id, u.full_name, u.phone_e164, p.stripe_account, a.payouts_enabled, a.transfers_active, a.requirements_due
           ORDER BY earned_cents DESC`, [from, to, account ?? null]),
       db.query(
-        `SELECT t.id, t.trip_id, t.driver_id, u.full_name, (t.amount_cents - t.reversed_cents)::int AS amount_cents, t.created_at, p.kind, p.stripe_account
+        `SELECT t.id, t.trip_id, t.driver_id, u.full_name, (t.amount_cents - t.reversed_cents - COALESCE(t.cash_offset_cents, 0))::int AS amount_cents, t.created_at, p.kind, p.stripe_account
            FROM driver_transfers t JOIN payments p ON p.id = t.payment_id
            JOIN drivers d ON d.id = t.driver_id JOIN users u ON u.id = d.user_id
           WHERE t.status = 'failed' AND ($1::text IS NULL OR p.stripe_account = $1) ORDER BY t.created_at DESC LIMIT 200`, [account ?? null]),
     ]);
     const drivers = rows.rows as PayoutRow[];
-    const keys = ['trips', 'earned_cents', 'tips_cents', 'tax_cents', 'fee_cents', 'reversed_cents', 'sent_cents', 'held_cents', 'failed_cents'] as const;
+    const keys = ['trips', 'earned_cents', 'tips_cents', 'tax_cents', 'fee_cents', 'reversed_cents', 'cash_offset_cents', 'sent_cents', 'held_cents', 'failed_cents'] as const;
     const totals = Object.fromEntries(keys.map((k) => [k, drivers.reduce((s, r) => s + r[k], 0)])) as Record<(typeof keys)[number], number>;
 
     if (format === 'csv') {
       const m = (c: number) => (c / 100).toFixed(2);
       const cell = (v: string | number) => { const s = String(v ?? ''); return /[",\n;]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
       const lines = [
-        ['chauffeur', 'telephone', 'compte_stripe', 'courses', 'gagne', 'pourboires', 'taxes', 'frais_plateforme', 'repris', 'envoye', 'retenu', 'echoue', 'versements_actifs'],
-        ...drivers.map((r) => [r.full_name ?? '', r.phone ?? '', r.stripe_account, r.trips, m(r.earned_cents), m(r.tips_cents), m(r.tax_cents), m(r.fee_cents), m(r.reversed_cents), m(r.sent_cents), m(r.held_cents), m(r.failed_cents), r.payouts_ready ? 'oui' : 'non']),
+        ['chauffeur', 'telephone', 'compte_stripe', 'courses', 'gagne', 'pourboires', 'taxes', 'frais_plateforme', 'repris', 'envoye', 'retenu', 'echoue', 'versements_actifs', 'garde_comptant'],
+        ...drivers.map((r) => [r.full_name ?? '', r.phone ?? '', r.stripe_account, r.trips, m(r.earned_cents), m(r.tips_cents), m(r.tax_cents), m(r.fee_cents), m(r.reversed_cents), m(r.sent_cents), m(r.held_cents), m(r.failed_cents), r.payouts_ready ? 'oui' : 'non', m(r.cash_offset_cents)]),
       ];
       return reply.header('content-type', 'text/csv; charset=utf-8')
         .header('content-disposition', `attachment; filename="versements-${from}-${to}.csv"`)

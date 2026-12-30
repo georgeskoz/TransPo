@@ -336,8 +336,9 @@ export class PaymentsService {
 
   /**
    * Taxi ride paid in cash to the driver: the card hold is released, the fare is the meter, the
-   * receipt says cash, and no transfer is made. TransPo's fee stays on the trip (platform_fee_cents),
-   * owed by the driver. No in-app tip (the receipt's tip_allowed is false: nothing was captured).
+   * receipt says cash, and no transfer is made. TransPo's part of that cash is kept on the trip
+   * (cash_due_cents) and comes off the driver's next card payouts. No in-app tip (the receipt's
+   * tip_allowed is false: nothing was captured).
    */
   async settleCash(tripId: string, meter: MeterReading | null, collectedCents?: number) {
     await this.releaseTrip(tripId);
@@ -348,7 +349,34 @@ export class PaymentsService {
       `UPDATE trips SET final_quote = $2, charged_cents = $3, platform_fee_cents = $4, payment_method = 'cash', cash_collected_cents = $5 WHERE id = $1`,
       [tripId, { ...f.quote, fare_basis: f.basis }, f.amount_cents, f.quote.driver_payout.platform_fee_cents, collectedCents ?? f.amount_cents]);
     await this.issueReceipt(tripId);
+    await this.recordCashDue(tripId);
     return { status: 'cash' as const, charged_cents: f.amount_cents };
+  }
+
+  /**
+   * Cash ride: the driver holds the whole fare, but only their share of it is theirs. The rest (TransPo's
+   * fee and the tax on it, the regulatory fee, the fare's taxes when TransPo files them) is due to TransPo.
+   */
+  private async recordCashDue(tripId: string) {
+    const trip = await this.trip(tripId);
+    if (!trip.driver_id || !trip.final_quote || trip.charged_cents == null) return;
+    const { rules } = await this.pricing(trip, null);
+    const remitter = await this.remitterFor(tripId);
+    const msId = (await this.db.query(`SELECT market_setting_id FROM trips WHERE id = $1`, [tripId])).rows[0]?.market_setting_id;
+    const market = msId && this.cfg.marketFor ? await this.cfg.marketFor(msId) : null;
+    const share = driverShare(trip.final_quote, rules, remitter, { feeTax: feeTaxOn(market) });
+    const ft = fareTaxes(trip.final_quote, rules);
+    await this.db.query(`UPDATE trips SET cash_due_cents = $2, cash_breakdown = $3 WHERE id = $1`,
+      [tripId, Math.max(0, trip.charged_cents - share.amount_cents), {
+        ...share, tax_remitter: remitter, platform_fee_cents: trip.final_quote.driver_payout.platform_fee_cents, fare_gst_cents: ft.gst_cents, fare_qst_cents: ft.qst_cents,
+      }]);
+  }
+
+  /** TransPo's part of the cash this driver collected, not yet taken from a payout. */
+  private async cashDue(driverId: string, db: Pick<pg.Pool, 'query'> = this.db): Promise<number> {
+    return (await db.query(
+      `SELECT GREATEST(0, (SELECT COALESCE(SUM(cash_due_cents), 0) FROM trips WHERE driver_id = $1 AND payment_method = 'cash')
+                        - (SELECT COALESCE(SUM(cash_offset_cents), 0) FROM driver_transfers WHERE driver_id = $1))::int AS cents`, [driverId])).rows[0].cents;
   }
 
   /**
@@ -461,6 +489,7 @@ export class PaymentsService {
       [tripId, collectedCents ?? null])).rows[0];
     if (!t) throw new PaymentError('trip_changed', 409);
     await this.issueReceipt(tripId);
+    await this.recordCashDue(tripId);
     return { status: 'cash' as const, charged_cents: t.charged_cents as number };
   }
 
@@ -582,11 +611,15 @@ export class PaymentsService {
     }
     if (status !== 'failed') await this.hook('afterRefund', () => this.cfg.afterRefund?.(input.trip_id, row.id));
     if (reversal > 0 && status !== 'failed') {
-      if (tr.status === 'sent') {
-        await this.gatewayFor(pay.stripe_account).reverseTransfer({ transfer_id: tr.stripe_transfer_id, amount_cents: reversal, idempotency_key: `reversal:${row.id}` });
+      // Stripe only holds what was sent: past that, the part kept for cash rides is undone (the driver owes it again).
+      const atStripe = Math.min(reversal, tr.amount_cents - tr.reversed_cents - (tr.cash_offset_cents ?? 0));
+      const reopened = reversal - atStripe;
+      if (tr.status === 'sent' && atStripe > 0) {
+        await this.gatewayFor(pay.stripe_account).reverseTransfer({ transfer_id: tr.stripe_transfer_id, amount_cents: atStripe, idempotency_key: `reversal:${row.id}` });
       }
       // A held transfer is simply reduced before it is ever sent.
-      await this.db.query(`UPDATE driver_transfers SET reversed_cents = reversed_cents + $2 WHERE id = $1`, [tr.id, reversal]);
+      await this.db.query(`UPDATE driver_transfers SET reversed_cents = reversed_cents + $2, cash_offset_cents = cash_offset_cents - $3 WHERE id = $1`, [tr.id, reversal, reopened]);
+      if (reopened > 0) await this.db.query(`UPDATE refunds SET cash_reopened_cents = $2 WHERE id = $1`, [row.id, reopened]);
     }
     return { id: row.id, amount_cents: amount, reversal_cents: reversal, status };
   }
@@ -617,6 +650,8 @@ export class PaymentsService {
     const main = all.find((x) => x.stripe_account === pick) ?? await this.payoutStatusOf(driverId, pick);
     return {
       ...main,
+      /** TransPo's part of the cash the driver collected, still to come off their next card payouts. */
+      cash_due_cents: await this.cashDue(driverId),
       /** Who remits the GST/QST on this driver's fares: 'driver' = paid out to them, they remit it. */
       ...(await this.driverTaxRemitter(driverId)),
       accounts: all,
@@ -626,7 +661,7 @@ export class PaymentsService {
   private async payoutStatusOf(driverId: string, account: StripeAccountKey) {
     const row = (await this.db.query(`SELECT * FROM driver_payout_accounts WHERE driver_id = $1 AND stripe_account = $2`, [driverId, account])).rows[0];
     const sums = (await this.db.query(
-      `SELECT t.status, COALESCE(SUM(t.amount_cents - t.reversed_cents), 0)::int AS cents, COUNT(*)::int AS n
+      `SELECT t.status, COALESCE(SUM(t.amount_cents - t.reversed_cents - COALESCE(t.cash_offset_cents, 0)), 0)::int AS cents, COUNT(*)::int AS n
          FROM driver_transfers t JOIN payments p ON p.id = t.payment_id
         WHERE t.driver_id = $1 AND p.stripe_account = $2 GROUP BY t.status`, [driverId, account])).rows;
     const by = (s: string) => sums.find((r) => r.status === s) ?? { cents: 0, n: 0 };
@@ -720,7 +755,7 @@ export class PaymentsService {
          LEFT JOIN driver_payout_accounts a ON a.driver_id = t.driver_id AND a.stripe_account = p.stripe_account
         WHERE t.id = $1`, [transferRowId])).rows[0];
     if (!t || t.status === 'sent' || !t.transfers_active) return;
-    const amount = t.amount_cents - t.reversed_cents;
+    const amount = t.amount_cents - t.reversed_cents - await this.cashOffset(t);
     if (amount <= 0) {
       await this.db.query(`UPDATE driver_transfers SET status = 'sent', sent_at = now() WHERE id = $1`, [t.id]);
       return;
@@ -736,6 +771,32 @@ export class PaymentsService {
       this.log('payments: transfer failed', { transfer_id: t.id, error: (e as Error).message });
       await this.db.query(`UPDATE driver_transfers SET status = 'failed' WHERE id = $1`, [t.id]);
     }
+  }
+
+  /**
+   * How much of a payout is kept for cash the driver already collected. Decided once per payout, under a
+   * lock on the driver so two payouts never settle the same cash. Tips are never touched, and only the
+   * account that taxi rides go through is used (cash is for taxis).
+   */
+  private async cashOffset(t: { id: string; driver_id: string; stripe_account: StripeAccountKey }): Promise<number> {
+    const client = await this.db.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query(`SELECT 1 FROM drivers WHERE id = $1 FOR UPDATE`, [t.driver_id]);
+      const x = (await client.query(
+        `SELECT x.cash_offset_cents, p.kind, x.amount_cents - x.reversed_cents - COALESCE((x.breakdown->>'tip_cents')::int, 0) AS room
+           FROM driver_transfers x JOIN payments p ON p.id = x.payment_id WHERE x.id = $1`, [t.id])).rows[0];
+      let offset = x.cash_offset_cents as number | null;
+      if (offset == null) {
+        offset = x.kind === 'tip' || t.stripe_account !== this.accountFor('taxi') ? 0 : Math.max(0, Math.min(x.room, await this.cashDue(t.driver_id, client)));
+        await client.query(`UPDATE driver_transfers SET cash_offset_cents = $2 WHERE id = $1`, [t.id, offset]);
+      }
+      await client.query('COMMIT');
+      return offset;
+    } catch (e) {
+      await client.query('ROLLBACK').catch(() => {});
+      throw e;
+    } finally { client.release(); }
   }
 
   /** Staff: retry transfers that failed (for example while the platform balance was short). */
@@ -888,7 +949,7 @@ export class PaymentsService {
     const rows = (await this.db.query(
       `SELECT kind, status, authorized_cents, captured_cents, refunded_cents, failure_code, disputed, stripe_account FROM payments WHERE trip_id = $1 ORDER BY kind`, [tripId])).rows;
     const transfers = (await this.db.query(
-      `SELECT t.status, t.amount_cents, t.reversed_cents, t.breakdown, p.kind FROM driver_transfers t JOIN payments p ON p.id = t.payment_id WHERE t.trip_id = $1`, [tripId])).rows;
+      `SELECT t.status, t.amount_cents, t.reversed_cents, t.cash_offset_cents, t.breakdown, p.kind FROM driver_transfers t JOIN payments p ON p.id = t.payment_id WHERE t.trip_id = $1`, [tripId])).rows;
     const refunds = (await this.db.query(`SELECT id, amount_cents, reversal_cents, reason, status, created_at FROM refunds WHERE trip_id = $1 ORDER BY created_at`, [tripId])).rows;
     return { payments: rows, transfers, refunds };
   }

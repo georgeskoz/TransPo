@@ -57,6 +57,13 @@ describe('how a ride\'s pay is worked out', () => {
     expect(total(inv.lines)).toBe(1725);
     expect(earningLines({ ...base, payment_method: 'cash', cash_cents: 2400, transfers: [] })).toEqual({ total_cents: 2400, lines: [{ code: 'cash', amount_cents: 2400 }] });
   });
+  it('a cash ride shows the driver\'s share, with cash above or under the fare', () => {
+    const cash = (kept: number) => earningLines({ ...base, payment_method: 'cash', cash_cents: kept, cash_breakdown: BREAKDOWN, transfers: [] });
+    expect(cash(1725)).toEqual(earningLines({ ...base, transfers: [fare] }));
+    expect(cash(1925).lines).toContainEqual({ code: 'tip', amount_cents: 200 });
+    expect(cash(1625).lines.at(-1)).toEqual({ code: 'cash_less', amount_cents: -100 });
+    for (const k of [1725, 1925, 1625]) expect(total(cash(k).lines)).toBe(k);
+  });
 });
 
 describe.skipIf(!url)('driver earnings by period and ride details (PostGIS)', () => {

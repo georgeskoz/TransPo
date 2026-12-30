@@ -114,6 +114,7 @@ export default function PayoutsPage() {
         </div>
         {report && !report.drivers.length ? <p className="sub">{x.empty}</p> : null}
         {tot?.reversed_cents ? <p className="sub" style={{ marginTop: 12 }}>{x.reversedNote($(tot.reversed_cents))}</p> : null}
+        {tot?.cash_offset_cents ? <p className="sub" style={{ marginTop: 12 }}>{x.cashNote($(tot.cash_offset_cents))}</p> : null}
       </div>
 
       <div className="card">

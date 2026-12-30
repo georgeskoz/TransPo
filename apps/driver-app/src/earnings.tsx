@@ -99,7 +99,7 @@ export function EarningsTab() {
             <Row label={e.distance} value={km(st.distance_m, locale)} />
           </Card>
 
-          {r.total_cents > 0 ? (
+          {r.total_cents > 0 || (r.cash?.collected_cents ?? 0) > 0 ? (
             <Card>
               <Label>{s.earningsByService}</Label>
               {r.services.map((x) => (
@@ -112,6 +112,15 @@ export function EarningsTab() {
               {r.invoice_cents > 0 ? <Text style={{ color: colors.muted }}>{e.invoiceHint}</Text> : null}
               {r.pending_cents ? <Row label={e.pending} value={money(r.pending_cents, locale)} /> : null}
               {r.pending_cents ? <Text style={{ color: colors.muted }}>{e.pendingHint}</Text> : null}
+              {r.cash && r.cash.collected_cents > 0 ? (
+                <>
+                  <View style={{ height: 1, backgroundColor: colors.line }} />
+                  <Row strong label={e.total} value={money(r.total_cents, locale)} />
+                  <Row label={e.collected} value={money(-r.cash.collected_cents, locale)} />
+                  <Row strong label={r.cash.to_pay_cents < 0 ? e.youOwe : e.toPay} value={money(Math.abs(r.cash.to_pay_cents), locale)} />
+                  <Text style={{ color: colors.muted }}>{r.cash.to_pay_cents < 0 ? e.oweNote : e.cashNote}</Text>
+                </>
+              ) : null}
             </Card>
           ) : null}
 

@@ -654,7 +654,7 @@ export interface AccountingStripe extends ReturnType<typeof reconcile> {
 
 export interface AdminTripPayments {
   payments: { kind: 'fare' | 'fare_extra' | 'tip'; status: TripPayment['status'] | 'pending'; authorized_cents: number; captured_cents: number; refunded_cents: number; failure_code: string | null; disputed: boolean }[];
-  transfers: { kind: 'fare' | 'fare_extra' | 'tip'; status: 'held' | 'sent' | 'failed'; amount_cents: number; reversed_cents: number; breakdown: Record<string, number> }[];
+  transfers: { kind: 'fare' | 'fare_extra' | 'tip'; status: 'held' | 'sent' | 'failed'; amount_cents: number; reversed_cents: number; /** Kept for cash rides the driver was paid for. */ cash_offset_cents?: number | null; breakdown: Record<string, number> }[];
   refunds: { id: string; amount_cents: number; reversal_cents: number; reason: string; status: string; created_at: string }[];
 }
 
@@ -825,11 +825,13 @@ export interface PayoutReport {
     /** The Stripe account the money was paid from (one row per driver and account). */
     stripe_account?: StripeAccountKey;
     trips: number; earned_cents: number; tips_cents: number; tax_cents: number; fee_cents: number; reversed_cents: number;
+    /** Kept for TransPo's part of the cash rides the driver was paid for. */
+    cash_offset_cents?: number;
     /** Sent to the driver's bank account, waiting for their payout setup, or refused by Stripe. */
     sent_cents: number; held_cents: number; failed_cents: number;
     payouts_ready: boolean; requirements_due: string[];
   }[];
-  totals: { trips: number; earned_cents: number; tips_cents: number; tax_cents: number; fee_cents: number; reversed_cents: number; sent_cents: number; held_cents: number; failed_cents: number };
+  totals: { trips: number; earned_cents: number; tips_cents: number; tax_cents: number; fee_cents: number; reversed_cents: number; cash_offset_cents?: number; sent_cents: number; held_cents: number; failed_cents: number };
   /** Failed transfers, any date (latest 200). */
   failed: { id: string; trip_id: string; driver_id: string; full_name: string | null; amount_cents: number; created_at: string; kind: 'fare' | 'tip'; stripe_account?: StripeAccountKey }[];
   accounts?: { key: StripeAccountKey; label: string | null; services: ServiceType[] }[];
@@ -927,7 +929,9 @@ export type OfferSound = 'offer_ring' | 'offer_ring_bells' | 'offer_ring_digital
 export interface DriverTripItem {
   id: string; service_type: 'taxi' | 'parcel'; status: 'completed' | 'cancelled'; ended_at: string;
   pickup_address: string | null; dropoff_address: string | null; distance_m: number; tip_cents: number;
-  payment_method: string | null; card_cents: number; cash_cents: number;
+  payment_method: string | null; card_cents: number;
+  /** Cash ride: the driver's share of it. cash_due_cents = TransPo's part of the cash (missing from older servers, where cash_cents was all the cash). */
+  cash_cents: number; cash_due_cents?: number;
   /** Company account: the driver's share, paid apart from card payouts. */
   invoice_cents?: number;
   /** The driver's share of a finished trip whose payment hasn't gone through yet (missing from older servers). */
@@ -946,6 +950,8 @@ export interface EarningsReport {
   current: boolean;
   total_cents: number; card_cents: number; cash_cents: number; invoice_cents: number; /** Finished trips not paid yet; in the total. Missing from older servers. */ pending_cents?: number; tips_cents: number;
   services: { service: 'taxi' | 'parcel'; trips: number; card_cents: number; cash_cents: number; invoice_cents: number; pending_cents?: number; tips_cents: number; distance_m: number }[];
+  /** Cash the driver already holds, TransPo's part of it, and what TransPo pays for the period (below 0: off the next card payouts). */
+  cash?: { collected_cents: number; due_cents: number; to_pay_cents: number };
   /** Per day (week, month) or per month (year); empty for a day. */
   bars: { from: string; total_cents: number; trips: number }[];
   fare_breakdown: EarningsTotals['fare_breakdown'];
@@ -953,7 +959,7 @@ export interface EarningsReport {
   trips: DriverTripItem[]; trips_cut: boolean;
 }
 
-export type EarningLineCode = 'fare' | 'tip' | 'gst' | 'qst' | 'fare_tax' | 'platform_fee' | 'fee_gst' | 'fee_qst' | 'fee_hst' | 'refund' | 'taxes_net' | 'unpaid' | 'cash';
+export type EarningLineCode = 'fare' | 'tip' | 'gst' | 'qst' | 'fare_tax' | 'platform_fee' | 'fee_gst' | 'fee_qst' | 'fee_hst' | 'refund' | 'taxes_net' | 'unpaid' | 'cash' | 'cash_less';
 interface TripPoint { lat: number; lng: number; address: string | null }
 /** GET /v1/drivers/me/trips/:id: one past ride in full. */
 export interface DriverTripDetail {
@@ -969,6 +975,8 @@ export interface DriverTripDetail {
   estimate_cents: number | null; fare_cents: number | null;
   /** Lines add up to total_cents. */
   earnings: { total_cents: number; lines: { code: EarningLineCode; amount_cents: number }[]; /** Earned, but the customer's payment hasn't gone through yet. */ pending?: boolean };
+  /** Cash ride: what the driver took, and TransPo's part of it. */
+  cash?: { collected_cents: number; due_cents: number } | null;
   fare_breakdown: EarningsTotals['fare_breakdown'] | null;
   my_stars: number | null; can_rate: boolean; report: TripReportState | null;
 }
@@ -986,6 +994,8 @@ export interface PayoutStatus {
   /** Earnings waiting for payout setup to finish. */
   held_cents: number;
   sent_cents: number;
+  /** TransPo's part of the cash the driver collected, still to come off their next card payouts (all accounts together). */
+  cash_due_cents?: number;
   /** Where the money goes (bank account or debit card, bank/brand + last 4); null = none added yet. */
   destination?: PayoutDestination | null;
   /** Who remits the GST/QST on this driver's fares ('driver': it is paid out to them and they remit it). */
@@ -997,7 +1007,7 @@ export interface PayoutStatus {
   accounts?: PayoutAccountStatus[];
 }
 export interface PayoutDestination { kind: 'bank_account' | 'card'; name: string | null; last4: string }
-export type PayoutAccountStatus = Omit<PayoutStatus, 'accounts' | 'tax_remitter' | 'source'> & { stripe_account: StripeAccountKey };
+export type PayoutAccountStatus = Omit<PayoutStatus, 'accounts' | 'cash_due_cents' | 'tax_remitter' | 'source'> & { stripe_account: StripeAccountKey };
 
 export interface DriverProfile {
   id: string;

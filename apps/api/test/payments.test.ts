@@ -464,6 +464,7 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     const before = (await get('/v1/drivers/me/payouts', h.driver)).json();
     expect(before).toMatchObject({ account: null, ready: false, sent_cents: 0 });
     expect(before.held_cents).toBeGreaterThan(0);
+    expect(before.cash_due_cents).toBeGreaterThan(0); // TransPo's part of the cash rides above
 
     const link = (await post('/v1/drivers/me/payouts/onboarding', {}, h.driver)).json();
     expect(link.url).toContain('connect.stripe.test/setup/acct_fake_');
@@ -476,11 +477,11 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     expect((await webhook({ id: 'evt_test_account_1', type: 'account.updated', account: status })).json().duplicate).toBe(true);
 
     const after = (await get('/v1/drivers/me/payouts', h.driver)).json();
-    expect(after).toMatchObject({ ready: true, held_cents: 0, sent_cents: before.held_cents, destination: { kind: 'bank_account', name: 'TD Canada Trust', last4: '6789' } });
+    expect(after).toMatchObject({ ready: true, held_cents: 0, sent_cents: before.held_cents - before.cash_due_cents, cash_due_cents: 0, destination: { kind: 'bank_account', name: 'TD Canada Trust', last4: '6789' } });
     const sent = (await db.query(`SELECT * FROM driver_transfers WHERE driver_id = $1`, [DRIVER])).rows;
     for (const t of sent) {
       const ft = gateway.transfers.get(t.stripe_transfer_id)!;
-      expect(ft).toMatchObject({ account_id: acct, amount_cents: t.amount_cents });
+      expect(ft).toMatchObject({ account_id: acct, amount_cents: t.amount_cents - t.cash_offset_cents });
       expect(ft.source_charge_id).toMatch(/^ch_fake_/);
     }
     expect((await post('/v1/drivers/me/payouts/dashboard', {}, h.driver)).json().url).toContain('/express/');
@@ -547,6 +548,64 @@ describe.skipIf(!url)('payments (PostGIS + fake Stripe)', () => {
     expect(receipt.net_paid_cents).toBe(0);
     const summary = (await get(`/v1/admin/trips/${trip.id}/payments`, h.staff)).json();
     expect(summary.payments[0]).toMatchObject({ kind: 'fare', refunded_cents: pay.captured_cents });
+  });
+
+  it('cash rides count for the driver\'s share, and TransPo\'s part comes off the next card payout, never off tips', async () => {
+    const due = async () => (await get('/v1/drivers/me/payouts', h.driver)).json().cash_due_cents as number;
+    // Accounting: what TransPo owes this driver (negative = the driver owes TransPo).
+    const books = async () => {
+      const d = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString().slice(0, 10);
+      return (await get(`/v1/admin/accounting/drivers/${DRIVER}/statement?from=${d(-2)}&to=${d(2)}`, h.staff)).json().totals.owed_cents as number;
+    };
+    expect(await due()).toBe(0);
+    const owed = await books();
+    const cash = await ride('in_progress', { payment_method: 'cash' });
+    await meterRanFor(cash.id, 10);
+    const charged = (await post(`/v1/trips/${cash.id}/status`, { status: 'completed', meter: { distance_m: 3_000, wait_seconds: 0 } }, h.driver)).json().payment.charged_cents;
+    await db.query(`UPDATE trips SET cash_collected_cents = charged_cents + 200 WHERE id = $1`, [cash.id]); // the rider left $2
+    const row = (await db.query(`SELECT platform_fee_cents, cash_due_cents FROM trips WHERE id = $1`, [cash.id])).rows[0];
+    // Ontario, the driver files the HST: TransPo's part is its fee and the HST on it.
+    expect(row.cash_due_cents).toBe(row.platform_fee_cents + Math.round(row.platform_fee_cents * 0.13));
+    expect(await due()).toBe(row.cash_due_cents);
+    expect(await books()).toBe(owed - row.cash_due_cents);
+
+    const one = (await get(`/v1/drivers/me/trips/${cash.id}`, h.driver)).json();
+    expect(one.earnings.total_cents).toBe(charged + 200 - row.cash_due_cents);
+    expect(one.earnings.lines.reduce((n: number, l: any) => n + l.amount_cents, 0)).toBe(one.earnings.total_cents);
+    expect(one.earnings.lines).toContainEqual({ code: 'tip', amount_cents: 200 });
+    expect(one.cash).toEqual({ collected_cents: charged + 200, due_cents: row.cash_due_cents });
+    const day = (await get('/v1/drivers/me/earnings/period?period=day', h.driver)).json();
+    expect(day.cash.to_pay_cents).toBe(day.total_cents - day.cash.collected_cents);
+    expect(day.bars).toEqual([]);
+
+    // The next card ride: its payout is smaller by exactly that part; the driver's earnings on it are not.
+    const card = await ride();
+    await post(`/v1/trips/${card.id}/status`, { status: 'completed' }, h.driver);
+    const tr = await transferRow(card.id);
+    expect(tr).toMatchObject({ status: 'sent', cash_offset_cents: row.cash_due_cents });
+    expect(gateway.transfers.get(tr.stripe_transfer_id)!.amount_cents).toBe(tr.amount_cents - row.cash_due_cents);
+    expect((await get(`/v1/drivers/me/trips/${card.id}`, h.driver)).json().earnings.total_cents).toBe(tr.amount_cents);
+    expect(await due()).toBe(0);
+    expect(await books()).toBe(owed);
+
+    // A full refund takes back all Stripe was sent; the part kept for the cash ride is owed again.
+    const refund = await post(`/v1/admin/trips/${card.id}/refunds`, { reason: 'test' }, h.staff);
+    expect(refund.json()).toMatchObject({ reversal_cents: tr.amount_cents });
+    expect(gateway.transfers.get(tr.stripe_transfer_id)!.reversed_cents).toBe(tr.amount_cents - row.cash_due_cents);
+    expect(await due()).toBe(row.cash_due_cents);
+    expect(await books()).toBe(owed - row.cash_due_cents);
+
+    // More cash owed than the card ride pays: only that ride's payout is kept, the tip goes through in full.
+    await db.query(`UPDATE trips SET cash_due_cents = cash_due_cents + 100000 WHERE id = $1`, [cash.id]);
+    const small = await ride();
+    await post(`/v1/trips/${small.id}/status`, { status: 'completed' }, h.driver);
+    const all = await transferRow(small.id);
+    expect(all).toMatchObject({ status: 'sent', stripe_transfer_id: null, cash_offset_cents: all.amount_cents });
+    expect((await post(`/v1/trips/${small.id}/tip`, { amount_cents: 500 }, h.rider)).statusCode).toBe(201);
+    const tip = await transferRow(small.id, 'tip');
+    expect(gateway.transfers.get(tip.stripe_transfer_id)!.amount_cents).toBe(500);
+    expect(await due()).toBe(row.cash_due_cents + 100000 - all.amount_cents);
+    await db.query(`UPDATE trips SET cash_due_cents = 0 WHERE id = $1`, [cash.id]);
   });
 
   // ---------------------------------------------------------------- holds released, declines, 3-D Secure
