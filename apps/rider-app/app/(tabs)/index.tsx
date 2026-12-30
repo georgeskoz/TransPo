@@ -10,6 +10,7 @@ import { TripTracker } from '@/src/trip-tracker';
 import { TripPlanner, filledStops, type StopSlot } from '@/src/trip-planner';
 import { QuoteSummary, taxiEstimate } from '@/src/components';
 import { PromoField } from '@/src/promo-field';
+import { PayChoice, type PayMethod } from '@/src/payment-cards';
 
 export default function RideScreen() {
   const { s, api, addTrip, locale, brand, brandAt, live, dismissed, dismissTrip } = useApp();
@@ -60,12 +61,17 @@ export default function RideScreen() {
   const [companies, setCompanies] = useState<RiderBusinessAccount[]>([]);
   const [payer, setPayer] = useState<string>('me');
   const [reference, setReference] = useState('');
+  // Cash to the driver or a card. Unset where card payments are off (every ride is paid to the driver).
+  const [pay, setPay] = useState<PayMethod>();
+  const [cardReady, setCardReady] = useState(true);
   // A note for the driver ("door 3", "big suitcase"), shown on the offer and the trip.
   const [note, setNote] = useState('');
   // Promo code: checked when applied; the discount is taken at the end of a ride paid in the app.
   const [promo, setPromo] = useState<PromoInfo>();
   useEffect(() => { api.businessAccounts().then((r) => setCompanies(r.accounts)).catch(() => undefined); }, [api]);
   const company = companies.find((c) => c.id === payer);
+  const cash = !company && pay === 'cash';
+  const missingCard = !company && pay === 'card' && !cardReady;
 
   // The brand follows the pickup's market (Pro Taxi in Gatineau, TransPo in Ottawa).
   useEffect(() => { if (from) brandAt(from); }, [from, brandAt]);
@@ -89,7 +95,8 @@ export default function RideScreen() {
     ...(contactList.some(Boolean) ? { passenger_contacts: contactList } : {}),
     ...(when === 'now' ? {} : mode === 'pickup' ? { scheduled_for: at.toISOString() } : { arrive_by: at.toISOString() }),
     ...(note.trim() ? { rider_note: note.trim() } : {}),
-    ...(promo && !company ? { promo_code: promo.code } : {}),
+    ...(promo && !company && !cash ? { promo_code: promo.code } : {}),
+    ...(pay && !company ? { payment_method: pay } : {}),
     ...(company ? { bill_to: { business_id: company.id, ...(reference.trim() ? { reference: reference.trim() } : {}) } } : {}),
   } : undefined;
   const sched = quote?.schedule;
@@ -272,6 +279,12 @@ export default function RideScreen() {
             </View>
           ) : null}
 
+          {/* Cash or card (a company account pays by invoice instead). */}
+          {!company ? (
+            <PayChoice title={s.payHow} value={pay} onChange={(v) => { setPay(v); setDone(undefined); setError(undefined); }} onCardReady={setCardReady}
+              cashNote={forOthers ? s.payCashOther : s.payCashNote} />
+          ) : null}
+
           <View style={{ gap: 4 }}>
             <OptionLabel>{s.whenTitle}</OptionLabel>
             <Segmented compact value={when} onChange={(v) => (v === 'later' ? setChoosing(true) : setWhen('now'))}
@@ -298,7 +311,7 @@ export default function RideScreen() {
         </Card>
       ) : null}
 
-      {from && to && !company ? (
+      {from && to && !company && !cash ? (
         <PromoField service="taxi" quote={quote} promo={promo} onChange={setPromo} />
       ) : null}
 
@@ -307,14 +320,14 @@ export default function RideScreen() {
         <Banner tone={sched.error ? 'danger' : 'info'} text={sched.error ? errorText({ code: sched.error }, locale)
           : `${s.suggestedPickup(whenText(sched.pickup_at, locale), sched.trip_min)}. ${s.bookedNote}`} />
       ) : null}
-      {quote ? <QuoteSummary q={quote} /> : null}
+      {quote ? <QuoteSummary q={quote} cash={cash} /> : null}
       {quote && taxis > 1 ? <Text style={{ color: colors.muted, textAlign: 'center' }}>{`${taxis} × ${taxiEstimate(quote.estimate.total_cents, locale)}`}</Text> : null}
-      {duplicate ? <Button variant="secondary" title={s.duplicateAnyway} onPress={() => confirm(true)} loading={busy} disabled={missingPetSize} /> : null}
+      {duplicate ? <Button variant="secondary" title={s.duplicateAnyway} onPress={() => confirm(true)} loading={busy} disabled={missingPetSize || missingCard} /> : null}
 
       {!quote ? (
         <Button title={s.getQuote} onPress={getQuote} disabled={!req || missingPetSize} loading={busy} />
       ) : !done ? (
-        <Button title={when === 'now' ? s.confirmRide : s.bookLater} onPress={() => confirm()} loading={busy} disabled={!!sched?.error || missingPassenger || missingPetSize || (!!company?.require_reference && !reference.trim())} />
+        <Button title={when === 'now' ? s.confirmRide : s.bookLater} onPress={() => confirm()} loading={busy} disabled={!!sched?.error || missingPassenger || missingPetSize || missingCard || (!!company?.require_reference && !reference.trim())} />
       ) : null}
     </Screen>
   );

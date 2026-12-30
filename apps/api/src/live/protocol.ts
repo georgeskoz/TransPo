@@ -53,6 +53,8 @@ export interface LiveTrip {
   passengers?: number;
   /** Billed to a company account (monthly invoice): the driver takes no payment. reference: rider side only. */
   billed_to?: { name: string; reference?: string | null };
+  /** Taxi booked in cash: the rider pays the driver at the end (no card, no in-app tip). */
+  pay_cash?: boolean;
   /**
    * Driver on the way and late (see packages/dispatch/src/pickup-rules.ts): level 1 past the first
    * threshold (12 min), 2 past the second (15 min). The rider may take another driver or cancel at no charge.

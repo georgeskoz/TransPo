@@ -438,7 +438,9 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
     const streetHail = body.status === 'completed' && !!row.street_hail;
     const invoiced = !streetHail && body.status === 'completed'
       && !!(await db.query(`SELECT business_account_id FROM trips WHERE id = $1`, [id])).rows[0]?.business_account_id;
-    const cash = !streetHail && !invoiced && body.status === 'completed' && row.service_type === 'taxi' && body.payment?.method === 'cash';
+    // Cash: the driver tapped "Paid in cash", or the rider booked the ride in cash (no card to charge, whatever button ends it).
+    const cash = !streetHail && !invoiced && body.status === 'completed' && row.service_type === 'taxi'
+      && (body.payment?.method === 'cash' || !!row.pay_cash);
     if (streetHail && deps.payments) {
       payment = await deps.payments.settleStreetHail(id, meter, body.payment?.method === 'cash' ? { collected_cents: body.payment.collected_cents } : undefined).catch((e) => {
         app.log.error(e);
@@ -460,7 +462,7 @@ export function registerLive(app: FastifyInstance, deps: { db: pg.Pool; repo: Re
         return { status: 'settle_failed' as const };
       });
     } else if (cash) {
-      await db.query(`UPDATE trips SET payment_method = 'cash', cash_collected_cents = $2 WHERE id = $1`, [id, body.payment?.collected_cents ?? null]);
+      await db.query(`UPDATE trips SET payment_method = 'cash', cash_collected_cents = COALESCE($2, total_cents) WHERE id = $1`, [id, body.payment?.collected_cents ?? null]);
     } else if (body.status === 'completed' && deps.payments) {
       // A failed capture never blocks the drop-off; it shows up for staff in the payment summary.
       payment = await deps.payments.settleTrip(id, meter).catch((e) => {

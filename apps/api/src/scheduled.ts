@@ -184,10 +184,10 @@ export function registerScheduled(app: FastifyInstance, deps: {
   async function start(id: string): Promise<'preassigned' | 'dispatching' | 'hold_failed' | 'already_started'> {
     const claimed = (await db.query(
       `UPDATE trips SET dispatched_at = now() WHERE id = $1 AND status = 'requested' AND dispatched_at IS NULL
-        RETURNING id, customer_id, service_type, preassigned_driver_id, booked_by, scheduled_for, pickup_address, business_account_id`, [id])).rows[0];
+        RETURNING id, customer_id, service_type, preassigned_driver_id, booked_by, scheduled_for, pickup_address, business_account_id, payment_method`, [id])).rows[0];
     if (!claimed) return 'already_started';
-    // Billed to a company account: no card hold.
-    if (deps.payments && !claimed.business_account_id) {
+    // Billed to a company account, or paid to the driver in cash: no card hold.
+    if (deps.payments && !claimed.business_account_id && claimed.payment_method !== 'cash') {
       const card = await deps.payments.defaultCard(claimed.customer_id, deps.payments.accountFor(claimed.service_type)).catch(() => null);
       if (!card && !claimed.booked_by) return failHold(claimed);
       if (card) {

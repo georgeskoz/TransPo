@@ -66,6 +66,8 @@ const TripBody = z.object({
   promo_code: z.string().trim().max(40).optional(),
   /** Business account: bill the ride(s) to the company (monthly invoice, no card at booking). */
   bill_to: BillTo.optional(),
+  /** Taxi: 'cash' = the rider pays the driver at the end (no saved card, no hold, no in-app tip). Default: card. */
+  payment_method: z.enum(['card', 'cash']).optional(),
   /** One per "Confirm" press in the app: the same press sent twice gives back the same trips. */
   client_ref: z.string().min(8).max(64).optional(),
   /** The rider confirmed a second order of the same ride within minutes (duplicate_order otherwise). */
@@ -122,6 +124,8 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     if (body.parcel && body.parcel.boxes > maxBoxes(body.parcel.size)) return { status: 400, body: { error: 'too_many_boxes', max_boxes: maxBoxes(body.parcel.size) } };
     if ((body.scheduled_for || body.arrive_by) && body.service_type !== 'taxi') return { status: 400, body: { error: 'scheduled_taxi_only' } };
     if ((body.taxis > 1 || body.passenger_contacts.some(Boolean)) && body.service_type !== 'taxi') return { status: 400, body: { error: 'group_taxi_only' } };
+    // Deliveries are paid upfront in the app: sender and recipient are often two people, and nobody may be at the door.
+    if (body.payment_method === 'cash' && body.service_type !== 'taxi') return { status: 400, body: { error: 'cash_taxi_only' } };
     if (body.passenger_contacts.length > body.taxis) return { status: 400, body: { error: 'too_many_passenger_contacts' } };
     // Double tap: the same "Confirm" press already booked these trips.
     if (body.client_ref) {
@@ -161,19 +165,21 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
     const biz = body.bill_to ? await checkBusinessBooking(db, userId, body.bill_to, p.q.total_cents * body.taxis) : null;
     if (biz && !biz.ok) return { status: biz.status, body: biz.body };
     const business = biz && biz.ok ? biz : null;
-    // Promo code: not on company-account rides; on a group order it goes on the first taxi only.
+    const cash = !business && body.payment_method === 'cash';
+    // Promo code: not on company-account or cash rides (the discount comes off a card charge); on a group order it goes on the first taxi only.
     let promo: { id: string } | null = null;
     if (body.promo_code) {
       if (business) return { status: 409, body: { error: 'promo_not_for_business' } };
+      if (cash) return { status: 409, body: { error: 'promo_card_only' } };
       const pc = await checkPromo(db, userId, body.promo_code, body.service_type);
       if (!pc.ok) return { status: pc.status, body: { error: pc.error } };
       promo = pc.promo;
     }
-    // With payments on, a booking needs a saved card (402 no_payment_method otherwise).
+    // With payments on, a booking needs a saved card unless the rider pays the driver in cash (402 no_payment_method otherwise).
     // Deliveries are charged on the parcel Stripe account when there is one, rides on the taxi account.
     // Staff bookings for a rider without a card go ahead: the rider pays in the car.
     const account = deps.payments?.accountFor(body.service_type);
-    const card = deps.payments && !business
+    const card = deps.payments && !business && !cash
       ? (staffBy ? await deps.payments.defaultCard(userId, account).catch(() => null) : await deps.payments.defaultCard(userId, account))
       : null;
 
@@ -210,7 +216,7 @@ export function registerV2(app: FastifyInstance, deps: { db: pg.Pool; repo: Repo
             startAt, staffBy, arriveBy,
             JSON.stringify(body.stops.map((x) => ({ lat: x.lat, lng: x.lng, address: x.address ?? null }))),
             groupId, groupId ? i + 1 : null, body.client_ref ?? null, who?.name ?? null, who ? toE164(who.phone) : null,
-            business?.account.id ?? null, business?.reference ?? null, business ? 'invoice' : null,
+            business?.account.id ?? null, business?.reference ?? null, business ? 'invoice' : cash ? 'cash' : null,
             body.service_type === 'taxi' ? body.rider_note || null : null,
             i === 0 ? promo?.id ?? null : null,
             body.service_type === 'taxi' && body.has_pet, body.service_type === 'taxi' && body.extra_cargo,

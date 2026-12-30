@@ -14,7 +14,7 @@ export function taxiEstimate(estimateCents: number, locale: Locale): string {
  * Taxi: an estimate of the meter, shown as one price, with the card hold; the meter decides the fare.
  * No total row there, so that single price is the only one on the card.
  */
-export function QuoteSummary({ q }: { q: QuoteResponse }) {
+export function QuoteSummary({ q, cash }: { q: QuoteResponse; /** Paid to the driver: nothing is held on a card. */ cash?: boolean }) {
   const { s, locale } = useApp();
   const e = q.estimate;
   const metered = q.pricing?.basis === 'meter';
@@ -46,7 +46,7 @@ export function QuoteSummary({ q }: { q: QuoteResponse }) {
       ) : null}
       <Divider />
       {metered
-        ? <Text style={{ color: colors.muted, fontSize: 13 }}>{s.holdUpTo} {money(q.pricing.hold_cents, locale)}.</Text>
+        ? <Text style={{ color: colors.muted, fontSize: 13 }}>{cash ? s.cashToDriver : `${s.holdUpTo} ${money(q.pricing.hold_cents, locale)}.`}</Text>
         : <Row strong label={s.total} value={money(e.total_cents, locale)} />}
     </Card>
   );

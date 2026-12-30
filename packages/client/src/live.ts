@@ -92,6 +92,8 @@ export interface LiveTrip {
   pet_note?: string;
   /** Billed to a company account (monthly invoice): the driver takes no payment. reference: rider side only. */
   billed_to?: { name: string; reference?: string | null };
+  /** Taxi booked in cash: the rider pays the driver at the end (no card, no in-app tip). */
+  pay_cash?: boolean;
   /** Driver on the way and late: level 1 past the first threshold (12 min), 2 past the second (15 min). */
   delay?: { level: 1 | 2; since: string | null };
   /** Booked ride: pickup time, the arrival asked for, and booked = waiting for its dispatch time (not searching yet). */

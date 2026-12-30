@@ -198,6 +198,7 @@ export function TripTracker({ id, onRequestAgain, onChangeTrip }: {
           <Text style={{ color: colors.muted }}>{s.estimatedFare}</Text>
           <Text style={{ fontSize: 22, fontWeight: '800' }}>{taxiEstimate(trip.estimate_cents ?? trip.total_cents, locale)}</Text>
           <Text style={{ color: colors.muted, fontSize: 13 }}>{s.meterFareNote}</Text>
+          {trip.pay_cash ? <Text style={{ marginTop: 4, fontWeight: '700' }}>💵 {s.cashToDriver}</Text> : null}
         </View>
       ) : null}
       {status === 'in_progress' && trip?.driver_id ? <ReportProblem api={api} s={s} locale={locale} role="rider" tripId={id} /> : null}
